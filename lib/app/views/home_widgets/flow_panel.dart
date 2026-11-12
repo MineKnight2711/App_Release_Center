@@ -828,6 +828,7 @@ enum _AutomationMenuAction {
   safe,
   appGuard,
   mailCleaner,
+  diskCleaner,
   bundleCheck,
   qaDesk,
   cloneAndroidCicd,
@@ -858,6 +859,8 @@ Future<void> _runAutomationMenuAction(
       await showAppGuard(context);
     case _AutomationMenuAction.mailCleaner:
       await showMailCleaner(context);
+    case _AutomationMenuAction.diskCleaner:
+      await showDiskCleaner(context);
     case _AutomationMenuAction.bundleCheck:
       await showBundleCheck(context);
     case _AutomationMenuAction.qaDesk:
@@ -978,6 +981,17 @@ class _AutomationMenuButton extends GetView<HomeController> {
               subtitle: 'Quét IMAP và xoá thư rác theo nhóm tiêu đề.',
             ),
           ),
+          // Its collectors know macOS paths and tools (Xcode, simctl, brew);
+          // on Windows the scan would come back all but empty.
+          if (Platform.isMacOS)
+            const PopupMenuItem(
+              value: _AutomationMenuAction.diskCleaner,
+              child: _ExtendedMenuItem(
+                icon: Icons.cleaning_services_outlined,
+                title: 'Dọn ổ cứng',
+                subtitle: 'Build, cache Xcode/Gradle/pub, worktree cũ.',
+              ),
+            ),
           const PopupMenuItem(
             value: _AutomationMenuAction.bundleCheck,
             child: _ExtendedMenuItem(

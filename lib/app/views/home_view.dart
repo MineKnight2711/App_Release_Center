@@ -7,6 +7,7 @@ import 'package:app_management_center/app/controllers/app_shell_controller.dart'
 import 'package:app_management_center/app/controllers/flowfin_controller.dart';
 import 'package:app_management_center/app/controllers/home_controller.dart';
 import 'package:app_management_center/app/modules/bundle_check/views/bundle_check_view.dart';
+import 'package:app_management_center/app/modules/disk_cleaner/views/disk_cleaner_view.dart';
 import 'package:app_management_center/app/modules/mail_cleaner/views/mail_cleaner_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/plan_studio_view.dart';
 import 'package:app_management_center/app/modules/qa_desk/services/qa_desk_runtime.dart';

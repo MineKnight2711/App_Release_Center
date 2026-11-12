@@ -371,6 +371,27 @@ List<_PaletteCommand> _buildPaletteCommands({
       keywords: const ['mail', 'email', 'imap', 'quota', 'rac', 'gmail'],
       run: (context) => showMailCleaner(context),
     ),
+    if (Platform.isMacOS)
+      _PaletteCommand(
+        id: 'tool.diskCleaner',
+        group: 'Công cụ',
+        icon: Icons.cleaning_services_outlined,
+        title: 'Dọn ổ cứng',
+        subtitle: 'Xoá build, DerivedData, cache Gradle/pub, worktree cũ',
+        keywords: const [
+          'disk',
+          'o cung',
+          'dung luong',
+          'cache',
+          'deriveddata',
+          'xcode',
+          'gradle',
+          'worktree',
+          'mac cleaner',
+          'don dep',
+        ],
+        run: (context) => showDiskCleaner(context),
+      ),
     _PaletteCommand(
       id: 'tool.bundleCheck',
       group: 'Công cụ',
