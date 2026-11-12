@@ -262,6 +262,88 @@ void main() {
     expect(result.warnings, isEmpty);
   });
 
+  test('blanks payload-sized collection variables no request uses', () {
+    final service = ApiToolPostmanCollectionImportService(
+      now: () => DateTime.utc(2026, 11, 5),
+    );
+    final payload =
+        'P' *
+        (ApiToolPostmanCollectionImportService.maxUnusedVariableBytes + 1);
+    final selfie = 'S' * (200 * 1024);
+    final jsonText = jsonEncode({
+      'info': {'name': 'eKYC'},
+      'variable': [
+        {'key': 'host', 'value': 'https://api.example.com'},
+        {'key': 'base', 'value': '{{host}}/v1'},
+        {'key': 'file-xml', 'value': payload},
+        {'key': 'selfie_image', 'value': selfie},
+        {'key': 'unused-token', 'value': 'abc'},
+      ],
+      'item': [
+        {
+          'name': 'Submit',
+          'request': {
+            'method': 'POST',
+            'url': '{{base}}/submit',
+            'body': {'mode': 'raw', 'raw': '{"selfie":"{{ selfie_image }}"}'},
+          },
+        },
+      ],
+    });
+
+    final result = service.importJsonText(jsonText);
+    final values = result.collection.environments.single.enabledVariables;
+
+    expect(values['host'], 'https://api.example.com');
+    expect(values['file-xml'], isEmpty);
+    expect(values['selfie_image'], selfie);
+    expect(values['unused-token'], 'abc');
+    expect(result.warnings, hasLength(1));
+    expect(result.warnings.single, contains('file-xml'));
+    expect(result.warnings.single, contains('không request nào dùng'));
+  });
+
+  test('blanks used collection variables that cannot fit', () {
+    final service = ApiToolPostmanCollectionImportService(
+      now: () => DateTime.utc(2026, 11, 5),
+    );
+    const kb = 1024;
+    final jsonText = jsonEncode({
+      'info': {'name': 'eKYC'},
+      'variable': [
+        {
+          'key': 'huge',
+          'value':
+              'H' *
+              (ApiToolPostmanCollectionImportService.maxImportedValueBytes + 1),
+        },
+        {'key': 'a', 'value': 'A' * (150 * kb)},
+        {'key': 'b', 'value': 'B' * (250 * kb)},
+        {'key': 'c', 'value': 'C' * (200 * kb)},
+      ],
+      'item': [
+        {
+          'name': 'Submit',
+          'request': {
+            'method': 'POST',
+            'url': 'https://example.com',
+            'body': {'mode': 'raw', 'raw': '{{huge}}{{a}}{{b}}{{c}}'},
+          },
+        },
+      ],
+    });
+
+    final result = service.importJsonText(jsonText);
+    final values = result.collection.environments.single.enabledVariables;
+
+    expect(values['huge'], isEmpty);
+    expect(values['b'], isEmpty);
+    expect(values['a'], hasLength(150 * kb));
+    expect(values['c'], hasLength(200 * kb));
+    expect(result.warnings, hasLength(2));
+    expect(result.warnings, everyElement(contains('sẽ thiếu giá trị này')));
+  });
+
   test('rejects Postman environments without variables', () {
     final service = ApiToolPostmanEnvironmentImportService();
     final jsonText = jsonEncode({'name': 'Empty', 'values': []});

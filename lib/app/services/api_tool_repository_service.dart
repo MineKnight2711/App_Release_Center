@@ -144,21 +144,26 @@ class AmcTeamApiToolDataSource implements TeamApiToolDataSource {
     final kept = items
         .where((item) => item['id']?.toString().trim().isNotEmpty ?? false)
         .toList();
-    kept.forEach(_ensureDocumentFits);
+    for (final item in kept) {
+      _ensureDocumentFits(item, kind);
+    }
     await _api.put('${_teamPath(teamId)}/$kind', body: {'items': kept});
   }
 
   /// The database stores each HTTP Tool as one JSON value; a value that is too
   /// large fails without naming the request, so it is checked here where the
   /// offending request can still be pointed at by name.
-  void _ensureDocumentFits(Map<String, Object?> json) {
+  void _ensureDocumentFits(Map<String, Object?> json, String kind) {
     final bytes = documentBytes(json);
     if (bytes <= _maxDocumentBytes) return;
     final name = (json['name'] ?? json['id'] ?? '').toString().trim();
+    // A collection document holds its environments, not any request body.
+    final hint = kind == 'collections'
+        ? 'Bớt giá trị biến môi trường đang chứa payload (ảnh, file base64).'
+        : 'Bớt body hoặc giá trị form-data đang chứa payload rồi import lại.';
     throw ApiToolRepositoryException(
       '"$name" nặng ${(bytes / 1024).round()} KB, vượt giới hạn '
-      '${_maxDocumentBytes ~/ 1024} KB mỗi mục của database nhóm. Bớt body '
-      'hoặc giá trị form-data đang chứa payload rồi import lại.',
+      '${_maxDocumentBytes ~/ 1024} KB mỗi mục của database nhóm. $hint',
     );
   }
 

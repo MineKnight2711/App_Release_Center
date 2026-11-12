@@ -177,6 +177,17 @@ class ApiToolPostmanCollectionImportService {
   /// than this are dropped instead of failing the whole import.
   static const int maxImportedValueBytes = 256 * 1024;
 
+  /// A collection variable that no `{{name}}` in the collection points at is a
+  /// payload Postman kept around (a base64 image, PDF or XML), not settings,
+  /// once its value is this large.
+  static const int maxUnusedVariableBytes = 16 * 1024;
+
+  /// Collection variables are all stored in the one collection document, so
+  /// together they keep to this share of its 1 MiB.
+  static const int maxImportedVariablesBytes = 512 * 1024;
+
+  static final _variableReference = RegExp(r'\{\{\s*([^{}]+?)\s*\}\}');
+
   final DateTime Function() _now;
   final _warnings = <String>[];
   var _serial = 0;
@@ -209,7 +220,7 @@ class ApiToolPostmanCollectionImportService {
     ]);
     final collectionId = _newId('api_collection');
     final now = _now();
-    final environments = _importVariables(decoded['variable']);
+    final environments = _importVariables(decoded);
     final collection = ApiToolCollectionRoot(
       id: collectionId,
       name: collectionName,
@@ -334,9 +345,9 @@ class ApiToolPostmanCollectionImportService {
     );
   }
 
-  List<ApiToolEnvironment> _importVariables(Object? rawVariables) {
+  List<ApiToolEnvironment> _importVariables(Map<String, Object?> collection) {
     final variables = <ApiToolEnvironmentVariable>[];
-    for (final rawVariable in _list(rawVariables)) {
+    for (final rawVariable in _list(collection['variable'])) {
       final variable = _map(rawVariable);
       final name = _firstNonEmpty([
         _string(variable['key']),
@@ -358,10 +369,110 @@ class ApiToolPostmanCollectionImportService {
       ApiToolEnvironment(
         id: _newId('api_env'),
         name: 'Postman Variables',
-        variables: variables,
+        variables: _fitVariables(
+          variables,
+          _referencedVariableNames(collection),
+        ),
         updatedAt: _now(),
       ),
     ];
+  }
+
+  /// Blanks the values that would push the collection document past the team
+  /// database's per-item limit, keeping each variable's name so the user can
+  /// see what was left behind: payload-sized ones nothing references, any one
+  /// over [maxImportedValueBytes], then the largest until the rest fit in
+  /// [maxImportedVariablesBytes].
+  List<ApiToolEnvironmentVariable> _fitVariables(
+    List<ApiToolEnvironmentVariable> variables,
+    Set<String> referenced,
+  ) {
+    final sizes = [
+      for (final variable in variables) utf8.encode(variable.value).length,
+    ];
+    var total = sizes.fold(0, (sum, size) => sum + size);
+    final reasons = <int, String>{};
+    void blank(int index, String reason) {
+      reasons[index] = reason;
+      total -= sizes[index];
+    }
+
+    for (var i = 0; i < variables.length; i++) {
+      if (!referenced.contains(variables[i].name) &&
+          sizes[i] > maxUnusedVariableBytes) {
+        blank(i, 'không request nào dùng');
+      } else if (sizes[i] > maxImportedValueBytes) {
+        blank(i, 'giới hạn ${_formatBytes(maxImportedValueBytes)}');
+      }
+    }
+    final largestFirst = [
+      for (var i = 0; i < variables.length; i++)
+        if (!reasons.containsKey(i)) i,
+    ]..sort((a, b) => sizes[b].compareTo(sizes[a]));
+    for (final i in largestFirst) {
+      if (total <= maxImportedVariablesBytes) break;
+      blank(
+        i,
+        'các biến collection vượt tổng '
+        '${_formatBytes(maxImportedVariablesBytes)}',
+      );
+    }
+
+    return [
+      for (var i = 0; i < variables.length; i++)
+        if (reasons[i] case final reason?)
+          _blankVariable(
+            variables[i],
+            sizes[i],
+            reason,
+            used: referenced.contains(variables[i].name),
+          )
+        else
+          variables[i],
+    ];
+  }
+
+  ApiToolEnvironmentVariable _blankVariable(
+    ApiToolEnvironmentVariable variable,
+    int bytes,
+    String reason, {
+    required bool used,
+  }) {
+    final name = variable.name;
+    _warnings.add(
+      'Biến collection "$name" (${_formatBytes(bytes)}, $reason)'
+      '${used ? ' — request dùng {{$name}} sẽ thiếu giá trị này' : ''}',
+    );
+    return variable.copyWith(value: '');
+  }
+
+  /// Every `{{name}}` the collection uses outside its own variable list,
+  /// plus those the variables use in each other's values.
+  Set<String> _referencedVariableNames(Map<String, Object?> collection) {
+    final names = <String>{};
+    void scan(Object? node) {
+      if (node is String) {
+        if (!node.contains('{{')) return;
+        for (final match in _variableReference.allMatches(node)) {
+          names.add(match.group(1)!);
+        }
+      } else if (node is Map) {
+        node.values.forEach(scan);
+      } else if (node is List) {
+        node.forEach(scan);
+      }
+    }
+
+    for (final entry in collection.entries) {
+      if (entry.key != 'variable') {
+        scan(entry.value);
+        continue;
+      }
+      for (final variable in _list(entry.value)) {
+        scan(_map(variable)['value']);
+      }
+    }
+    return names;
   }
 
   Iterable<ApiToolHeader> _importHeaders(

@@ -1057,8 +1057,8 @@ mixin _ApiToolDialogCore on State<_ApiToolDialog> {
       _showApiToolSnack(
         result.warnings.isEmpty
             ? 'Đã nhập ${result.requestCount} request từ Postman.'
-            : 'Đã nhập ${result.requestCount} request; '
-                  '${result.warnings.length} oversized value(s) dropped.',
+            : 'Đã nhập ${result.requestCount} request; để trống '
+                  '${result.warnings.length} giá trị quá lớn.',
       );
     } on ApiToolPostmanImportException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -1142,9 +1142,9 @@ mixin _ApiToolDialogCore on State<_ApiToolDialog> {
     if (result.warnings.isEmpty) return null;
     return [
       'Đã nhập ${result.requestCount} request. '
-          '${result.warnings.length} value(s) were too large to store and were '
-          'dropped — Postman had inlined them as base64, and the file entry '
-          'beside each one still points at the real upload:',
+          '${result.warnings.length} giá trị quá lớn để lưu nên đã được để '
+          'trống — Postman nhúng sẵn chúng dạng base64 (ảnh, file); field '
+          'file bên cạnh form-data vẫn trỏ tới file upload thật:',
       ...result.warnings.map((warning) => '  • $warning'),
     ].join('\n');
   }
