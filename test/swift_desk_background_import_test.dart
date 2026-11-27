@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:app_management_center/app/services/app_background_service.dart';
 import 'package:app_management_center/app/modules/swift_desk/infrastructure/remote_settings.dart';
@@ -96,4 +97,47 @@ void main() {
       expect(settings.flag('restoreInternet'), isFalse);
     },
   );
+  group('quit guard', () {
+    Future<Object?> nativeQuit(Object? arguments) async {
+      const codec = StandardMethodCodec();
+      final reply = Completer<ByteData?>();
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            channel.name,
+            codec.encodeMethodCall(MethodCall('quit', arguments)),
+            reply.complete,
+          );
+      final data = await reply.future;
+      return data == null ? null : codec.decodeEnvelope(data);
+    }
+
+    test('a refused password keeps AMC running', () async {
+      final service = AppBackgroundService(channel: channel);
+      service.register('appGuard');
+      service.quitGuard = () async => false;
+      expect(await nativeQuit(null), isFalse);
+      expect(calls.where((c) => c.method == 'quitNow'), isEmpty);
+    });
+
+    test('an accepted password quits', () async {
+      final service = AppBackgroundService(channel: channel);
+      service.register('appGuard');
+      service.quitGuard = () async => true;
+      await nativeQuit(null);
+      expect(calls.last.method, 'quitNow');
+    });
+
+    test('a system shutdown never waits for the guard', () async {
+      final service = AppBackgroundService(channel: channel);
+      service.register('appGuard');
+      var asked = false;
+      service.quitGuard = () async {
+        asked = true;
+        return false;
+      };
+      await nativeQuit({'force': true});
+      expect(asked, isFalse);
+      expect(calls.last.method, 'quitNow');
+    });
+  });
 }

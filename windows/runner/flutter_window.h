@@ -14,7 +14,8 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project, FlutterWindow* main = nullptr);
+  explicit FlutterWindow(const flutter::DartProject& project, FlutterWindow* main = nullptr,
+                         bool guard_prompt = false);
   virtual ~FlutterWindow();
 
  protected:
@@ -34,6 +35,16 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> windows_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> background_channel_;
   std::unique_ptr<FlutterWindow> popup_;
+  // App Guard: the password prompt for a frozen app. On the main window,
+  // guard_ is the channel Dart drives; on the prompt window it is the
+  // prompt's own channel.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> guard_;
+  std::unique_ptr<FlutterWindow> guard_popup_;
+  flutter::EncodableValue guard_snapshot_;
+  bool is_guard_prompt_ = false;
+  bool guard_ready_ = false;
+  bool guard_visible_ = false;
+  bool restore_background_ = false;
   FlutterWindow* main_ = nullptr;
   flutter::EncodableValue snapshot_;
   bool popup_ready_ = false;
@@ -45,6 +56,10 @@ class FlutterWindow : public Win32Window {
   bool session_locked_ = false;
   bool topmost_ = true;
   void ShowReminder();
+  void ShowGuardPrompt();
+  void HideGuardPrompt();
+  void SetUpGuardPrompt();
+  void SetUpGuardHost();
   bool SetTray(bool enabled);
   void RestoreMain();
 };

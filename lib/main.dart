@@ -3,6 +3,11 @@ import 'dart:async';
 import 'package:app_management_center/app/modules/analytics/analytics_activity.dart';
 import 'dart:convert';
 import 'package:amc_remote_core/amc_remote_core.dart';
+import 'package:amc_app_guard/amc_app_guard.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_service.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_smoke.dart';
+import 'package:app_management_center/app/modules/app_guard/views/app_guard_prompt_app.dart';
+import 'package:app_management_center/app/modules/app_guard/views/app_guard_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/services/plan_studio_runtime.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/reminder_popup_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/plan_studio_view.dart';
@@ -157,6 +162,40 @@ Future<void> main(List<String> args) async {
     runApp(const ReminderPopupApp());
     return;
   }
+  if (args.contains('--app-guard-prompt')) {
+    runApp(const AppGuardPromptApp());
+    return;
+  }
+  String? argValue(String name) => args
+      .where((a) => a.startsWith('$name='))
+      .map((a) => a.substring(name.length + 1))
+      .firstOrNull;
+  final guardTarget =
+      argValue('--app-guard-smoke-target') ??
+      r'C:\Windows\System32\charmap.exe';
+  final guardSmoke = argValue('--app-guard-smoke-report');
+  if (guardSmoke != null) {
+    runApp(
+      AppGuardNativeSmokeApp(
+        reportPath: guardSmoke,
+        target: guardTarget,
+        holdSeconds:
+            int.tryParse(argValue('--app-guard-smoke-hold-seconds') ?? '') ?? 2,
+      ),
+    );
+    return;
+  }
+  final guardE2e = argValue('--app-guard-e2e-report');
+  if (guardE2e != null) {
+    runApp(
+      AppGuardPromptSmokeApp(
+        reportPath: guardE2e,
+        target: guardTarget,
+        password: argValue('--app-guard-e2e-password') ?? '2468',
+      ),
+    );
+    return;
+  }
   if (runWebViewTitleBarWidget(args)) {
     return;
   }
@@ -184,7 +223,23 @@ Future<void> main(List<String> args) async {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (Platform.isWindows) unawaited(_startPlanStudio());
       unawaited(_restoreSwiftDesk());
+      unawaited(_startAppGuard());
     });
+  }
+}
+
+/// Starts App Guard whether or not anyone is signed in to AMC: the lock is
+/// about this computer, not the AMC account.
+Future<void> _startAppGuard() async {
+  final guard = Get.put(
+    AppGuardService(platform: MethodChannelAppGuard.instance),
+    permanent: true,
+  );
+  AppBackgroundService.shared.quitGuard = confirmAppGuardQuit;
+  try {
+    await guard.start();
+  } catch (e) {
+    debugPrint('App Guard could not start: $e');
   }
 }
 

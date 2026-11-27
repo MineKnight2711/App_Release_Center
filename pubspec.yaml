@@ -7,6 +7,8 @@ environment:
   sdk: ^3.11.4
 
 dependencies:
+  amc_app_guard:
+    path: packages/amc_app_guard
   amc_remote_core:
     path: packages/amc_remote_core
   amc_remote_platform:

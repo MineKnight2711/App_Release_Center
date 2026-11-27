@@ -6,6 +6,7 @@
 
 #include "generated_plugin_registrant.h"
 
+#include <amc_app_guard/amc_app_guard_plugin_c_api.h>
 #include <amc_remote_platform/amc_remote_platform_plugin_c_api.h>
 #include <audioplayers_windows/audioplayers_windows_plugin.h>
 #include <desktop_drop/desktop_drop_plugin.h>
@@ -18,6 +19,8 @@
 #include <webview_windows/webview_windows_plugin.h>
 
 void RegisterPlugins(flutter::PluginRegistry* registry) {
+  AmcAppGuardPluginCApiRegisterWithRegistrar(
+      registry->GetRegistrarForPlugin("AmcAppGuardPluginCApi"));
   AmcRemotePlatformPluginCApiRegisterWithRegistrar(
       registry->GetRegistrarForPlugin("AmcRemotePlatformPluginCApi"));
   AudioplayersWindowsPluginRegisterWithRegistrar(

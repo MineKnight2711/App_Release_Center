@@ -11,6 +11,8 @@ class AppDelegate: FlutterAppDelegate {
   private var quitting = false
   var isQuitting: Bool { quitting }
   private var backgroundActivity: NSObjectProtocol?
+  private var poweringOff = false
+  private var powerOffObserver: NSObjectProtocol?
   func installBackground(_ messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "amc/background", binaryMessenger: messenger)
     backgroundChannel = channel
@@ -76,14 +78,25 @@ class AppDelegate: FlutterAppDelegate {
     if quitting || backgroundChannel == nil { return .terminateNow }
     if terminating { return .terminateLater }
     terminating = true
-    backgroundChannel?.invokeMethod("quit", arguments: nil) { [weak self] _ in
+    // A shutdown or log-out must never wait on App Guard's password prompt.
+    let arguments: Any? = poweringOff ? ["force": true] : nil
+    backgroundChannel?.invokeMethod("quit", arguments: arguments) { [weak self] reply in
       guard let self = self, !self.quitting else { return }
+      if reply as? Bool == false {
+        // App Guard's password was not given: stay running.
+        self.terminating = false
+        NSApp.reply(toApplicationShouldTerminate: false)
+        return
+      }
       self.quitting = true; NSApp.reply(toApplicationShouldTerminate: true)
     }
     return .terminateLater
   }
   override func applicationDidFinishLaunching(_ notification: Notification) {
     super.applicationDidFinishLaunching(notification)
+    powerOffObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.poweringOff = true }
     // Refresh the Dock icon even when Launch Services cached an older build.
     if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
        let icon = NSImage(contentsOf: iconURL) {

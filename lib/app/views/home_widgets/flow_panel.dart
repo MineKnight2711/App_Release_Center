@@ -825,6 +825,7 @@ enum _AutomationMenuAction {
   apiMonitor,
   flowFin,
   safe,
+  appGuard,
   mailCleaner,
   bundleCheck,
   qaDesk,
@@ -850,6 +851,8 @@ Future<void> _runAutomationMenuAction(
       await showFlowFinDialog(context);
     case _AutomationMenuAction.safe:
       await showSafe(context);
+    case _AutomationMenuAction.appGuard:
+      await showAppGuard(context);
     case _AutomationMenuAction.mailCleaner:
       await showMailCleaner(context);
     case _AutomationMenuAction.bundleCheck:
@@ -945,6 +948,14 @@ class _AutomationMenuButton extends GetView<HomeController> {
               icon: Icons.lock_outline_rounded,
               title: 'Két sắt',
               subtitle: 'Mật khẩu, API key, env, JSON key đã mã hoá.',
+            ),
+          ),
+          const PopupMenuItem(
+            value: _AutomationMenuAction.appGuard,
+            child: _ExtendedMenuItem(
+              icon: Icons.app_blocking_outlined,
+              title: 'Khoá ứng dụng',
+              subtitle: 'Bắt nhập mật khẩu trước khi mở app đã chọn.',
             ),
           ),
           const PopupMenuItem(

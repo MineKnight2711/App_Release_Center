@@ -3,6 +3,7 @@
 #
 
 list(APPEND FLUTTER_PLUGIN_LIST
+  amc_app_guard
   amc_remote_platform
   audioplayers_windows
   desktop_drop

@@ -5,6 +5,7 @@
 import FlutterMacOS
 import Foundation
 
+import amc_app_guard
 import amc_remote_platform
 import audioplayers_darwin
 import desktop_drop
@@ -18,6 +19,7 @@ import shared_preferences_foundation
 import url_launcher_macos
 
 func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
+  AmcAppGuardPlugin.register(with: registry.registrar(forPlugin: "AmcAppGuardPlugin"))
   AmcRemotePlatformPlugin.register(with: registry.registrar(forPlugin: "AmcRemotePlatformPlugin"))
   AudioplayersDarwinPlugin.register(with: registry.registrar(forPlugin: "AudioplayersDarwinPlugin"))
   DesktopDropPlugin.register(with: registry.registrar(forPlugin: "DesktopDropPlugin"))

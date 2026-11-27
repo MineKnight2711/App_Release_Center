@@ -26,6 +26,7 @@ function Assert-PayloadArchive {
   $requiredEntries = @(
     'app_management_center.exe',
     'amc_remote_unlock_provider.dll',
+    'amc_app_guard_plugin.dll',
     'flutter_windows.dll',
     'install_remote_unlock.ps1',
     'uninstall_remote_unlock.ps1',

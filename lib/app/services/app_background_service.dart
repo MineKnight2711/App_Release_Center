@@ -63,6 +63,11 @@ class AppBackgroundService extends ChangeNotifier {
     return done.future;
   }
 
+  /// Asked before a quit from the tray, the menu bar or Cmd+Q. Returning
+  /// false keeps AMC running. App Guard sets it while it is on, so quitting
+  /// AMC — which stops the guard — takes the guard's password.
+  Future<bool> Function()? quitGuard;
+
   Future<void> restore() => channel.invokeMethod<void>('restore');
   Future<void> quit() => _quitting ??= _quit();
   Future<void> _quit() async {
@@ -78,6 +83,15 @@ class AppBackgroundService extends ChangeNotifier {
 
   Future<dynamic> _receive(MethodCall call) async {
     if (call.method == 'quit') {
+      // A system shutdown or sign-out passes force: it must never wait on a
+      // prompt nobody will answer.
+      final arguments = call.arguments;
+      final force = arguments is Map && arguments['force'] == true;
+      final guard = quitGuard;
+      if (!force && _quitting == null && guard != null && !await guard()) {
+        // Tells the runner to stay open.
+        return false;
+      }
       await quit();
       return null;
     }

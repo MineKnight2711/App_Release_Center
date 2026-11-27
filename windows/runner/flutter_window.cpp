@@ -25,9 +25,160 @@ std::wstring ExecutableDirectory() {
 }
 }
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project, FlutterWindow* main)
-    : project_(project), main_(main) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, FlutterWindow* main,
+                             bool guard_prompt)
+    : project_(project), is_guard_prompt_(guard_prompt), main_(main) {}
 FlutterWindow::~FlutterWindow() { OnDestroy(); }
+
+namespace {
+// A background process may not take the foreground on its own. Sharing the
+// current foreground thread's input state for a moment is the documented
+// way to be allowed to, so the password field gets the keyboard without the
+// person clicking it first.
+void TakeForeground(HWND window, HWND focus) {
+  HWND foreground = GetForegroundWindow();
+  const DWORD self = GetCurrentThreadId();
+  const DWORD other = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+  const bool attach = other != 0 && other != self && AttachThreadInput(other, self, TRUE);
+  SetForegroundWindow(window);
+  BringWindowToTop(window);
+  SetActiveWindow(window);
+  // The keyboard goes to the Flutter view, not the frame around it.
+  if (focus) SetFocus(focus);
+  if (attach) AttachThreadInput(other, self, FALSE);
+  if (GetForegroundWindow() != window) {
+    FLASHWINFO flash{sizeof(flash), window, FLASHW_ALL | FLASHW_TIMERNOFG, 0, 0};
+    FlashWindowEx(&flash);
+  }
+}
+
+int64_t HoldIdOf(const flutter::EncodableValue& snapshot) {
+  const auto* map = std::get_if<flutter::EncodableMap>(&snapshot);
+  if (!map) return 0;
+  const auto it = map->find(flutter::EncodableValue("holdId"));
+  if (it == map->end()) return 0;
+  if (const auto* narrow = std::get_if<int32_t>(&it->second)) return *narrow;
+  if (const auto* wide = std::get_if<int64_t>(&it->second)) return *wide;
+  return 0;
+}
+}  // namespace
+
+void FlutterWindow::ShowGuardPrompt() {
+  const HWND window = GetHandle();
+  if (!window) return;
+  RECT rect{};
+  GetWindowRect(window, &rect);
+  const int width = rect.right - rect.left;
+  const int height = rect.bottom - rect.top;
+  int x = rect.left, y = rect.top;
+  if (!guard_visible_) {
+    // Centre on the monitor the person is working on.
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    GetMonitorInfo(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &info);
+    x = info.rcWork.left + ((info.rcWork.right - info.rcWork.left) - width) / 2;
+    y = info.rcWork.top + ((info.rcWork.bottom - info.rcWork.top) - height) / 3;
+  }
+  SetWindowPos(window, HWND_TOPMOST, x, y, width, height, SWP_SHOWWINDOW);
+  guard_visible_ = true;
+  TakeForeground(window, flutter_controller_ ? flutter_controller_->view()->GetNativeWindow()
+                                            : nullptr);
+  if (guard_) guard_->InvokeMethod("focus", nullptr);
+}
+
+void FlutterWindow::HideGuardPrompt() {
+  guard_snapshot_ = Value();
+  if (guard_popup_) {
+    guard_popup_->guard_visible_ = false;
+    ShowWindow(guard_popup_->GetHandle(), SW_HIDE);
+  }
+}
+
+// The prompt window's side: ready/rendered come from its Dart, and a typed
+// password is passed through to the main engine, which alone may check it.
+void FlutterWindow::SetUpGuardPrompt() {
+  guard_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/app_guard_prompt",
+      &flutter::StandardMethodCodec::GetInstance());
+  guard_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    const Value args = call.arguments() ? *call.arguments() : Value();
+    if (method == "ready") {
+      guard_ready_ = true;
+      result->Success(main_->guard_snapshot_);
+      return;
+    }
+    if (method == "rendered") {
+      if (!std::holds_alternative<std::monostate>(main_->guard_snapshot_)) ShowGuardPrompt();
+      result->Success();
+      return;
+    }
+    if (method == "submit" && main_->guard_) {
+      auto reply = std::shared_ptr<flutter::MethodResult<Value>>(result.release());
+      main_->guard_->InvokeMethod(
+          "submit", std::make_unique<Value>(args),
+          std::make_unique<flutter::MethodResultFunctions<Value>>(
+              [reply](const Value* value) {
+                if (value) reply->Success(*value); else reply->Success();
+              },
+              [reply](const std::string& code, const std::string& message, const Value*) {
+                reply->Error(code, message);
+              },
+              [reply]() { reply->NotImplemented(); }));
+      return;
+    }
+    if (method == "cancel" && main_->guard_) {
+      main_->HideGuardPrompt();
+      main_->guard_->InvokeMethod("cancel", std::make_unique<Value>(args));
+      result->Success();
+      return;
+    }
+    result->NotImplemented();
+  });
+}
+
+// The main window's side: Dart shows and hides the prompt.
+void FlutterWindow::SetUpGuardHost() {
+  guard_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/app_guard_prompt",
+      &flutter::StandardMethodCodec::GetInstance());
+  guard_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    if (method == "show") {
+      guard_snapshot_ = call.arguments() ? *call.arguments() : Value();
+      if (!guard_popup_) {
+        auto prompt_project = project_;
+        prompt_project.set_dart_entrypoint_arguments({"--app-guard-prompt"});
+        guard_popup_ = std::make_unique<FlutterWindow>(prompt_project, this, true);
+        if (!guard_popup_->Create(L"AMC \u00b7 Kho\u00e1 \u1ee9ng d\u1ee5ng", Point(200, 200),
+                                  Size(460, 290))) {
+          guard_popup_.reset();
+          result->Error("window", "Cannot create the App Guard prompt");
+          return;
+        }
+        guard_popup_->SetQuitOnClose(false);
+        const HWND prompt = guard_popup_->GetHandle();
+        const LONG_PTR style = GetWindowLongPtr(prompt, GWL_STYLE);
+        SetWindowLongPtr(prompt, GWL_STYLE,
+                         style & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_THICKFRAME));
+        SetWindowPos(prompt, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+      } else if (guard_popup_->guard_ready_ && guard_popup_->guard_) {
+        guard_popup_->guard_->InvokeMethod("snapshot", std::make_unique<Value>(guard_snapshot_));
+      }
+      result->Success();
+      return;
+    }
+    if (method == "hide") {
+      HideGuardPrompt();
+      result->Success();
+      return;
+    }
+    result->NotImplemented();
+  });
+}
 
 bool FlutterWindow::SetTray(bool enabled) {
   NOTIFYICONDATA data{};
@@ -70,6 +221,11 @@ bool FlutterWindow::OnCreate() {
   // Popup is a renderer only. It needs no Firebase, SQLite, webview or other plugins.
   if (!main_) RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow(), main_ == nullptr);
+  if (is_guard_prompt_) {
+    SetUpGuardPrompt();
+    flutter_controller_->ForceRedraw();
+    return true;
+  }
   reminders_ = std::make_unique<flutter::MethodChannel<Value>>(flutter_controller_->engine()->messenger(),
       "amc/plan_reminders", &flutter::StandardMethodCodec::GetInstance());
   reminders_->SetMethodCallHandler([this](const auto& call, auto result) {
@@ -187,6 +343,7 @@ bool FlutterWindow::OnCreate() {
       if (execute.hProcess != nullptr) CloseHandle(execute.hProcess);
       result->Success();
     });
+    SetUpGuardHost();
     WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
     flutter_controller_->engine()->SetNextFrameCallback([this]() { Show(); });
   }
@@ -197,6 +354,8 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   if (!main_) { SetTray(false); WTSUnRegisterSessionNotification(GetHandle()); }
   popup_.reset();
+  guard_popup_.reset();
+  if (guard_) { guard_->SetMethodCallHandler(nullptr); guard_.reset(); }
   if (background_channel_) { background_channel_->SetMethodCallHandler(nullptr); background_channel_.reset(); }
   if (windows_) { windows_->SetMethodCallHandler(nullptr); windows_.reset(); }
   if (reminders_) { reminders_->SetMethodCallHandler(nullptr); reminders_.reset(); }
@@ -206,6 +365,16 @@ void FlutterWindow::OnDestroy() {
 
 LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
   if (message == WM_CLOSE) {
+    if (main_ && is_guard_prompt_) {
+      // Closing the prompt is a Cancel: the frozen app is ended.
+      const int64_t hold = HoldIdOf(main_->guard_snapshot_);
+      main_->HideGuardPrompt();
+      if (hold != 0 && main_->guard_) {
+        main_->guard_->InvokeMethod("cancel", std::make_unique<Value>(flutter::EncodableMap{
+            {Value("holdId"), Value(hold)}}));
+      }
+      return 0;
+    }
     if (main_) {
       if (reminders_) reminders_->InvokeMethod("dismiss", nullptr);
       return 0;
@@ -215,9 +384,22 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
       if (!quit_requested_) {
         quit_requested_ = true;
         auto finish = [this, hwnd]() { quitting_ = true; PostMessage(hwnd, WM_CLOSE, 0, 0); };
+        // Dart answers false when App Guard's password was not given: stay
+        // open, and back in the tray if that is where the quit came from.
+        auto veto = [this]() {
+          quit_requested_ = false;
+          background_ = restore_background_ && tray_added_;
+          restore_background_ = false;
+        };
         background_channel_->InvokeMethod("quit", nullptr,
           std::make_unique<flutter::MethodResultFunctions<Value>>(
-            [finish](const Value*) { finish(); },
+            [finish, veto](const Value* value) {
+              if (value && std::holds_alternative<bool>(*value) && !std::get<bool>(*value)) {
+                veto();
+                return;
+              }
+              finish();
+            },
             [finish](const std::string&, const std::string&, const Value*) { finish(); }, finish));
       }
       return 0;
@@ -242,7 +424,11 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
       if (selected == 2) { RestoreMain(); reminders_->InvokeMethod("today", nullptr); }
       if (selected == 3) reminders_->InvokeMethod("pause", nullptr);
       if (selected == 5) { RestoreMain(); background_channel_->InvokeMethod("open", std::make_unique<Value>("remoteHost")); }
-      if (selected == 4) { background_ = false; PostMessage(hwnd, WM_CLOSE, 0, 0); }
+      if (selected == 4) {
+        restore_background_ = background_;
+        background_ = false;
+        PostMessage(hwnd, WM_CLOSE, 0, 0);
+      }
     }
     return 0;
   }
