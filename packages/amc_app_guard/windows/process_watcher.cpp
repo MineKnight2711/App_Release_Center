@@ -504,12 +504,16 @@ const Rule* ProcessWatcher::Match(const Entry& entry) {
 }
 
 HANDLE ProcessWatcher::Suspend(const Entry& entry) {
+  return SuspendProcess(entry.pid, entry.created);
+}
+
+HANDLE ProcessWatcher::SuspendProcess(DWORD pid, ULONGLONG created) {
   if (!Nt().suspend) return nullptr;
   HANDLE process = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE |
                                    PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
-                               FALSE, entry.pid);
+                               FALSE, pid);
   if (!process) return nullptr;
-  if (CreationTime(process) != entry.created || Nt().suspend(process) < 0) {
+  if (CreationTime(process) != created || Nt().suspend(process) < 0) {
     CloseHandle(process);
     return nullptr;
   }
@@ -673,6 +677,51 @@ bool ProcessWatcher::Release(int64_t hold_id) {
   unlocked_.insert(hold->second.rule);
   holds_.erase(hold);
   return true;
+}
+
+int ProcessWatcher::Relock(const std::set<std::string>& rules) {
+  std::vector<Event> events;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::map<std::string, int64_t> fresh;
+    for (auto& [pid, tracked] : tracked_) {
+      if (tracked.state != State::kAllowed) continue;
+      if (!rules.empty() && !rules.count(tracked.rule)) continue;
+      HANDLE handle = SuspendProcess(pid, tracked.created);
+      if (!handle) continue;
+      auto found = fresh.find(tracked.rule);
+      int64_t hold_id = 0;
+      if (found == fresh.end()) {
+        hold_id = next_hold_++;
+        Hold hold;
+        hold.id = hold_id;
+        hold.rule = tracked.rule;
+        hold.path = ProcessPath(handle);
+        hold.name = Lower(FileName(hold.path));
+        Event event;
+        event.kind = Event::Kind::kHeld;
+        event.hold_id = hold_id;
+        event.rule_id = tracked.rule;
+        event.pid = pid;
+        event.name = hold.name;
+        event.path = hold.path;
+        event.relock = true;
+        events.push_back(std::move(event));
+        holds_[hold_id] = std::move(hold);
+        fresh[tracked.rule] = hold_id;
+      } else {
+        hold_id = found->second;
+      }
+      holds_[hold_id].processes.push_back(HeldProcess{ProcessKey{pid, tracked.created}, handle});
+      tracked.state = State::kHeld;
+      tracked.hold = hold_id;
+    }
+    // Locked again: the next launch joins the new hold instead of walking in.
+    for (const auto& [rule, id] : fresh) unlocked_.erase(rule);
+  }
+  const int count = static_cast<int>(events.size());
+  for (auto& event : events) sink_(std::move(event));
+  return count;
 }
 
 bool ProcessWatcher::Kill(int64_t hold_id) {

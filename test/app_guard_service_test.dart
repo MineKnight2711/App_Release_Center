@@ -4,10 +4,12 @@ import 'dart:io';
 
 import 'package:amc_app_guard/amc_app_guard.dart';
 import 'package:app_management_center/app/modules/app_guard/models/app_guard_models.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_mac_watchdog.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_password.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_prompt_host.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_service.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_store.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_uac.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_prompt_app.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_view.dart';
 import 'package:app_management_center/app/modules/safe/services/safe_vault.dart';
@@ -56,6 +58,14 @@ class FakePlatform implements AppGuardPlatform {
   Future<bool> kill(int holdId) async {
     killed.add(holdId);
     return true;
+  }
+
+  final relocks = <Set<String>>[];
+
+  @override
+  Future<int> relock(Set<String> ruleIds) async {
+    relocks.add(ruleIds);
+    return 1;
   }
 
   @override
@@ -492,6 +502,161 @@ void main() {
       await pumpEventQueue();
       expect(service.unlockedRules, isEmpty);
       expect(service.unprotected.single.reason, 'access_denied');
+    });
+  });
+
+  group('phase 2', () {
+    test('turning the clock back does not shorten a lockout', () async {
+      final service = make();
+      await service.start();
+      await service.setPassword('2468');
+      for (var i = 0; i < 5; i++) {
+        await service.checkPassword('0000');
+      }
+      final reloaded = make();
+      await reloaded.start();
+      now = now.subtract(const Duration(hours: 2));
+      expect(reloaded.lockedUntil, isNotNull);
+      expect((await reloaded.checkPassword('2468')).ok, isFalse);
+    });
+
+    test('a screen lock relocks open apps when asked to', () async {
+      final service = await ready();
+      final id = service.apps.single.id;
+      platform.hold(7, id);
+      await pumpEventQueue();
+      await prompt.submit(7, '2468');
+      platform.events_.add(const AppGuardSession(locked: true));
+      await pumpEventQueue();
+      expect(platform.relocks, isEmpty, reason: 'off by default');
+
+      await service.setRelockOnScreenLock(true);
+      platform.events_.add(const AppGuardSession(locked: true));
+      await pumpEventQueue();
+      expect(platform.relocks.single, isEmpty);
+    });
+
+    test('a relocked app is never killed by the prompt timeout', () async {
+      final service = make(timeout: const Duration(milliseconds: 30));
+      await service.start();
+      await service.setPassword('2468');
+      await service.addApp(chrome);
+      await service.setEnabled(true);
+      platform.events_.add(
+        AppGuardHeld(
+          holdId: 4,
+          ruleId: service.apps.single.id,
+          pid: 1,
+          name: 'chrome.exe',
+          path: r'C:\Chrome\chrome.exe',
+          relock: true,
+        ),
+      );
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(platform.killed, isEmpty);
+      expect(service.pending.single.relock, isTrue);
+    });
+
+    test('no prompt times out while the screen is locked', () async {
+      final service = make(timeout: const Duration(milliseconds: 30));
+      await service.start();
+      await service.setPassword('2468');
+      await service.addApp(chrome);
+      await service.setEnabled(true);
+      platform.events_.add(const AppGuardSession(locked: true));
+      platform.hold(5, service.apps.single.id);
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(platform.killed, isEmpty);
+      platform.events_.add(const AppGuardSession(locked: false));
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+      expect(platform.killed, [5]);
+    });
+
+    test('only valid unlock limits are accepted and saved', () async {
+      final service = make();
+      await service.start();
+      await service.setMaxUnlockMinutes(30);
+      expect(
+        () => service.setMaxUnlockMinutes(7),
+        throwsA(isA<AppGuardException>()),
+      );
+      final reloaded = make();
+      await reloaded.start();
+      expect(reloaded.config.maxUnlockMinutes, 30);
+    });
+
+    test(
+      'lock all browsers adds every browser once and nothing else',
+      () async {
+        platform.installed = const [
+          chrome,
+          zalo,
+          AppDescriptor(
+            name: 'Edge',
+            path: r'C:\Edge\msedge.exe',
+            exeName: 'msedge.exe',
+          ),
+          AppDescriptor(
+            name: 'Cốc Cốc',
+            path: r'C:\CocCoc\browser.exe',
+            exeName: 'browser.exe',
+            productName: 'Cốc Cốc',
+          ),
+        ];
+        final service = make();
+        await service.start();
+        expect(await service.lockAllBrowsers(), 3);
+        expect(await service.lockAllBrowsers(), 0);
+        expect(service.apps.map((a) => a.exeName).toSet(), {
+          'chrome.exe',
+          'msedge.exe',
+          'browser.exe',
+        });
+      },
+    );
+
+    test(
+      'the macOS watchdog restarts AMC only after a crash or a kill',
+      () async {
+        final calls = <String>[];
+        final watchdog = AppGuardMacWatchdog(
+          home: directory.path,
+          executable: '/Applications/AMC.app/Contents/MacOS/AMC',
+          run: (exe, args) async {
+            calls.add('$exe ${args.join(' ')}');
+            return ProcessResult(0, 0, exe == 'id' ? '501\n' : '', '');
+          },
+        );
+        expect(await watchdog.install(), isNull);
+        final plist = await File(watchdog.plistPath).readAsString();
+        expect(plist, contains('<key>SuccessfulExit</key><false/>'));
+        expect(plist, contains('/Applications/AMC.app/Contents/MacOS/AMC'));
+        expect(calls.last, startsWith('launchctl bootstrap gui/501 '));
+        await watchdog.remove();
+        expect(File(watchdog.plistPath).existsSync(), isFalse);
+        expect(
+          await AppGuardMacWatchdog(
+            home: directory.path,
+            executable: '/tmp/amc',
+          ).install(),
+          isNotNull,
+        );
+      },
+    );
+
+    test('UAC status is read from the registry output', () {
+      expect(
+        AppGuardUac.parse('    ConsentPromptBehaviorAdmin    REG_DWORD    0x5'),
+        5,
+      );
+      expect(
+        AppGuardUac.parse('ConsentPromptBehaviorAdmin    REG_DWORD    0x1'),
+        1,
+      );
+      expect(AppGuardUac.parse('nothing'), isNull);
     });
   });
 

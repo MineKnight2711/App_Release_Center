@@ -10,9 +10,11 @@ import 'package:uuid/uuid.dart';
 
 import '../../../services/app_background_service.dart';
 import '../models/app_guard_models.dart';
+import 'app_guard_mac_watchdog.dart';
 import 'app_guard_password.dart';
 import 'app_guard_prompt_host.dart';
 import 'app_guard_store.dart';
+import 'app_guard_uac.dart';
 
 class AppGuardException implements Exception {
   const AppGuardException(this.message);
@@ -74,11 +76,23 @@ abstract class AppGuardDesktopHooks {
 
 class DefaultAppGuardDesktopHooks implements AppGuardDesktopHooks {
   @override
-  Future<void> setBackground(bool enabled) =>
-      AppBackgroundService.shared.reason('appGuard', enabled);
+  Future<void> setBackground(bool enabled) async {
+    await AppBackgroundService.shared.reason('appGuard', enabled);
+    // Turning the guard off hands start-at-login back to the login item.
+    if (!enabled && Platform.isMacOS) await AppGuardMacWatchdog().remove();
+  }
 
   @override
   Future<String?> ensureAutoStart() async {
+    if (Platform.isMacOS) {
+      // The watchdog both starts AMC at login and restarts it when killed;
+      // the login item would only race it.
+      try {
+        final service = DesktopAutoStartService();
+        if (await service.isEnabled()) await service.setEnabled(false);
+      } catch (_) {}
+      return AppGuardMacWatchdog().install();
+    }
     final service = DesktopAutoStartService();
     if (!service.supported) return null;
     try {
@@ -110,6 +124,7 @@ class AppGuardService extends ChangeNotifier {
     AppGuardPromptHost? prompt,
     AppGuardSystemAuth? systemAuth,
     AppGuardDesktopHooks? hooks,
+    AppGuardUac? uac,
     DateTime Function()? now,
     String Function()? newId,
     this.promptTimeout = const Duration(minutes: 2),
@@ -119,6 +134,7 @@ class AppGuardService extends ChangeNotifier {
        _prompt = prompt ?? ChannelAppGuardPromptHost(),
        _systemAuth = systemAuth ?? LocalAuthAppGuardSystemAuth(),
        _hooks = hooks ?? DefaultAppGuardDesktopHooks(),
+       _uac = uac ?? AppGuardUac(),
        _now = now ?? DateTime.now,
        _newId = newId ?? (() => const Uuid().v4());
 
@@ -131,6 +147,7 @@ class AppGuardService extends ChangeNotifier {
   final AppGuardPromptHost _prompt;
   final AppGuardSystemAuth _systemAuth;
   final AppGuardDesktopHooks _hooks;
+  final AppGuardUac _uac;
   final DateTime Function() _now;
   final String Function() _newId;
   final Duration promptTimeout;
@@ -141,6 +158,12 @@ class AppGuardService extends ChangeNotifier {
   final List<UnprotectedLaunch> _unprotected = [];
   StreamSubscription<AppGuardEvent>? _events;
   Timer? _timeout;
+  final Map<String, Timer> _unlockTimers = {};
+  bool _sessionLocked = false;
+  // A lockout set in this run is also timed on a monotonic clock, so moving
+  // the wall clock forward does not end it early either.
+  final Stopwatch _clock = Stopwatch()..start();
+  Duration? _lockEndsAt;
   int? _presented;
   bool _ready = false;
   String? _lastError;
@@ -160,10 +183,27 @@ class AppGuardService extends ChangeNotifier {
   String? get lastError => _lastError;
   String? get autoStartWarning => _autoStartWarning;
 
+  /// The later of now and the latest time a check has seen: turning the
+  /// clock back does not shorten a lockout.
+  DateTime get _wallNow {
+    final now = _now();
+    final seen = _config.lastSeen;
+    return seen != null && seen.isAfter(now) ? seen : now;
+  }
+
   DateTime? get lockedUntil {
     final until = _config.lockedUntil;
-    return until != null && until.isAfter(_now()) ? until : null;
+    if (until == null) return null;
+    final ends = _lockEndsAt;
+    if (ends != null && _clock.elapsed < ends) {
+      final byClock = _now().add(ends - _clock.elapsed);
+      return byClock.isAfter(until) ? byClock : until;
+    }
+    return until.isAfter(_wallNow) ? until : null;
   }
+
+  bool get sessionLocked => _sessionLocked;
+  bool get uacSupported => _uac.supported;
 
   Future<T> _serial<T>(Future<T> Function() action) {
     final done = Completer<T>();
@@ -237,7 +277,13 @@ class AppGuardService extends ChangeNotifier {
         await _presentNext();
       }
     }
-    if (!active) _unlocked.clear();
+    if (!active) {
+      _unlocked.clear();
+      for (final timer in _unlockTimers.values) {
+        timer.cancel();
+      }
+      _unlockTimers.clear();
+    }
     _unlocked.removeWhere((id) => !live.contains(id));
   }
 
@@ -261,8 +307,10 @@ class AppGuardService extends ChangeNotifier {
             pid: event.pid,
             name: event.name,
             path: event.path,
+            relock: event.relock,
           ),
         );
+        _unlocked.remove(event.ruleId);
         if (_presented == null) unawaited(_presentNext());
       case AppGuardHoldEnded():
         _pending.removeWhere((h) => h.holdId == event.holdId);
@@ -272,6 +320,9 @@ class AppGuardService extends ChangeNotifier {
         }
       case AppGuardRelocked():
         _unlocked.remove(event.ruleId);
+        _unlockTimers.remove(event.ruleId)?.cancel();
+      case AppGuardSession():
+        unawaited(_onSession(event.locked));
       case AppGuardUnprotected():
         _unprotected.insert(
           0,
@@ -330,7 +381,44 @@ class AppGuardService extends ChangeNotifier {
 
   void _armTimeout(int holdId) {
     _timeout?.cancel();
+    final hold = _pending.where((h) => h.holdId == holdId).firstOrNull;
+    // Nobody can answer behind a locked screen, and an app frozen again
+    // while open may hold the person's work: neither times out into a kill.
+    if (_sessionLocked || (hold?.relock ?? false)) return;
     _timeout = Timer(promptTimeout, () => unawaited(_cancel(holdId)));
+  }
+
+  Future<void> _onSession(bool locked) async {
+    _sessionLocked = locked;
+    if (locked) {
+      _timeout?.cancel();
+      if (active && _config.relockOnScreenLock && _unlocked.isNotEmpty) {
+        await _relock(const {});
+      }
+    } else if (_presented != null) {
+      _armTimeout(_presented!);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _relock(Set<String> ruleIds) async {
+    try {
+      await _platform.relock(ruleIds);
+    } on PlatformException catch (e) {
+      debugPrint('App Guard could not relock: ${e.message ?? e.code}');
+    } on MissingPluginException {
+      debugPrint('App Guard relock is not available here.');
+    }
+  }
+
+  void _startUnlockLimit(String ruleId) {
+    _unlockTimers.remove(ruleId)?.cancel();
+    final minutes = _config.maxUnlockMinutes;
+    if (minutes <= 0) return;
+    _unlockTimers[ruleId] = Timer(Duration(minutes: minutes), () {
+      _unlockTimers.remove(ruleId);
+      if (active && _unlocked.contains(ruleId)) unawaited(_relock({ruleId}));
+    });
   }
 
   Future<AppGuardPromptReply> _submit(int holdId, String password) async {
@@ -352,7 +440,10 @@ class AppGuardService extends ChangeNotifier {
     final hold = _pending.where((h) => h.holdId == holdId).firstOrNull;
     await _platform.release(holdId);
     _pending.removeWhere((h) => h.holdId == holdId);
-    if (hold != null) _unlocked.add(hold.ruleId);
+    if (hold != null) {
+      _unlocked.add(hold.ruleId);
+      _startUnlockLimit(hold.ruleId);
+    }
     if (_presented == holdId) await _presentNext();
     notifyListeners();
     return const AppGuardPromptReply(ok: true);
@@ -382,19 +473,24 @@ class AppGuardService extends ChangeNotifier {
       );
     }
     if (await _hasher.verify(credential, password)) {
-      if (_config.failures != 0 || _config.lockedUntil != null) {
-        _config = _config.copyWith(failures: 0, clearLockedUntil: true);
-        await _store.save(_config);
-      }
+      _lockEndsAt = null;
+      _config = _config.copyWith(
+        failures: 0,
+        clearLockedUntil: true,
+        lastSeen: _wallNow,
+      );
+      await _store.save(_config);
       return const AppGuardCheck.ok();
     }
     final failures = _config.failures + 1;
     final wait = appGuardLockout(failures);
-    final until = wait == Duration.zero ? null : _now().add(wait);
+    final until = wait == Duration.zero ? null : _wallNow.add(wait);
+    _lockEndsAt = until == null ? null : _clock.elapsed + wait;
     _config = _config.copyWith(
       failures: failures,
       lockedUntil: until,
       clearLockedUntil: until == null,
+      lastSeen: _wallNow,
     );
     await _store.save(_config);
     notifyListeners();
@@ -407,7 +503,7 @@ class AppGuardService extends ChangeNotifier {
   });
 
   String _wait(DateTime until) {
-    final seconds = until.difference(_now()).inSeconds.clamp(1, 24 * 3600);
+    final seconds = until.difference(_wallNow).inSeconds.clamp(1, 24 * 3600);
     if (seconds < 60) return '$seconds giây';
     return '${(seconds / 60).ceil()} phút';
   }
@@ -541,6 +637,82 @@ class AppGuardService extends ChangeNotifier {
     await _apply(trustRules: enabled ? {id} : const {});
     notifyListeners();
   });
+
+  Future<void> setRelockOnScreenLock(bool value) => _serial(() async {
+    _config = _config.copyWith(relockOnScreenLock: value);
+    await _store.save(_config);
+    notifyListeners();
+  });
+
+  /// Applies to unlocks from now on; apps open now keep their unlock.
+  Future<void> setMaxUnlockMinutes(int minutes) => _serial(() async {
+    if (!AppGuardConfig.unlockLimits.contains(minutes)) {
+      throw const AppGuardException('Thời gian mở khoá không hợp lệ.');
+    }
+    _config = _config.copyWith(maxUnlockMinutes: minutes);
+    await _store.save(_config);
+    notifyListeners();
+  });
+
+  Future<bool> uacRequiresPassword() => _uac.requiresPassword();
+
+  Future<void> setUacRequiresPassword(bool value) async {
+    try {
+      await _uac.setRequiresPassword(value);
+    } on AppGuardUacException catch (e) {
+      throw AppGuardException(e.message);
+    }
+  }
+
+  /// Browsers are interchangeable: locking one and leaving another open
+  /// locks nothing. Matched by file name on Windows, bundle id on macOS.
+  static const browserExe = {
+    'chrome.exe',
+    'msedge.exe',
+    'firefox.exe',
+    'brave.exe',
+    'opera.exe',
+    'vivaldi.exe',
+    'iexplore.exe',
+  };
+  static const browserBundles = {
+    'com.google.Chrome',
+    'com.apple.Safari',
+    'org.mozilla.firefox',
+    'com.microsoft.edgemac',
+    'com.brave.Browser',
+    'com.operasoftware.Opera',
+    'com.vivaldi.Vivaldi',
+    'com.coccoc.Coccoc',
+  };
+
+  static bool isBrowser(AppDescriptor app) {
+    final exe = app.exeName.toLowerCase();
+    if (browserExe.contains(exe) || browserBundles.contains(app.bundleId)) {
+      return true;
+    }
+    // Coc Coc and Yandex both ship a generic browser.exe.
+    final product = app.productName.toLowerCase();
+    return exe == 'browser.exe' &&
+        (product.contains('cốc cốc') ||
+            product.contains('coc coc') ||
+            product.contains('yandex'));
+  }
+
+  /// Locks every browser installed or running. Returns how many were added.
+  Future<int> lockAllBrowsers() async {
+    final found = [
+      ...await _platform.installedApps(),
+      ...await _platform.runningApps(),
+    ].where(isBrowser);
+    var added = 0;
+    for (final app in found) {
+      if (_config.apps.any((a) => a.sameAppAs(app))) continue;
+      await addApp(app);
+      added++;
+    }
+    return added;
+  }
 
   /// Saves the processes the person already unlocked, so the next AMC start
   /// does not freeze them again.

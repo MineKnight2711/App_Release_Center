@@ -28,6 +28,39 @@ is set to start at sign-in, and asks for the password before it quits from
 the tray, the menu bar or Cmd+Q. A system shutdown or log-out never waits on
 that prompt.
 
+## Phase 2 (tighter lock)
+
+Done:
+
+- **Ask for the Windows password for admin rights.** A switch on the page
+  sets UAC's `ConsentPromptBehaviorAdmin` to 1 (credentials on the secure
+  desktop) through one UAC prompt; turning it off sets Windows' default, 5.
+  Without it an administrator account only clicks "Yes" — or, at 0, is not
+  asked at all — and administrator rights end any lock.
+- **Clock-proof lockout.** A lockout is measured from the later of now and
+  the latest time any check has seen, and within one AMC run also on a
+  monotonic clock, so moving the clock back or forward does not end it.
+- **Relock on screen lock** (opt-in) and **unlock time limit** (15, 30, 60,
+  120 minutes or until the app closes). Both freeze an app that is already
+  open; such a hold never times out into killing the app, and no prompt
+  times out while the screen is locked.
+- **Lock every browser** in one click (Chrome, Edge, Firefox, Brave, Opera,
+  Vivaldi, Internet Explorer, Cốc Cốc, Yandex; Safari and the rest by bundle
+  id on macOS).
+- **macOS watchdog.** While App Guard is on, a LaunchAgent replaces the login
+  item: it starts AMC at login and again after a kill; a clean quit stays
+  quit. Not yet run on a Mac.
+
+Not done yet (see the Phase 2 plan in the conversation that built this):
+
+- **2A — SYSTEM service on Windows** with ETW process events, settings in
+  ProgramData that a standard user cannot write, a named pipe for AMC, and a
+  prompt started in the user's session. Needs UAC to install and should be
+  tested in a VM first.
+- **2C — access log and phone** notifications / unlock through the relay.
+- **macOS Endpoint Security**, which needs a Developer ID and Apple's
+  entitlement.
+
 ## How it works
 
 ```
@@ -93,6 +126,9 @@ macOS, which needs a Developer ID and Apple's entitlement.
   only point it at an app that is not in use. Default target: `charmap.exe`.
 - Prompt end-to-end: `--app-guard-e2e-report=<file>` runs the real service,
   runner prompt and a throwaway store; a driver types into the prompt window.
+
+Phase 2 on Windows 11 (2026-11-27): the native smoke also freezes an open,
+unlocked app with `relock` and releases it again, and passed.
 
 Verified on Windows 11 (2026-11-27): native smoke passed against
 `charmap.exe` (frozen in ~150 ms), and the prompt end-to-end passed (wrong

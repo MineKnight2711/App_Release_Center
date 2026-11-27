@@ -214,6 +214,35 @@ final class AppWatcher {
     return true
   }
 
+  /// Freezes the running instances of unlocked apps in [ids] (all when
+  /// empty), one hold per app. Returns the number of holds.
+  func relock(_ ids: Set<String>) -> Int {
+    var fresh: [String: Int64] = [:]
+    for (pid, entry) in tracked where entry.state == .allowed && (ids.isEmpty || ids.contains(entry.rule)) {
+      guard kill(pid, SIGSTOP) == 0 else { continue }
+      let key = Key(pid: pid, created: entry.created)
+      if let id = fresh[entry.rule] {
+        holds[id]?.processes.append(key)
+        tracked[pid]?.state = .held
+        tracked[pid]?.hold = id
+        continue
+      }
+      let id = nextHold
+      nextHold += 1
+      let app = NSRunningApplication(processIdentifier: pid)
+      let name = app?.localizedName ?? entry.rule
+      let path = app?.bundleURL?.path ?? ""
+      holds[id] = Hold(id: id, rule: entry.rule, name: name, path: path, processes: [key])
+      tracked[pid]?.state = .held
+      tracked[pid]?.hold = id
+      fresh[entry.rule] = id
+      onEvent?("held", ["holdId": id, "ruleId": entry.rule, "pid": Int(pid), "name": name,
+                        "path": path, "reason": "relock"])
+    }
+    for rule in fresh.keys { unlocked.remove(rule) }
+    return fresh.count
+  }
+
   func terminate(_ id: Int64) -> Bool {
     guard let hold = holds.removeValue(forKey: id) else { return false }
     for key in hold.processes {

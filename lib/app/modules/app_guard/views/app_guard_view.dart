@@ -9,6 +9,7 @@ import 'package:get/get.dart';
 
 import '../../../services/app_background_service.dart';
 import '../../shared/module_widgets.dart';
+import '../models/app_guard_models.dart';
 import '../services/app_guard_password.dart';
 import '../services/app_guard_service.dart';
 
@@ -582,6 +583,76 @@ class _ManagePane extends StatelessWidget {
             ),
           ),
         const SizedBox(height: 20),
+        const SectionLabel('Khoá chặt hơn'),
+        const SizedBox(height: 10),
+        ModuleCard(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Column(
+            children: [
+              SwitchListTile(
+                key: const Key('app-guard-relock-on-lock'),
+                title: const Text('Khoá lại khi khoá màn hình'),
+                subtitle: const Text(
+                  'Ứng dụng đang mở bị đóng băng lại và hỏi mật khẩu sau khi mở '
+                  'khoá máy. Không tự đóng ứng dụng.',
+                ),
+                value: service.config.relockOnScreenLock,
+                onChanged: (value) =>
+                    _run(context, () => service.setRelockOnScreenLock(value)),
+              ),
+              ListTile(
+                title: const Text('Mỗi lần mở khoá kéo dài tối đa'),
+                subtitle: const Text(
+                  'Hết giờ, ứng dụng bị đóng băng lại và hỏi mật khẩu.',
+                ),
+                trailing: DropdownButton<int>(
+                  key: const Key('app-guard-unlock-limit'),
+                  value: service.config.maxUnlockMinutes,
+                  onChanged: (value) {
+                    if (value != null) {
+                      _run(context, () => service.setMaxUnlockMinutes(value));
+                    }
+                  },
+                  items: [
+                    for (final minutes in AppGuardConfig.unlockLimits)
+                      DropdownMenuItem(
+                        value: minutes,
+                        child: Text(
+                          minutes == 0 ? 'Tới khi đóng app' : '$minutes phút',
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              if (service.uacSupported) _UacSetting(service: service),
+              ListTile(
+                title: const Text('Khoá mọi trình duyệt'),
+                subtitle: const Text(
+                  'Khoá Chrome mà để Edge hay Firefox mở thì không khoá được gì.',
+                ),
+                trailing: OutlinedButton(
+                  key: const Key('app-guard-lock-browsers'),
+                  onPressed: () => _run(context, () async {
+                    final added = await service.lockAllBrowsers();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            added == 0
+                                ? 'Không có trình duyệt nào mới để khoá.'
+                                : 'Đã khoá thêm $added trình duyệt.',
+                          ),
+                        ),
+                      );
+                    }
+                  }),
+                  child: const Text('Khoá tất cả'),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
         const SectionLabel('Mật khẩu'),
         const SizedBox(height: 10),
         ModuleCard(
@@ -611,6 +682,65 @@ class _ManagePane extends StatelessWidget {
           icon: Icons.info_outline,
         ),
       ],
+    );
+  }
+}
+
+/// Whether Windows asks for its password before giving out administrator
+/// rights. Read from the registry; changed through one UAC prompt.
+class _UacSetting extends StatefulWidget {
+  const _UacSetting({required this.service});
+  final AppGuardService service;
+
+  @override
+  State<_UacSetting> createState() => _UacSettingState();
+}
+
+class _UacSettingState extends State<_UacSetting> {
+  bool? _required;
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final value = await widget.service.uacRequiresPassword();
+    if (mounted) setState(() => _required = value);
+  }
+
+  Future<void> _set(bool value) async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.service.setUacRequiresPassword(value);
+    } on AppGuardException catch (e) {
+      _error = e.message;
+    }
+    await _load();
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      key: const Key('app-guard-uac'),
+      title: const Text('Bắt Windows hỏi mật khẩu khi cần quyền quản trị'),
+      subtitle: Text(
+        _error ??
+            'Mặc định Windows chỉ hỏi "Yes/No", nên ai đang ngồi máy cũng có '
+                'quyền quản trị để tắt khoá. Bật để phải nhập mật khẩu Windows.',
+        style: _error == null
+            ? null
+            : TextStyle(color: Theme.of(context).colorScheme.error),
+      ),
+      value: _required ?? false,
+      onChanged: _required == null || _busy ? null : _set,
     );
   }
 }

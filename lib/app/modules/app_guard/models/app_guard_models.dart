@@ -163,7 +163,10 @@ class AppGuardConfig {
     this.credential,
     this.failures = 0,
     this.lockedUntil,
+    this.lastSeen,
     this.handoff = const [],
+    this.relockOnScreenLock = false,
+    this.maxUnlockMinutes = 0,
   });
 
   /// Watching at all. Off until a password exists and the person turns it on.
@@ -176,10 +179,25 @@ class AppGuardConfig {
   final int failures;
   final DateTime? lockedUntil;
 
+  /// The latest wall-clock time any check has seen. A lockout is measured
+  /// from the later of this and now, so turning the clock back does not
+  /// shorten it.
+  final DateTime? lastSeen;
+
   /// Processes that were unlocked when AMC last quit cleanly, so an AMC
   /// restart (an update, a sign-out of AMC) does not freeze apps the person
   /// already opened. Matched by PID *and* creation time.
   final List<AppGuardProcess> handoff;
+
+  /// Locking the screen freezes every unlocked app again; they ask for the
+  /// password once the screen is unlocked.
+  final bool relockOnScreenLock;
+
+  /// How long one unlock lasts before the app is frozen again. 0 is until the
+  /// app closes.
+  final int maxUnlockMinutes;
+
+  static const unlockLimits = [0, 15, 30, 60, 120];
 
   AppGuardConfig copyWith({
     bool? enabled,
@@ -188,14 +206,20 @@ class AppGuardConfig {
     int? failures,
     DateTime? lockedUntil,
     bool clearLockedUntil = false,
+    DateTime? lastSeen,
     List<AppGuardProcess>? handoff,
+    bool? relockOnScreenLock,
+    int? maxUnlockMinutes,
   }) => AppGuardConfig(
     enabled: enabled ?? this.enabled,
     apps: apps ?? this.apps,
     credential: credential ?? this.credential,
     failures: failures ?? this.failures,
     lockedUntil: clearLockedUntil ? null : lockedUntil ?? this.lockedUntil,
+    lastSeen: lastSeen ?? this.lastSeen,
     handoff: handoff ?? this.handoff,
+    relockOnScreenLock: relockOnScreenLock ?? this.relockOnScreenLock,
+    maxUnlockMinutes: maxUnlockMinutes ?? this.maxUnlockMinutes,
   );
 
   Map<String, Object?> toJson() => {
@@ -206,11 +230,15 @@ class AppGuardConfig {
     'failures': failures,
     if (lockedUntil != null)
       'lockedUntil': lockedUntil!.toUtc().toIso8601String(),
+    if (lastSeen != null) 'lastSeen': lastSeen!.toUtc().toIso8601String(),
     'handoff': [for (final process in handoff) process.toWire()],
+    'relockOnScreenLock': relockOnScreenLock,
+    'maxUnlockMinutes': maxUnlockMinutes,
   };
 
   factory AppGuardConfig.fromJson(Map<String, Object?> json) {
     final failures = json['failures'];
+    final limit = json['maxUnlockMinutes'];
     return AppGuardConfig(
       enabled: json['enabled'] == true,
       apps: [
@@ -220,10 +248,15 @@ class AppGuardConfig {
       credential: AppGuardCredential.fromJson(json['credential']),
       failures: failures is int && failures > 0 ? failures : 0,
       lockedUntil: DateTime.tryParse(json['lockedUntil'] as String? ?? ''),
+      lastSeen: DateTime.tryParse(json['lastSeen'] as String? ?? ''),
       handoff: [
         for (final raw in json['handoff'] as List? ?? const [])
           ?AppGuardProcess.fromWire(raw),
       ],
+      relockOnScreenLock: json['relockOnScreenLock'] == true,
+      maxUnlockMinutes: limit is int && unlockLimits.contains(limit)
+          ? limit
+          : 0,
     );
   }
 }
@@ -247,6 +280,7 @@ class PendingHold {
     required this.pid,
     required this.name,
     required this.path,
+    this.relock = false,
   });
 
   final int holdId;
@@ -254,6 +288,11 @@ class PendingHold {
   final int pid;
   final String name;
   final String path;
+
+  /// Frozen again while already open (screen lock, unlock time limit) rather
+  /// than at launch. Such a hold never times out into killing the app: the
+  /// person may have work open in it.
+  final bool relock;
 }
 
 /// A locked app that started and could not be frozen.

@@ -24,6 +24,20 @@ public class AmcAppGuardPlugin: NSObject, FlutterPlugin {
     watcher.onEvent = { [weak self] method, args in
       self?.channel.invokeMethod(method, arguments: args)
     }
+    let center = DistributedNotificationCenter.default()
+    for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+      screenTokens.append(center.addObserver(
+        forName: Notification.Name(name), object: nil, queue: .main
+      ) { [weak self] _ in
+        self?.channel.invokeMethod("session", arguments: ["locked": locked])
+      })
+    }
+  }
+
+  private var screenTokens: [NSObjectProtocol] = []
+
+  deinit {
+    for token in screenTokens { DistributedNotificationCenter.default().removeObserver(token) }
   }
 
   public static func register(with registrar: FlutterPluginRegistrar) {
@@ -90,6 +104,8 @@ public class AmcAppGuardPlugin: NSObject, FlutterPlugin {
       result(watcher.release((args["holdId"] as? NSNumber)?.int64Value ?? 0))
     case "kill":
       result(watcher.terminate((args["holdId"] as? NSNumber)?.int64Value ?? 0))
+    case "relock":
+      result(watcher.relock(Set(args["ruleIds"] as? [String] ?? [])))
     case "status":
       result(watcher.status())
     case "installedApps":

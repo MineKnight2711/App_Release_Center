@@ -44,6 +44,7 @@ struct Event {
   std::wstring name;
   std::wstring path;
   std::string reason;
+  bool relock = false;
 };
 
 struct HoldStatus {
@@ -89,6 +90,9 @@ class ProcessWatcher {
                  std::set<ProcessKey> trust_processes, bool ignore_own_tree);
   bool Release(int64_t hold_id);
   bool Kill(int64_t hold_id);
+  // Freezes the running processes of unlocked rules (all when empty) and
+  // reports one hold per rule. Returns the number of holds.
+  int Relock(const std::set<std::string>& rules);
   Status Snapshot();
 
   // Called from the WinEvent hook thread.
@@ -147,6 +151,7 @@ class ProcessWatcher {
   int64_t HeldAncestor(const Entry& entry, const std::unordered_map<DWORD, size_t>& index,
                        const std::vector<Entry>& entries) const;
   HANDLE Suspend(const Entry& entry);
+  HANDLE SuspendProcess(DWORD pid, ULONGLONG created);
   VersionInfo VersionFor(DWORD pid, std::wstring* path);
   void ResumeAll();
   void KillAll();

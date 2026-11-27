@@ -136,6 +136,26 @@ class _AppGuardNativeSmokeAppState extends State<AppGuardNativeSmokeApp> {
       launched.addAll(status.allowed.map((a) => a.pid));
       _note('second launch let through (${status.allowed.length} allowed)');
 
+      // 3b. An unlocked app can be frozen again while open (screen lock,
+      // unlock time limit), and released again.
+      await guard.relock({'smoke'});
+      final refrozen = await next<AppGuardHeld>(const Duration(seconds: 2));
+      checks['relockHeld'] = refrozen?.relock;
+      if (refrozen == null || !refrozen.relock) {
+        throw StateError('relock did not freeze the open app');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      status = await guard.status();
+      final again0 = status.holds.where((h) => h.holdId == refrozen.holdId);
+      checks['relockSuspendedPids'] = again0.firstOrNull?.pids.length;
+      if (again0.isEmpty || !again0.first.suspended) {
+        throw StateError('relocked app is not suspended');
+      }
+      if (!await guard.release(refrozen.holdId)) {
+        throw StateError('release after relock refused');
+      }
+      _note('relocked while open, then released');
+
       // 4. Closing every instance relocks.
       await _killAll(exe);
       final relocked = await next<AppGuardRelocked>(const Duration(seconds: 4));

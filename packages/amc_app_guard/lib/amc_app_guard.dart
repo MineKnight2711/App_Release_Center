@@ -82,6 +82,7 @@ class AppGuardHeld extends AppGuardEvent {
     required this.pid,
     required this.name,
     required this.path,
+    this.relock = false,
   });
 
   final int holdId;
@@ -89,6 +90,17 @@ class AppGuardHeld extends AppGuardEvent {
   final int pid;
   final String name;
   final String path;
+
+  /// An app that was already unlocked and running, frozen again by
+  /// [AppGuardPlatform.relock].
+  final bool relock;
+}
+
+/// The Windows session or the Mac screen was locked or unlocked.
+class AppGuardSession extends AppGuardEvent {
+  const AppGuardSession({required this.locked});
+
+  final bool locked;
 }
 
 /// Every process in a hold is gone without an answer (closed from Task
@@ -222,6 +234,11 @@ abstract class AppGuardPlatform {
 
   Future<bool> kill(int holdId);
 
+  /// Freezes every running process of the unlocked apps in [ruleIds] (all of
+  /// them when empty) and reports each as a new hold. Returns how many apps
+  /// were frozen.
+  Future<int> relock(Set<String> ruleIds);
+
   Future<AppGuardStatus> status();
 
   Future<List<AppDescriptor>> installedApps();
@@ -267,8 +284,11 @@ class MethodChannelAppGuard implements AppGuardPlatform {
             pid: number('pid'),
             name: text('name'),
             path: text('path'),
+            relock: text('reason') == 'relock',
           ),
         );
+      case 'session':
+        _events.add(AppGuardSession(locked: args['locked'] == true));
       case 'holdEnded':
         _events.add(
           AppGuardHoldEnded(holdId: number('holdId'), reason: text('reason')),
@@ -312,6 +332,13 @@ class MethodChannelAppGuard implements AppGuardPlatform {
   @override
   Future<bool> kill(int holdId) async =>
       await _channel.invokeMethod<bool>('kill', {'holdId': holdId}) ?? false;
+
+  @override
+  Future<int> relock(Set<String> ruleIds) async =>
+      await _channel.invokeMethod<int>('relock', {
+        'ruleIds': ruleIds.toList(),
+      }) ??
+      0;
 
   @override
   Future<AppGuardStatus> status() async {

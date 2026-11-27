@@ -4,6 +4,7 @@
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 #include <windows.h>
+#include <wtsapi32.h>
 
 #include <memory>
 #include <thread>
@@ -94,7 +95,11 @@ class AppGuardPlugin : public flutter::Plugin {
     RegisterClassExW(&window_class);
     window_ = CreateWindowExW(0, kWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
                               ModuleInstance(), nullptr);
-    if (window_) SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    if (window_) {
+      SetWindowLongPtrW(window_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+      // Screen lock and unlock, for relocking unlocked apps.
+      WTSRegisterSessionNotification(window_, NOTIFY_FOR_THIS_SESSION);
+    }
 
     const HWND target = window_;
     watcher_ = std::make_unique<amc_guard::ProcessWatcher>([target](amc_guard::Event event) {
@@ -115,6 +120,7 @@ class AppGuardPlugin : public flutter::Plugin {
     watcher_.reset();
     if (channel_) channel_->SetMethodCallHandler(nullptr);
     if (window_) {
+      WTSUnRegisterSessionNotification(window_);
       SetWindowLongPtrW(window_, GWLP_USERDATA, 0);
       DestroyWindow(window_);
     }
@@ -126,6 +132,13 @@ class AppGuardPlugin : public flutter::Plugin {
     if (message == kEventMessage) {
       std::unique_ptr<amc_guard::Event> event(reinterpret_cast<amc_guard::Event*>(lparam));
       if (self) self->Dispatch(*event);
+      return 0;
+    }
+    if (message == WM_WTSSESSION_CHANGE && self &&
+        (wparam == WTS_SESSION_LOCK || wparam == WTS_SESSION_UNLOCK)) {
+      self->channel_->InvokeMethod(
+          "session", std::make_unique<EncodableValue>(EncodableMap{
+                         {EncodableValue("locked"), EncodableValue(wparam == WTS_SESSION_LOCK)}}));
       return 0;
     }
     if (message == kAsyncMessage) {
@@ -161,7 +174,8 @@ class AppGuardPlugin : public flutter::Plugin {
                 {EncodableValue("ruleId"), EncodableValue(event.rule_id)},
                 {EncodableValue("pid"), EncodableValue(static_cast<int64_t>(event.pid))},
                 {EncodableValue("name"), EncodableValue(WideToUtf8(event.name))},
-                {EncodableValue("path"), EncodableValue(WideToUtf8(event.path))}};
+                {EncodableValue("path"), EncodableValue(WideToUtf8(event.path))},
+                {EncodableValue("reason"), EncodableValue(event.relock ? "relock" : "launch")}};
         break;
       case Event::Kind::kHoldEnded:
         method = "holdEnded";
@@ -229,6 +243,14 @@ class AppGuardPlugin : public flutter::Plugin {
       result->Success(EncodableValue(watcher_->Release(Int(Find(args, "holdId")))));
     } else if (method == "kill") {
       result->Success(EncodableValue(watcher_->Kill(Int(Find(args, "holdId")))));
+    } else if (method == "relock") {
+      std::set<std::string> rules;
+      if (const auto* list = List(args, "ruleIds")) {
+        for (const auto& item : *list) {
+          if (const auto* id = std::get_if<std::string>(&item)) rules.insert(*id);
+        }
+      }
+      result->Success(EncodableValue(watcher_->Relock(rules)));
     } else if (method == "status") {
       const auto status = watcher_->Snapshot();
       EncodableList holds;
