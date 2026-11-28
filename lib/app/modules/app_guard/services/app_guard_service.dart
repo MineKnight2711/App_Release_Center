@@ -13,6 +13,7 @@ import '../models/app_guard_models.dart';
 import 'app_guard_mac_watchdog.dart';
 import 'app_guard_password.dart';
 import 'app_guard_prompt_host.dart';
+import 'app_guard_service_client.dart';
 import 'app_guard_store.dart';
 import 'app_guard_uac.dart';
 
@@ -116,6 +117,12 @@ class DefaultAppGuardDesktopHooks implements AppGuardDesktopHooks {
 /// The native watcher freezes a locked app as it starts and reports it here.
 /// Holds are answered one at a time, oldest first: a right password lets the
 /// app run, Cancel — or no answer within [promptTimeout] — ends it.
+///
+/// On Windows, when the App Guard service (Phase 2A) is installed and
+/// answers, it does all of that itself as SYSTEM: AMC only changes settings
+/// over its pipe, each change carrying a token the service gave for the
+/// right password, and the in-process watcher stays off. Without the
+/// service AMC falls back to guarding in-process, as before.
 class AppGuardService extends ChangeNotifier {
   AppGuardService({
     required AppGuardPlatform platform,
@@ -125,9 +132,12 @@ class AppGuardService extends ChangeNotifier {
     AppGuardSystemAuth? systemAuth,
     AppGuardDesktopHooks? hooks,
     AppGuardUac? uac,
+    AppGuardServiceClient? serviceClient,
+    AppGuardServiceInstaller? serviceInstaller,
     DateTime Function()? now,
     String Function()? newId,
     this.promptTimeout = const Duration(minutes: 2),
+    this.serviceWaitStep = const Duration(milliseconds: 250),
   }) : _platform = platform,
        _store = store ?? AppGuardStore(),
        _hasher = hasher ?? AppGuardPasswordHasher(),
@@ -135,6 +145,8 @@ class AppGuardService extends ChangeNotifier {
        _systemAuth = systemAuth ?? LocalAuthAppGuardSystemAuth(),
        _hooks = hooks ?? DefaultAppGuardDesktopHooks(),
        _uac = uac ?? AppGuardUac(),
+       _remote = serviceClient,
+       _installer = serviceInstaller ?? AppGuardServiceInstaller(),
        _now = now ?? DateTime.now,
        _newId = newId ?? (() => const Uuid().v4());
 
@@ -148,9 +160,14 @@ class AppGuardService extends ChangeNotifier {
   final AppGuardSystemAuth _systemAuth;
   final AppGuardDesktopHooks _hooks;
   final AppGuardUac _uac;
+  final AppGuardServiceClient? _remote;
+  final AppGuardServiceInstaller _installer;
   final DateTime Function() _now;
   final String Function() _newId;
   final Duration promptTimeout;
+
+  /// How often install and uninstall look for the service coming or going.
+  final Duration serviceWaitStep;
 
   AppGuardConfig _config = const AppGuardConfig();
   final List<PendingHold> _pending = [];
@@ -170,18 +187,46 @@ class AppGuardService extends ChangeNotifier {
   String? _autoStartWarning;
   Future<void> _tail = Future.value();
 
+  // Service mode (Windows, Phase 2A).
+  bool _serviceMode = false;
+  AppGuardServiceStatus? _remoteStatus;
+  DateTime? _remoteLockedUntil;
+  String? _token;
+  AppGuardServiceState _serviceState = const AppGuardServiceState();
+  String? _serviceWarning;
+
   bool get supported => _platform.supported;
   bool get ready => _ready;
   AppGuardConfig get config => _config;
   bool get enabled => _config.enabled;
-  bool get hasPassword => _config.credential != null;
-  bool get active => _config.enabled && _config.credential != null;
+  bool get hasPassword => _serviceMode
+      ? _remoteStatus?.hasPassword ?? false
+      : _config.credential != null;
+  bool get active => _config.enabled && hasPassword;
   List<GuardedApp> get apps => List.unmodifiable(_config.apps);
-  List<PendingHold> get pending => List.unmodifiable(_pending);
-  Set<String> get unlockedRules => Set.unmodifiable(_unlocked);
-  List<UnprotectedLaunch> get unprotected => List.unmodifiable(_unprotected);
+  List<PendingHold> get pending => List.unmodifiable(
+    _serviceMode ? _remoteStatus?.pending ?? const [] : _pending,
+  );
+  Set<String> get unlockedRules => Set.unmodifiable(
+    _serviceMode ? _remoteStatus?.unlocked ?? const {} : _unlocked,
+  );
+  List<UnprotectedLaunch> get unprotected => List.unmodifiable(
+    _serviceMode ? _remoteStatus?.unprotected ?? const [] : _unprotected,
+  );
   String? get lastError => _lastError;
   String? get autoStartWarning => _autoStartWarning;
+
+  /// The lock runs in the App Guard service, not in AMC.
+  bool get serviceMode => _serviceMode;
+
+  /// This AMC can install and use the service (Windows).
+  bool get serviceSupported => _remote != null && Platform.isWindows;
+  AppGuardServiceState get serviceState => _serviceState;
+  AppGuardServiceStatus? get serviceStatus => _remoteStatus;
+
+  /// Why AMC is guarding in-process although the service is installed, or
+  /// why the service did not answer the last check.
+  String? get serviceWarning => _serviceWarning;
 
   /// The later of now and the latest time a check has seen: turning the
   /// clock back does not shorten a lockout.
@@ -192,6 +237,10 @@ class AppGuardService extends ChangeNotifier {
   }
 
   DateTime? get lockedUntil {
+    if (_serviceMode) {
+      final until = _remoteLockedUntil;
+      return until != null && until.isAfter(_now()) ? until : null;
+    }
     final until = _config.lockedUntil;
     if (until == null) return null;
     final ends = _lockEndsAt;
@@ -228,10 +277,264 @@ class AppGuardService extends ChangeNotifier {
       _config = _config.copyWith(handoff: const []);
       await _store.save(_config);
     }
+    if (await _connectService()) {
+      // The service guards; the in-process watcher is never started.
+      _serviceMode = true;
+      _ready = true;
+      notifyListeners();
+      return;
+    }
     _ready = true;
     await _apply(trustProcesses: handoff);
     if (active) await _guardDesktop(true);
     notifyListeners();
+  }
+
+  // ---- App Guard service (Windows, Phase 2A) ----------------------------
+
+  Future<bool> _connectService() async {
+    final remote = _remote;
+    if (remote == null || !Platform.isWindows) return false;
+    _serviceState = await remote.state();
+    final hello = await remote.hello();
+    if (hello == null) {
+      _serviceWarning = _serviceState.installed
+          ? 'Dịch vụ bảo vệ đã cài nhưng không phản hồi, nên AMC tự khoá trong '
+                'lúc này (tắt AMC sẽ ngừng khoá).'
+          : null;
+      return false;
+    }
+    final status = await remote.status(icons: true);
+    if (status == null) return false;
+    _applyStatus(status, icons: true);
+    _serviceWarning = null;
+    return true;
+  }
+
+  /// Mirrors the service's settings here, so the page and a later fallback
+  /// to in-process guarding see the same apps. Status without icons keeps
+  /// the icons already known.
+  void _applyStatus(AppGuardServiceStatus status, {bool icons = false}) {
+    _remoteStatus = status;
+    _remoteLockedUntil = status.lockedUntil;
+    final known = {for (final app in _config.apps) app.id: app};
+    final apps = [
+      for (final app in status.apps)
+        icons || app.iconBase64 != null || known[app.id]?.iconBase64 == null
+            ? app
+            : GuardedApp.fromJson({
+                ...app.toJson(),
+                'icon': known[app.id]!.iconBase64,
+              })!,
+    ];
+    _config = _config.copyWith(
+      enabled: status.enabled,
+      apps: apps,
+      relockOnScreenLock: status.relockOnScreenLock,
+      maxUnlockMinutes: status.maxUnlockMinutes,
+    );
+  }
+
+  /// Fetches the service's state again. The page calls this while it is
+  /// open; nothing polls otherwise.
+  Future<void> refresh() async {
+    final remote = _remote;
+    if (!_serviceMode || remote == null) return;
+    final status = await remote.status();
+    if (status == null) {
+      _serviceWarning = 'Dịch vụ bảo vệ không phản hồi.';
+    } else {
+      _serviceWarning = null;
+      _applyStatus(status);
+    }
+    notifyListeners();
+  }
+
+  String _requireToken() {
+    final token = _token;
+    if (token == null) {
+      throw const AppGuardException(
+        'Nhập lại mật khẩu khoá ứng dụng để đổi cài đặt.',
+      );
+    }
+    return token;
+  }
+
+  Future<void> _pushService({
+    Set<String> trustRules = const {},
+    List<AppGuardProcess> trustProcesses = const [],
+  }) async {
+    final answer = await _remote!.configure(
+      token: _requireToken(),
+      enabled: _config.enabled,
+      apps: _config.apps,
+      relockOnScreenLock: _config.relockOnScreenLock,
+      maxUnlockMinutes: _config.maxUnlockMinutes,
+      trustRules: trustRules,
+      trustProcesses: trustProcesses,
+    );
+    if (!answer.ok) {
+      if (answer.error == 'auth') _token = null;
+      // Show what the service actually has, not the change it refused.
+      await refresh();
+      await _store.save(_config);
+      throw AppGuardException(answer.message ?? 'Dịch vụ bảo vệ từ chối.');
+    }
+    await refresh();
+  }
+
+  /// Installs the service through UAC and moves the lock into it. [password]
+  /// is the App Guard password, checked here first and handed to the service,
+  /// which keeps its own hash of it.
+  Future<void> installService(String password) async {
+    final remote = _remote;
+    if (_serviceMode) return;
+    if (remote == null || !Platform.isWindows) {
+      throw const AppGuardException('Dịch vụ bảo vệ chỉ có trên Windows.');
+    }
+    final check = await checkPassword(password);
+    if (!check.ok) throw AppGuardException(check.error ?? 'Sai mật khẩu.');
+    try {
+      await _installer.install();
+    } on AppGuardServiceException catch (e) {
+      throw AppGuardException(e.message);
+    }
+    final hello = await _waitForService(remote, present: true)
+        ? await remote.hello()
+        : null;
+    if (hello == null) {
+      throw const AppGuardException(
+        'Đã chạy trình cài nhưng dịch vụ bảo vệ chưa phản hồi. Mở lại trang '
+        'này sau ít phút.',
+      );
+    }
+    // Apps already unlocked here stay unlocked in the service; apps AMC is
+    // holding are frozen by the service too before AMC lets them go.
+    var trust = const <AppGuardProcess>[];
+    try {
+      trust = (await _platform.status()).allowed;
+    } catch (_) {}
+    AppGuardServiceAnswer answer;
+    if (!hello.hasPassword) {
+      answer = await remote.setup(
+        password: password,
+        enabled: _config.enabled,
+        apps: _config.apps,
+        relockOnScreenLock: _config.relockOnScreenLock,
+        maxUnlockMinutes: _config.maxUnlockMinutes,
+        trustProcesses: trust,
+      );
+    } else {
+      // A service that kept its settings (a reinstall): same password,
+      // and this AMC's apps win.
+      answer = await remote.login(password);
+      final token = answer.token;
+      if (answer.ok && token != null) {
+        final configured = await remote.configure(
+          token: token,
+          enabled: _config.enabled,
+          apps: _config.apps,
+          relockOnScreenLock: _config.relockOnScreenLock,
+          maxUnlockMinutes: _config.maxUnlockMinutes,
+          trustProcesses: trust,
+        );
+        if (!configured.ok) answer = configured;
+      }
+    }
+    if (!answer.ok) {
+      throw AppGuardException(
+        answer.error == 'wrong'
+            ? 'Dịch vụ bảo vệ đã có mật khẩu khác. Dùng mật khẩu đó, hoặc '
+                  'đặt lại mật khẩu.'
+            : answer.message ?? 'Dịch vụ bảo vệ từ chối.',
+      );
+    }
+    _token = answer.token;
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await _leaveInProcess();
+    _serviceMode = true;
+    _serviceState = await remote.state();
+    final status = await remote.status(icons: true);
+    if (status != null) _applyStatus(status, icons: true);
+    notifyListeners();
+  }
+
+  /// Stops the in-process watcher once the service guards instead.
+  Future<void> _leaveInProcess() async {
+    try {
+      await _platform.configure(enabled: false, rules: const []);
+    } on PlatformException catch (e) {
+      debugPrint('App Guard could not stop the in-process watcher: $e');
+    } on MissingPluginException {
+      // Nothing was running.
+    }
+    _pending.clear();
+    _presented = null;
+    _timeout?.cancel();
+    for (final timer in _unlockTimers.values) {
+      timer.cancel();
+    }
+    _unlockTimers.clear();
+    _unlocked.clear();
+    await _safely(_prompt.hide);
+    await _guardDesktop(false);
+  }
+
+  /// Waits up to ten seconds for the service to answer ([present]) or to
+  /// be gone.
+  Future<bool> _waitForService(
+    AppGuardServiceClient remote, {
+    required bool present,
+  }) async {
+    for (var attempt = 0; attempt < 40; attempt++) {
+      if ((await remote.hello() != null) == present) return true;
+      await Future<void>.delayed(serviceWaitStep);
+    }
+    return false;
+  }
+
+  /// Removes the service through UAC (after the password was typed on the
+  /// page) and goes back to guarding in-process.
+  Future<void> uninstallService() async {
+    final remote = _remote;
+    if (!_serviceMode || remote == null) return;
+    final answer = await remote.authorizeUninstall(_requireToken());
+    if (!answer.ok) {
+      if (answer.error == 'auth') _token = null;
+      throw AppGuardException(answer.message ?? 'Dịch vụ bảo vệ từ chối.');
+    }
+    try {
+      await _installer.uninstall();
+    } on AppGuardServiceException catch (e) {
+      throw AppGuardException(e.message);
+    }
+    if (!await _waitForService(remote, present: false)) {
+      throw const AppGuardException('Dịch vụ bảo vệ vẫn đang chạy.');
+    }
+    _serviceMode = false;
+    _token = null;
+    _remoteStatus = null;
+    _remoteLockedUntil = null;
+    _serviceState = await remote.state();
+    await _store.save(_config);
+    // The person just typed the password: apps open now stay open.
+    await _apply(trustRules: {for (final app in _config.apps) app.id});
+    if (active) await _guardDesktop(true);
+    notifyListeners();
+  }
+
+  /// Forgotten password with the service installed: an administrator (UAC)
+  /// clears it in the service, which also switches the guard off.
+  Future<void> resetServicePassword() async {
+    try {
+      await _installer.resetPassword();
+    } on AppGuardServiceException catch (e) {
+      throw AppGuardException(e.message);
+    }
+    final remote = _remote;
+    if (remote != null) await _waitForService(remote, present: true);
+    _token = null;
+    await refresh();
   }
 
   @override
@@ -247,6 +550,13 @@ class AppGuardService extends ChangeNotifier {
     Set<String> trustRules = const {},
     List<AppGuardProcess> trustProcesses = const [],
   }) async {
+    if (_serviceMode) {
+      await _pushService(
+        trustRules: trustRules,
+        trustProcesses: trustProcesses,
+      );
+      return;
+    }
     final rules = [
       for (final app in _config.apps)
         if (app.enabled) app.toRule(),
@@ -288,6 +598,8 @@ class AppGuardService extends ChangeNotifier {
   }
 
   Future<void> _guardDesktop(bool on) async {
+    // The service guards whether AMC runs or not.
+    if (_serviceMode) on = false;
     try {
       await _hooks.setBackground(on);
     } catch (e) {
@@ -461,6 +773,21 @@ class AppGuardService extends ChangeNotifier {
   /// Checks [password] and counts the miss. One check at a time, so two
   /// prompts cannot race the failure counter.
   Future<AppGuardCheck> checkPassword(String password) => _serial(() async {
+    final remote = _remote;
+    if (_serviceMode && remote != null) {
+      final answer = await remote.login(password);
+      if (answer.ok) {
+        _token = answer.token;
+        _remoteLockedUntil = null;
+        return const AppGuardCheck.ok();
+      }
+      _remoteLockedUntil = answer.lockedUntil ?? _remoteLockedUntil;
+      notifyListeners();
+      return AppGuardCheck.rejected(
+        answer.message ?? 'Sai mật khẩu.',
+        lockedUntil: answer.lockedUntil,
+      );
+    }
     final credential = _config.credential;
     if (credential == null) {
       return const AppGuardCheck.rejected('Chưa đặt mật khẩu khoá ứng dụng.');
@@ -516,6 +843,28 @@ class AppGuardService extends ChangeNotifier {
         'Mật khẩu cần ít nhất ${AppGuardPasswordHasher.minLength} ký tự.',
       );
     }
+    final remote = _remote;
+    if (_serviceMode && remote != null) {
+      final answer = _remoteStatus?.hasPassword ?? false
+          ? await remote.setPassword(
+              token: _requireToken(),
+              newPassword: password,
+            )
+          : await remote.setup(
+              password: password,
+              enabled: _config.enabled,
+              apps: _config.apps,
+              relockOnScreenLock: _config.relockOnScreenLock,
+              maxUnlockMinutes: _config.maxUnlockMinutes,
+            );
+      if (!answer.ok) {
+        if (answer.error == 'auth') _token = null;
+        throw AppGuardException(answer.message ?? 'Dịch vụ bảo vệ từ chối.');
+      }
+      _token = answer.token ?? _token;
+    }
+    // Kept here too, so AMC can guard with the same password without the
+    // service. This is AMC's own hash; the service never hands its out.
     final credential = await _hasher.create(password);
     _config = _config.copyWith(
       credential: credential,
@@ -523,6 +872,7 @@ class AppGuardService extends ChangeNotifier {
       clearLockedUntil: true,
     );
     await _store.save(_config);
+    if (_serviceMode) await refresh();
     notifyListeners();
   });
 
@@ -641,6 +991,8 @@ class AppGuardService extends ChangeNotifier {
   Future<void> setRelockOnScreenLock(bool value) => _serial(() async {
     _config = _config.copyWith(relockOnScreenLock: value);
     await _store.save(_config);
+    // The service relocks on screen lock itself.
+    if (_serviceMode) await _pushService();
     notifyListeners();
   });
 
@@ -651,6 +1003,7 @@ class AppGuardService extends ChangeNotifier {
     }
     _config = _config.copyWith(maxUnlockMinutes: minutes);
     await _store.save(_config);
+    if (_serviceMode) await _pushService();
     notifyListeners();
   });
 
@@ -717,7 +1070,8 @@ class AppGuardService extends ChangeNotifier {
   /// Saves the processes the person already unlocked, so the next AMC start
   /// does not freeze them again.
   Future<void> handOff() async {
-    if (!active) return;
+    // The service keeps its own list across AMC restarts.
+    if (!active || _serviceMode) return;
     try {
       final status = await _platform.status();
       _config = _config.copyWith(handoff: status.allowed);

@@ -41,6 +41,8 @@ struct Event {
   int64_t hold_id = 0;
   std::string rule_id;
   DWORD pid = 0;
+  // Windows session of the process (kHeld, kUnprotected).
+  DWORD session = 0;
   std::wstring name;
   std::wstring path;
   std::string reason;
@@ -51,6 +53,7 @@ struct HoldStatus {
   int64_t id = 0;
   std::string rule_id;
   std::vector<DWORD> pids;
+  std::vector<ProcessKey> keys;
   bool suspended = false;
 };
 
@@ -66,6 +69,18 @@ struct Status {
   std::vector<AllowedStatus> allowed;
 };
 
+constexpr DWORD kAnySession = 0xFFFFFFFF;
+
+// How a watcher is run. The defaults are the in-process watcher inside AMC;
+// the App Guard service (SYSTEM, session 0) watches every signed-in session
+// and has no windows to hook.
+struct WatcherOptions {
+  // Watch every session except 0 instead of only this process's session.
+  bool all_user_sessions = false;
+  // Scan at once when a top-level window appears (needs a desktop).
+  bool window_hook = true;
+};
+
 // Watches process starts in this session and freezes the ones a rule names.
 //
 // A scan runs every kIntervalMs, and at once whenever a top-level window
@@ -79,7 +94,7 @@ class ProcessWatcher {
  public:
   using Sink = std::function<void(Event)>;
 
-  explicit ProcessWatcher(Sink sink);
+  explicit ProcessWatcher(Sink sink, WatcherOptions options = WatcherOptions());
   ~ProcessWatcher();
 
   ProcessWatcher(const ProcessWatcher&) = delete;
@@ -91,9 +106,18 @@ class ProcessWatcher {
   bool Release(int64_t hold_id);
   bool Kill(int64_t hold_id);
   // Freezes the running processes of unlocked rules (all when empty) and
-  // reports one hold per rule. Returns the number of holds.
-  int Relock(const std::set<std::string>& rules);
+  // reports one hold per rule. Returns the number of holds. With a session,
+  // only processes in that session are frozen.
+  int Relock(const std::set<std::string>& rules, DWORD session = kAnySession);
   Status Snapshot();
+
+  // Besides this process, the trees under these processes are never frozen
+  // (the service exempts AMC this way). A root counts only while that exact
+  // process (PID and creation time) is alive.
+  void SetExemptRoots(std::vector<ProcessKey> roots);
+
+  // Scans now instead of at the next tick (process-start events).
+  void Wake();
 
   // Called from the WinEvent hook thread.
   void OnWindowCreated(HWND window);
@@ -104,6 +128,7 @@ class ProcessWatcher {
   struct Tracked {
     ULONGLONG created = 0;
     DWORD parent = 0;
+    DWORD session = 0;
     State state = State::kIgnored;
     std::string rule;
     int64_t hold = 0;
@@ -148,6 +173,10 @@ class ProcessWatcher {
   const Rule* Match(const Entry& entry);
   bool IsOwnDescendant(const Entry& entry, const std::unordered_map<DWORD, size_t>& index,
                        const std::vector<Entry>& entries) const;
+  bool IsLiveRoot(DWORD pid, ULONGLONG child_created,
+                  const std::unordered_map<DWORD, size_t>& index,
+                  const std::vector<Entry>& entries) const;
+  bool InScope(DWORD session) const;
   int64_t HeldAncestor(const Entry& entry, const std::unordered_map<DWORD, size_t>& index,
                        const std::vector<Entry>& entries) const;
   HANDLE Suspend(const Entry& entry);
@@ -158,7 +187,9 @@ class ProcessWatcher {
   bool AllSuspended(const std::vector<BYTE>& buffer, DWORD pid) const;
 
   Sink sink_;
+  WatcherOptions options_;
   std::mutex mutex_;
+  std::map<DWORD, ULONGLONG> exempt_roots_;
   std::vector<Rule> rules_;
   bool enabled_ = false;
   bool ignore_own_tree_ = true;

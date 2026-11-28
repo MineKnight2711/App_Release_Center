@@ -11,6 +11,7 @@
 
 #include "app_catalog.h"
 #include "process_watcher.h"
+#include "service_client.h"
 
 namespace {
 
@@ -277,6 +278,32 @@ class AppGuardPlugin : public flutter::Plugin {
           {EncodableValue("holds"), EncodableValue(holds)},
           {EncodableValue("unlocked"), EncodableValue(unlocked)},
           {EncodableValue("allowed"), EncodableValue(allowed)}}));
+    } else if (method == "serviceRequest") {
+      // The App Guard service (Phase 2A). Off the platform thread: a
+      // password check there takes a third of a second.
+      const std::wstring pipe = amc_guard::Utf8ToWide(Text(args, "pipe"));
+      const bool strict = Flag(args, "strict", true);
+      const std::string request = Text(args, "request");
+      const DWORD timeout = static_cast<DWORD>(Int(Find(args, "timeoutMs")));
+      RunAsync(
+          [pipe, strict, request, timeout] {
+            const auto reply =
+                amc_guard::ServiceRequest(pipe, strict, request, timeout > 0 ? timeout : 15000);
+            EncodableMap map{{EncodableValue("connected"), EncodableValue(reply.connected)}};
+            if (reply.connected) map[EncodableValue("reply")] = EncodableValue(reply.reply);
+            if (!reply.error.empty()) map[EncodableValue("error")] = EncodableValue(reply.error);
+            return EncodableValue(map);
+          },
+          std::move(result));
+    } else if (method == "serviceState") {
+      RunAsync(
+          [] {
+            const auto state = amc_guard::QueryServiceState();
+            return EncodableValue(EncodableMap{
+                {EncodableValue("installed"), EncodableValue(state.installed)},
+                {EncodableValue("running"), EncodableValue(state.running)}});
+          },
+          std::move(result));
     } else if (method == "installedApps") {
       RunAsync([] { return AppList(amc_guard::InstalledApps()); }, std::move(result));
     } else if (method == "runningApps") {

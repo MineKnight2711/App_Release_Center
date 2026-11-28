@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:amc_remote_core/amc_remote_core.dart';
 import 'package:amc_app_guard/amc_app_guard.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_service.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_service_client.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_smoke.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_prompt_app.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_view.dart';
@@ -162,6 +163,25 @@ Future<void> main(List<String> args) async {
     runApp(const ReminderPopupApp());
     return;
   }
+  // A console App Guard service (testing) names its own pipe.
+  AppGuardServiceClient.configureFromArgs(args);
+  if (args.contains('--app-guard-prompt-standalone')) {
+    // Started by the App Guard service in this session for one frozen app.
+    const holdFlag = '--app-guard-hold=';
+    final hold = args
+        .where((a) => a.startsWith(holdFlag))
+        .map((a) => int.tryParse(a.substring(holdFlag.length)))
+        .firstOrNull;
+    runApp(
+      AppGuardPromptApp(
+        link: ServicePromptLink(
+          client: AppGuardServiceClient(),
+          holdId: hold ?? 0,
+        ),
+      ),
+    );
+    return;
+  }
   if (args.contains('--app-guard-prompt')) {
     runApp(const AppGuardPromptApp());
     return;
@@ -232,7 +252,12 @@ Future<void> main(List<String> args) async {
 /// about this computer, not the AMC account.
 Future<void> _startAppGuard() async {
   final guard = Get.put(
-    AppGuardService(platform: MethodChannelAppGuard.instance),
+    AppGuardService(
+      platform: MethodChannelAppGuard.instance,
+      // The SYSTEM service guards when it is installed; AMC falls back to
+      // its in-process watcher when it is not.
+      serviceClient: Platform.isWindows ? AppGuardServiceClient() : null,
+    ),
     permanent: true,
   );
   AppBackgroundService.shared.quitGuard = confirmAppGuardQuit;

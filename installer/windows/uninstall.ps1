@@ -26,6 +26,22 @@ if (Test-Path -LiteralPath $remoteUnlockUninstaller -PathType Leaf) {
   }
 }
 
+# Left behind, the App Guard service could never show its prompt, and
+# removing it takes the App Guard password (the script asks the service).
+$appGuardUninstaller = Join-Path `
+  $installDirectory `
+  'uninstall_app_guard.ps1'
+if ((Get-Service -Name 'AmcAppGuard' -ErrorAction SilentlyContinue) -and
+    (Test-Path -LiteralPath $appGuardUninstaller -PathType Leaf)) {
+  & powershell.exe `
+    -NoProfile `
+    -ExecutionPolicy Bypass `
+    -File $appGuardUninstaller
+  if ($LASTEXITCODE -ne 0) {
+    throw "App Guard service removal failed with exit code $LASTEXITCODE."
+  }
+}
+
 Get-Process -Name 'app_management_center' -ErrorAction SilentlyContinue |
   Stop-Process -Force
 

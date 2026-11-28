@@ -52,6 +52,7 @@ add_subdirectory(${FLUTTER_MANAGED_DIR})
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 add_subdirectory("remote_unlock_provider")
+add_subdirectory("app_guard_service")
 
 
 # Generated plugin build rules, which manage building the plugins and adding
@@ -84,9 +85,14 @@ install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
 install(TARGETS amc_remote_unlock_provider RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 
+install(TARGETS amc_app_guard_service RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime)
+
 install(FILES
   "${CMAKE_SOURCE_DIR}/../installer/windows/install_remote_unlock.ps1"
   "${CMAKE_SOURCE_DIR}/../installer/windows/uninstall_remote_unlock.ps1"
+  "${CMAKE_SOURCE_DIR}/../installer/windows/install_app_guard.ps1"
+  "${CMAKE_SOURCE_DIR}/../installer/windows/uninstall_app_guard.ps1"
   DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 

@@ -1,35 +1,204 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../theme/cyber_theme.dart';
+import '../services/app_guard_service_client.dart';
 
-/// The Windows password prompt: a second, plugin-free Flutter engine the
-/// runner opens beside the frozen app (`--app-guard-prompt`).
+/// Where the prompt gets its frozen app and sends the password.
+abstract class AppGuardPromptLink {
+  void listen({
+    required void Function(Object? snapshot) onSnapshot,
+    required VoidCallback onFocus,
+    required VoidCallback onCloseRequested,
+  });
+
+  /// The app to show, as a snapshot map (holdId, appName, icon...).
+  Future<Object?> ready();
+  Future<void> rendered(int holdId);
+
+  /// Answers `{ok, error?, lockedUntilMs?}`.
+  Future<Map<Object?, Object?>?> submit(int holdId, String password);
+  Future<void> cancel(int holdId);
+}
+
+/// Inside AMC: a second, plugin-free engine the runner opens; the runner
+/// passes the password to the main engine, which checks it.
+class ChannelPromptLink implements AppGuardPromptLink {
+  ChannelPromptLink(this.channel);
+
+  final MethodChannel channel;
+
+  @override
+  void listen({
+    required void Function(Object? snapshot) onSnapshot,
+    required VoidCallback onFocus,
+    required VoidCallback onCloseRequested,
+  }) {
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'snapshot') onSnapshot(call.arguments);
+      // Sent once the runner has made this window the foreground window; a
+      // focus request before that is lost when the window activates.
+      if (call.method == 'focus') onFocus();
+      if (call.method == 'closeRequested') onCloseRequested();
+      return null;
+    });
+  }
+
+  @override
+  Future<Object?> ready() => channel.invokeMethod<Object?>('ready');
+
+  @override
+  Future<void> rendered(int holdId) =>
+      channel.invokeMethod<void>('rendered', holdId);
+
+  @override
+  Future<Map<Object?, Object?>?> submit(int holdId, String password) =>
+      channel.invokeMapMethod<Object?, Object?>('submit', {
+        'holdId': holdId,
+        'password': password,
+      });
+
+  @override
+  Future<void> cancel(int holdId) =>
+      channel.invokeMethod<void>('cancel', {'holdId': holdId});
+}
+
+/// The App Guard service's prompt, its own process in the person's session
+/// (`--app-guard-prompt-standalone --app-guard-hold=<id>`): it asks the
+/// service over the pipe, which checks the password itself. [window] is the
+/// runner's side: show the window, and close it.
+class ServicePromptLink implements AppGuardPromptLink {
+  ServicePromptLink({
+    required this.client,
+    required this.holdId,
+    MethodChannel? window,
+  }) : _window = window ?? const MethodChannel('amc/app_guard_prompt');
+
+  final AppGuardServiceClient client;
+  final int holdId;
+  final MethodChannel _window;
+
+  Future<void> _close() async {
+    try {
+      await _window.invokeMethod<void>('close');
+    } on MissingPluginException {
+      // Tests have no runner.
+    }
+  }
+
+  @override
+  void listen({
+    required void Function(Object? snapshot) onSnapshot,
+    required VoidCallback onFocus,
+    required VoidCallback onCloseRequested,
+  }) {
+    _window.setMethodCallHandler((call) async {
+      if (call.method == 'focus') onFocus();
+      if (call.method == 'closeRequested') onCloseRequested();
+      return null;
+    });
+  }
+
+  @override
+  Future<Object?> ready() async {
+    final answer = await client.prompt(holdId);
+    if (!answer.ok) {
+      // Answered elsewhere, or the app is gone: say so and go.
+      unawaited(Future<void>.delayed(const Duration(seconds: 3), _close));
+      return {'holdId': 0, 'appName': 'Ứng dụng', 'error': answer.message};
+    }
+    final raw = answer.raw;
+    final icon = raw['icon'];
+    Uint8List? bytes;
+    if (icon is String && icon.isNotEmpty) {
+      try {
+        bytes = base64Decode(icon);
+      } on FormatException {
+        bytes = null;
+      }
+    }
+    final lockedUntil = answer.lockedUntil;
+    return {
+      'holdId': holdId,
+      'appName': raw['appName'] as String? ?? 'Ứng dụng',
+      'appPath': raw['appPath'] as String? ?? '',
+      'timeoutSeconds': (raw['timeoutSeconds'] as num?)?.toInt() ?? 0,
+      'icon': ?bytes,
+      if (lockedUntil != null)
+        'lockedUntilMs': lockedUntil.millisecondsSinceEpoch,
+    };
+  }
+
+  @override
+  Future<void> rendered(int holdId) async {
+    try {
+      await _window.invokeMethod<void>('rendered', holdId);
+    } on MissingPluginException {
+      // Tests have no runner.
+    }
+  }
+
+  @override
+  Future<Map<Object?, Object?>?> submit(int holdId, String password) async {
+    final answer = await client.unlock(holdId, password);
+    if (answer.ok) {
+      await _close();
+      return {'ok': true};
+    }
+    if (answer.error == 'not_found') {
+      unawaited(Future<void>.delayed(const Duration(seconds: 2), _close));
+    }
+    final lockedUntil = answer.lockedUntil;
+    return {
+      'ok': false,
+      'error': answer.message,
+      if (lockedUntil != null)
+        'lockedUntilMs': lockedUntil.millisecondsSinceEpoch,
+    };
+  }
+
+  @override
+  Future<void> cancel(int holdId) async {
+    if (holdId != 0) await client.cancel(holdId);
+    await _close();
+  }
+}
+
+/// The Windows password prompt.
 ///
-/// It only collects the password. The runner forwards it to the main engine,
-/// which checks it and answers; this window shows the answer.
+/// It only collects the password: inside AMC the main engine checks it
+/// ([ChannelPromptLink]), as the service's prompt the service does
+/// ([ServicePromptLink]); this window shows the answer.
 class AppGuardPromptApp extends StatelessWidget {
-  const AppGuardPromptApp({super.key, this.channel});
+  const AppGuardPromptApp({super.key, this.channel, this.link});
 
   /// Injected by the tests.
   final MethodChannel? channel;
+
+  /// The service's prompt passes [ServicePromptLink].
+  final AppGuardPromptLink? link;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     debugShowCheckedModeBanner: false,
     theme: AppCyberTheme.themeData(),
     home: AppGuardPromptView(
-      channel: channel ?? const MethodChannel('amc/app_guard_prompt'),
+      link:
+          link ??
+          ChannelPromptLink(
+            channel ?? const MethodChannel('amc/app_guard_prompt'),
+          ),
     ),
   );
 }
 
 class AppGuardPromptView extends StatefulWidget {
-  const AppGuardPromptView({super.key, required this.channel});
+  const AppGuardPromptView({super.key, required this.link});
 
-  final MethodChannel channel;
+  final AppGuardPromptLink link;
 
   @override
   State<AppGuardPromptView> createState() => _AppGuardPromptViewState();
@@ -46,18 +215,18 @@ class _AppGuardPromptViewState extends State<AppGuardPromptView> {
   bool _busy = false;
   Timer? _ticker;
 
-  MethodChannel get _channel => widget.channel;
+  AppGuardPromptLink get _link => widget.link;
 
   @override
   void initState() {
     super.initState();
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'snapshot') _apply(call.arguments);
-      // Sent once the runner has made this window the foreground window; a
-      // focus request before that is lost when the window activates.
-      if (call.method == 'focus') _focus.requestFocus();
-      return null;
-    });
+    _link.listen(
+      onSnapshot: _apply,
+      onFocus: _focus.requestFocus,
+      // The window's close box is Cancel too.
+      onCloseRequested: () =>
+          unawaited(_holdId == 0 ? _link.cancel(0) : _cancel()),
+    );
     unawaited(_ready());
   }
 
@@ -71,7 +240,7 @@ class _AppGuardPromptViewState extends State<AppGuardPromptView> {
 
   Future<void> _ready() async {
     try {
-      _apply(await _channel.invokeMethod<Object?>('ready'));
+      _apply(await _link.ready());
     } catch (_) {}
   }
 
@@ -95,7 +264,7 @@ class _AppGuardPromptViewState extends State<AppGuardPromptView> {
     _tick();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_channel.invokeMethod<void>('rendered', holdId));
+      unawaited(_link.rendered(holdId));
       _focus.requestFocus();
     });
   }
@@ -127,10 +296,7 @@ class _AppGuardPromptViewState extends State<AppGuardPromptView> {
       _error = null;
     });
     try {
-      final reply = await _channel.invokeMapMethod<Object?, Object?>('submit', {
-        'holdId': _holdId,
-        'password': _password.text,
-      });
+      final reply = await _link.submit(_holdId, _password.text);
       if (!mounted) return;
       if (reply?['ok'] == true) {
         // The runner hides this window once the main engine says so.
@@ -163,7 +329,7 @@ class _AppGuardPromptViewState extends State<AppGuardPromptView> {
     if (_holdId == 0) return;
     final id = _holdId;
     setState(() => _holdId = 0);
-    await _channel.invokeMethod<void>('cancel', {'holdId': id});
+    await _link.cancel(id);
   }
 
   @override

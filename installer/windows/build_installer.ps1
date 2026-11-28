@@ -27,9 +27,12 @@ function Assert-PayloadArchive {
     'app_management_center.exe',
     'amc_remote_unlock_provider.dll',
     'amc_app_guard_plugin.dll',
+    'amc_app_guard_service.exe',
     'flutter_windows.dll',
     'install_remote_unlock.ps1',
     'uninstall_remote_unlock.ps1',
+    'install_app_guard.ps1',
+    'uninstall_app_guard.ps1',
     'data/app.so',
     'data/icudtl.dat',
     'data/flutter_assets/AssetManifest.bin',
@@ -128,6 +131,12 @@ Copy-Item `
   -LiteralPath (Join-Path $PSScriptRoot 'uninstall_remote_unlock.ps1') `
   -Destination (Join-Path $payloadDirectory 'uninstall_remote_unlock.ps1') `
   -Force
+foreach ($script in @('install_app_guard.ps1', 'uninstall_app_guard.ps1')) {
+  Copy-Item `
+    -LiteralPath (Join-Path $PSScriptRoot $script) `
+    -Destination (Join-Path $payloadDirectory $script) `
+    -Force
+}
 Copy-Item `
   -LiteralPath (Join-Path $PSScriptRoot 'install.ps1') `
   -Destination (Join-Path $stageDirectory 'install.ps1') `

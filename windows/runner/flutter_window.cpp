@@ -6,6 +6,8 @@
 #include <wtsapi32.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter/method_result_functions.h>
+#include <amc_app_guard/amc_app_guard_plugin_c_api.h>
+#include <thread>
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
 
@@ -13,6 +15,13 @@ namespace {
 using Value = flutter::EncodableValue;
 constexpr UINT kTray = WM_APP + 70;
 constexpr UINT kRestore = WM_APP + 71;
+// An elevated installer script finished; lparam is an ElevatedReply.
+constexpr UINT kElevatedDone = WM_APP + 72;
+
+struct ElevatedReply {
+  std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+  DWORD exit_code = 0;
+};
 const UINT kTaskbarCreated = RegisterWindowMessage(L"TaskbarCreated");
 
 std::wstring ExecutableDirectory() {
@@ -26,8 +35,11 @@ std::wstring ExecutableDirectory() {
 }
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project, FlutterWindow* main,
-                             bool guard_prompt)
-    : project_(project), is_guard_prompt_(guard_prompt), main_(main) {}
+                             bool guard_prompt, bool standalone_prompt)
+    : project_(project),
+      is_guard_prompt_(guard_prompt || standalone_prompt),
+      standalone_prompt_(standalone_prompt),
+      main_(main) {}
 FlutterWindow::~FlutterWindow() { OnDestroy(); }
 
 namespace {
@@ -139,6 +151,85 @@ void FlutterWindow::SetUpGuardPrompt() {
   });
 }
 
+// The service's prompt, its own process: Dart asks the service over the pipe
+// and tells this window when to show itself and when to go.
+void FlutterWindow::SetUpStandalonePrompt() {
+  const HWND window = GetHandle();
+  const LONG_PTR style = GetWindowLongPtr(window, GWL_STYLE);
+  SetWindowLongPtr(window, GWL_STYLE, style & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_THICKFRAME));
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+  guard_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/app_guard_prompt",
+      &flutter::StandardMethodCodec::GetInstance());
+  guard_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    if (method == "rendered") {
+      ShowGuardPrompt();
+      result->Success();
+      return;
+    }
+    if (method == "close") {
+      closing_ = true;
+      result->Success();
+      PostMessage(GetHandle(), WM_CLOSE, 0, 0);
+      return;
+    }
+    result->NotImplemented();
+  });
+}
+
+void FlutterWindow::RunElevatedScript(
+    const std::wstring& script, const std::wstring& arguments, bool wait,
+    std::unique_ptr<flutter::MethodResult<Value>> result) {
+  const std::wstring directory = ExecutableDirectory();
+  if (directory.empty()) {
+    result->Error("installer_path", "Cannot resolve the application directory.");
+    return;
+  }
+  const std::wstring path = directory + L"\\" + script;
+  // Fixed ASCII script names.
+  std::string name;
+  for (const wchar_t c : script) name.push_back(static_cast<char>(c));
+  if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    result->Error("installer_missing", name + " is missing beside the app.");
+    return;
+  }
+  const std::wstring parameters =
+      L"-NoProfile -ExecutionPolicy Bypass -File \"" + path + L"\" -Elevated" + arguments;
+  SHELLEXECUTEINFOW execute = {};
+  execute.cbSize = sizeof(execute);
+  execute.fMask = SEE_MASK_NOCLOSEPROCESS;
+  execute.hwnd = GetHandle();
+  execute.lpVerb = L"runas";
+  execute.lpFile = L"powershell.exe";
+  execute.lpParameters = parameters.c_str();
+  execute.nShow = SW_SHOWNORMAL;
+  if (!ShellExecuteExW(&execute)) {
+    const DWORD error = GetLastError();
+    result->Error(error == ERROR_CANCELLED ? "uac_cancelled" : "installer_launch",
+                  error == ERROR_CANCELLED
+                      ? "Administrator approval was cancelled."
+                      : "Cannot start " + name + " (Windows error " + std::to_string(error) + ").");
+    return;
+  }
+  if (!wait || execute.hProcess == nullptr) {
+    if (execute.hProcess != nullptr) CloseHandle(execute.hProcess);
+    result->Success();
+    return;
+  }
+  // Answer with the script's exit code once it is done, off this thread.
+  auto* reply = new ElevatedReply{std::move(result), 0};
+  const HWND target = GetHandle();
+  const HANDLE process = execute.hProcess;
+  std::thread([target, process, reply]() {
+    WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &reply->exit_code);
+    CloseHandle(process);
+    if (!PostMessage(target, kElevatedDone, 0, reinterpret_cast<LPARAM>(reply))) delete reply;
+  }).detach();
+}
+
 // The main window's side: Dart shows and hides the prompt.
 void FlutterWindow::SetUpGuardHost() {
   guard_ = std::make_unique<flutter::MethodChannel<Value>>(
@@ -218,6 +309,15 @@ bool FlutterWindow::OnCreate() {
   const RECT frame = GetClientArea();
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(frame.right - frame.left, frame.bottom - frame.top, project_);
   if (!flutter_controller_->engine() || !flutter_controller_->view()) return false;
+  if (standalone_prompt_) {
+    // Only the App Guard plugin: it carries the pipe to the service.
+    AmcAppGuardPluginCApiRegisterWithRegistrar(
+        flutter_controller_->engine()->GetRegistrarForPlugin("AmcAppGuardPluginCApi"));
+    SetChildContent(flutter_controller_->view()->GetNativeWindow(), true);
+    SetUpStandalonePrompt();
+    flutter_controller_->ForceRedraw();
+    return true;
+  }
   // Popup is a renderer only. It needs no Firebase, SQLite, webview or other plugins.
   if (!main_) RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow(), main_ == nullptr);
@@ -307,41 +407,19 @@ bool FlutterWindow::OnCreate() {
         flutter_controller_->engine()->messenger(), "amc/windows",
         &flutter::StandardMethodCodec::GetInstance());
     windows_->SetMethodCallHandler([this](const auto& call, auto result) {
-      if (call.method_name() != "installRemoteUnlock") {
+      const auto& method = call.method_name();
+      // Fixed scripts beside the exe; Dart never passes a path.
+      if (method == "installRemoteUnlock") {
+        RunElevatedScript(L"install_remote_unlock.ps1", L"", false, std::move(result));
+      } else if (method == "installAppGuard") {
+        RunElevatedScript(L"install_app_guard.ps1", L"", true, std::move(result));
+      } else if (method == "uninstallAppGuard") {
+        RunElevatedScript(L"uninstall_app_guard.ps1", L"", true, std::move(result));
+      } else if (method == "resetAppGuardPassword") {
+        RunElevatedScript(L"install_app_guard.ps1", L" -ResetPassword", true, std::move(result));
+      } else {
         result->NotImplemented();
-        return;
       }
-      const std::wstring directory = ExecutableDirectory();
-      if (directory.empty()) {
-        result->Error("installer_path", "Cannot resolve the application directory.");
-        return;
-      }
-      const std::wstring script = directory + L"\\install_remote_unlock.ps1";
-      if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        result->Error("installer_missing", "install_remote_unlock.ps1 is missing beside the app.");
-        return;
-      }
-      const std::wstring parameters = L"-NoProfile -ExecutionPolicy Bypass -File \"" +
-                                      script + L"\" -Elevated";
-      SHELLEXECUTEINFOW execute = {};
-      execute.cbSize = sizeof(execute);
-      execute.fMask = SEE_MASK_NOCLOSEPROCESS;
-      execute.hwnd = GetHandle();
-      execute.lpVerb = L"runas";
-      execute.lpFile = L"powershell.exe";
-      execute.lpParameters = parameters.c_str();
-      execute.nShow = SW_SHOWNORMAL;
-      if (!ShellExecuteExW(&execute)) {
-        const DWORD error = GetLastError();
-        result->Error(error == ERROR_CANCELLED ? "uac_cancelled" : "installer_launch",
-                      error == ERROR_CANCELLED
-                          ? "Administrator approval was cancelled."
-                          : "Cannot start the remote unlock installer (Windows error " +
-                                std::to_string(error) + ").");
-        return;
-      }
-      if (execute.hProcess != nullptr) CloseHandle(execute.hProcess);
-      result->Success();
     });
     SetUpGuardHost();
     WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
@@ -364,6 +442,26 @@ void FlutterWindow::OnDestroy() {
 }
 
 LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) noexcept {
+  if (standalone_prompt_) {
+    // Closing the prompt is Cancel: Dart tells the service, then asks to go.
+    // A second close goes at once, and the service ends a launch it never
+    // heard back about.
+    if (message == WM_CLOSE && !closing_ && !close_requested_ && guard_) {
+      close_requested_ = true;
+      guard_->InvokeMethod("closeRequested", nullptr);
+      return 0;
+    }
+    if (flutter_controller_) {
+      auto result = flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam, lparam);
+      if (result) return *result;
+    }
+    return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+  }
+  if (!main_ && message == kElevatedDone) {
+    std::unique_ptr<ElevatedReply> reply(reinterpret_cast<ElevatedReply*>(lparam));
+    reply->result->Success(Value(static_cast<int64_t>(reply->exit_code)));
+    return 0;
+  }
   if (message == WM_CLOSE) {
     if (main_ && is_guard_prompt_) {
       // Closing the prompt is a Cancel: the frozen app is ended.

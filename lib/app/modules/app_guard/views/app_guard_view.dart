@@ -23,7 +23,8 @@ Future<void> showAppGuard(BuildContext context, {AppGuardService? service}) =>
 /// so it takes the same password as turning it off.
 Future<bool> confirmAppGuardQuit() async {
   final service = AppGuardService.current;
-  if (service == null || !service.active) return true;
+  // With the service installed, quitting AMC does not stop the lock.
+  if (service == null || !service.active || service.serviceMode) return true;
   final context = Get.key.currentContext;
   if (context == null) return true;
   try {
@@ -42,20 +43,24 @@ Future<bool> confirmAppGuardQuit() async {
       true;
 }
 
-/// Asks for the App Guard password. Returns true once it was right.
+/// Asks for the App Guard password. Returns true once it was right, or,
+/// with [action], once [action] ran with it without throwing.
 Future<bool?> showAppGuardPasswordDialog(
   BuildContext context, {
   required AppGuardService service,
   required String title,
   required String message,
   String confirmLabel = 'Xác nhận',
+  Future<void> Function(String password)? action,
 }) => showDialog<bool>(
   context: context,
+  barrierDismissible: action == null,
   builder: (_) => _PasswordDialog(
     service: service,
     title: title,
     message: message,
     confirmLabel: confirmLabel,
+    action: action,
   ),
 );
 
@@ -76,6 +81,24 @@ class _AppGuardViewState extends State<AppGuardView> {
   /// is left.
   bool _unlocked = false;
   bool _resetting = false;
+  Timer? _refresh;
+
+  @override
+  void initState() {
+    super.initState();
+    // With the service installed, the page shows what the service sees: it
+    // asks again every two seconds while open, and never otherwise.
+    _refresh = Timer.periodic(const Duration(seconds: 2), (_) {
+      final service = _service;
+      if (service != null && service.serviceMode) unawaited(service.refresh());
+    });
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -333,11 +356,31 @@ class _UnlockPaneState extends State<_UnlockPane> {
       );
       return;
     }
-    if (await service.confirmSystemOwner()) {
-      widget.onReset();
-    } else if (mounted) {
-      setState(() => _error = 'Xác thực chủ máy không thành công.');
+    if (!await service.confirmSystemOwner()) {
+      if (mounted) {
+        setState(() => _error = 'Xác thực chủ máy không thành công.');
+      }
+      return;
     }
+    if (service.serviceMode) {
+      // The service holds the password: an administrator clears it there
+      // (UAC), which also switches the guard off until a new one is set.
+      setState(() => _busy = true);
+      try {
+        await service.resetServicePassword();
+      } on AppGuardException catch (e) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = e.message;
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+    }
+    widget.onReset();
   }
 
   @override
@@ -503,6 +546,10 @@ class _ManagePane extends StatelessWidget {
             ],
           ),
         ),
+        if (service.serviceWarning != null) ...[
+          const SizedBox(height: 12),
+          NoticeBox(text: service.serviceWarning!, tone: NoticeTone.warning),
+        ],
         if (service.lastError != null) ...[
           const SizedBox(height: 12),
           NoticeBox(text: service.lastError!, tone: NoticeTone.danger),
@@ -625,6 +672,7 @@ class _ManagePane extends StatelessWidget {
                 ),
               ),
               if (service.uacSupported) _UacSetting(service: service),
+              if (service.serviceSupported) _ServiceSetting(service: service),
               ListTile(
                 title: const Text('Khoá mọi trình duyệt'),
                 subtitle: const Text(
@@ -676,12 +724,111 @@ class _ManagePane extends StatelessWidget {
           text: Platform.isMacOS
               ? 'Khoá này chặn người dùng phổ thông. Người biết dùng Activity '
                     'Monitor vẫn có thể tắt AMC; tài khoản quản trị luôn vượt qua được.'
+              : service.serviceMode
+              ? 'Khoá chạy trong dịch vụ Windows (quyền SYSTEM): tắt AMC, sửa cài '
+                    'đặt hay chạy ứng dụng bằng quyền quản trị đều không mở được. '
+                    'Tài khoản quản trị vẫn gỡ được dịch vụ, nên hãy bật "Bắt '
+                    'Windows hỏi mật khẩu" ở trên.'
               : 'Khoá này chặn người dùng phổ thông. Người biết dùng Task Manager '
                     'vẫn có thể tắt AMC; tài khoản quản trị luôn vượt qua được. '
                     'Ứng dụng chạy quyền quản trị không khoá được.',
           icon: Icons.info_outline,
         ),
       ],
+    );
+  }
+}
+
+/// The App Guard service (Windows): install it to move the lock into a
+/// SYSTEM service, or remove it to go back to AMC guarding in-process.
+class _ServiceSetting extends StatefulWidget {
+  const _ServiceSetting({required this.service});
+  final AppGuardService service;
+
+  @override
+  State<_ServiceSetting> createState() => _ServiceSettingState();
+}
+
+class _ServiceSettingState extends State<_ServiceSetting> {
+  bool _busy = false;
+
+  Future<void> _install() async {
+    final service = widget.service;
+    setState(() => _busy = true);
+    final done = await showAppGuardPasswordDialog(
+      context,
+      service: service,
+      title: 'Cài dịch vụ bảo vệ',
+      message:
+          'Windows sẽ hỏi quyền quản trị. Dịch vụ giữ mật khẩu này và tự kiểm '
+          'tra nó; từ đó tắt AMC cũng không mở được ứng dụng bị khoá.',
+      confirmLabel: 'Cài',
+      action: service.installService,
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (done == true) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Đã cài dịch vụ bảo vệ.')));
+    }
+  }
+
+  Future<void> _uninstall() async {
+    final service = widget.service;
+    setState(() => _busy = true);
+    final done = await showAppGuardPasswordDialog(
+      context,
+      service: service,
+      title: 'Gỡ dịch vụ bảo vệ?',
+      message:
+          'Sau khi gỡ, AMC tự khoá trong lúc nó chạy, như trước. Windows sẽ hỏi '
+          'quyền quản trị.',
+      confirmLabel: 'Gỡ dịch vụ',
+      action: (password) async {
+        final check = await service.checkPassword(password);
+        if (!check.ok) throw AppGuardException(check.error ?? 'Sai mật khẩu.');
+        await service.uninstallService();
+      },
+    );
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (done == true) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Đã gỡ dịch vụ bảo vệ.')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final service = widget.service;
+    final status = service.serviceStatus;
+    final on = service.serviceMode;
+    return ListTile(
+      key: const Key('app-guard-service'),
+      title: Text(on ? 'Dịch vụ bảo vệ đang chạy' : 'Dịch vụ bảo vệ (SYSTEM)'),
+      subtitle: Text(
+        on
+            ? status?.mode == 'console'
+                  ? 'Bản chạy thử trong console (không phải dịch vụ đã cài).'
+                  : 'Khoá do Windows giữ, kể cả khi AMC đã tắt.'
+                        '${status != null && !status.etw ? ' Đang dò tiến trình mỗi 150 ms.' : ''}'
+            : 'Chuyển khoá vào một dịch vụ Windows: tắt AMC, sửa file cài đặt '
+                  'hay "Run as administrator" không còn mở được ứng dụng bị khoá. '
+                  'Nên thử trên máy ảo trước.',
+      ),
+      trailing: on
+          ? OutlinedButton(
+              key: const Key('app-guard-service-uninstall'),
+              onPressed: _busy ? null : _uninstall,
+              child: const Text('Gỡ dịch vụ'),
+            )
+          : FilledButton.tonal(
+              key: const Key('app-guard-service-install'),
+              onPressed: _busy ? null : _install,
+              child: const Text('Cài dịch vụ bảo vệ'),
+            ),
     );
   }
 }
@@ -953,12 +1100,14 @@ class _PasswordDialog extends StatefulWidget {
     required this.title,
     required this.message,
     required this.confirmLabel,
+    this.action,
   });
 
   final AppGuardService service;
   final String title;
   final String message;
   final String confirmLabel;
+  final Future<void> Function(String password)? action;
 
   @override
   State<_PasswordDialog> createState() => _PasswordDialogState();
@@ -981,6 +1130,22 @@ class _PasswordDialogState extends State<_PasswordDialog> {
       _busy = true;
       _error = null;
     });
+    final action = widget.action;
+    if (action != null) {
+      try {
+        await action(_password.text);
+      } on AppGuardException catch (e) {
+        if (!mounted) return;
+        _password.clear();
+        setState(() {
+          _busy = false;
+          _error = e.message;
+        });
+        return;
+      }
+      if (mounted) Navigator.of(context).pop(true);
+      return;
+    }
     final check = await widget.service.checkPassword(_password.text);
     if (!mounted) return;
     if (check.ok) {
@@ -1027,13 +1192,18 @@ class _PasswordDialogState extends State<_PasswordDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
           child: const Text('Huỷ'),
         ),
         FilledButton(
           key: const Key('app-guard-dialog-confirm'),
           onPressed: _busy ? null : _confirm,
-          child: Text(widget.confirmLabel),
+          child: _busy && widget.action != null
+              ? const SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Text(widget.confirmLabel),
         ),
       ],
     );

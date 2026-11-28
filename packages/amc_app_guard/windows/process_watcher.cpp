@@ -222,7 +222,8 @@ bool ReadVersionStrings(const std::wstring& path, std::wstring* original,
   return true;
 }
 
-ProcessWatcher::ProcessWatcher(Sink sink) : sink_(std::move(sink)) {
+ProcessWatcher::ProcessWatcher(Sink sink, WatcherOptions options)
+    : sink_(std::move(sink)), options_(options) {
   self_pid_ = GetCurrentProcessId();
   self_created_ = CreationTime(GetCurrentProcess());
   ProcessIdToSessionId(self_pid_, &session_);
@@ -246,7 +247,7 @@ void ProcessWatcher::Start() {
   stop_ = false;
   g_watcher = this;
   worker_ = std::thread([this] { Loop(); });
-  hook_ = std::thread([this] { HookLoop(); });
+  if (options_.window_hook) hook_ = std::thread([this] { HookLoop(); });
   running_ = true;
 }
 
@@ -254,7 +255,7 @@ void ProcessWatcher::Stop() {
   if (!running_) return;
   stop_ = true;
   if (wake_) SetEvent(wake_);
-  for (int i = 0; i < 100 && hook_thread_id_ == 0; ++i) Sleep(5);
+  for (int i = 0; i < 100 && hook_.joinable() && hook_thread_id_ == 0; ++i) Sleep(5);
   if (const DWORD id = hook_thread_id_) PostThreadMessageW(id, WM_QUIT, 0, 0);
   if (worker_.joinable()) worker_.join();
   if (hook_.joinable()) hook_.join();
@@ -429,12 +430,29 @@ void ProcessWatcher::Scan(std::vector<Event>* events) {
   }
 }
 
+bool ProcessWatcher::InScope(DWORD session) const {
+  return options_.all_user_sessions ? session != 0 : session == session_;
+}
+
+bool ProcessWatcher::IsLiveRoot(DWORD pid, ULONGLONG child_created,
+                                const std::unordered_map<DWORD, size_t>& index,
+                                const std::vector<Entry>& entries) const {
+  if (pid == self_pid_) return self_created_ <= child_created;
+  const auto root = exempt_roots_.find(pid);
+  if (root == exempt_roots_.end() || root->second > child_created) return false;
+  // A dead root's PID may belong to someone else by now.
+  const auto alive = index.find(pid);
+  return alive != index.end() && entries[alive->second].created == root->second;
+}
+
 bool ProcessWatcher::IsOwnDescendant(const Entry& entry,
                                      const std::unordered_map<DWORD, size_t>& index,
                                      const std::vector<Entry>& entries) const {
   const Entry* current = &entry;
   for (int depth = 0; depth < kMaxAncestors; ++depth) {
-    if (current->parent == self_pid_) return self_created_ <= current->created;
+    if (current->parent == self_pid_ || exempt_roots_.count(current->parent)) {
+      return IsLiveRoot(current->parent, current->created, index, entries);
+    }
     const auto parent = index.find(current->parent);
     if (parent == index.end()) return false;
     const Entry& next = entries[parent->second];
@@ -525,9 +543,12 @@ void ProcessWatcher::Classify(const Entry& entry, const std::unordered_map<DWORD
   Tracked tracked;
   tracked.created = entry.created;
   tracked.parent = entry.parent;
+  tracked.session = entry.session;
   auto remember = [&] { tracked_[entry.pid] = tracked; };
 
-  if (entry.session != session_ || entry.pid == self_pid_ ||
+  const auto root = exempt_roots_.find(entry.pid);
+  const bool exempt_root = root != exempt_roots_.end() && root->second == entry.created;
+  if (!InScope(entry.session) || entry.pid == self_pid_ || exempt_root ||
       (ignore_own_tree_ && IsOwnDescendant(entry, index, entries))) {
     remember();
     return;
@@ -571,6 +592,7 @@ void ProcessWatcher::Classify(const Entry& entry, const std::unordered_map<DWORD
       event.kind = Event::Kind::kUnprotected;
       event.rule_id = rule_id;
       event.pid = entry.pid;
+      event.session = entry.session;
       event.name = entry.name;
       std::wstring path;
       VersionFor(entry.pid, &path);
@@ -603,6 +625,7 @@ void ProcessWatcher::Classify(const Entry& entry, const std::unordered_map<DWORD
     event.hold_id = hold_id;
     event.rule_id = rule_id;
     event.pid = entry.pid;
+    event.session = entry.session;
     event.name = holds_[hold_id].name;
     event.path = holds_[hold_id].path;
     events->push_back(std::move(event));
@@ -679,7 +702,7 @@ bool ProcessWatcher::Release(int64_t hold_id) {
   return true;
 }
 
-int ProcessWatcher::Relock(const std::set<std::string>& rules) {
+int ProcessWatcher::Relock(const std::set<std::string>& rules, DWORD session) {
   std::vector<Event> events;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -687,6 +710,7 @@ int ProcessWatcher::Relock(const std::set<std::string>& rules) {
     for (auto& [pid, tracked] : tracked_) {
       if (tracked.state != State::kAllowed) continue;
       if (!rules.empty() && !rules.count(tracked.rule)) continue;
+      if (session != kAnySession && tracked.session != session) continue;
       HANDLE handle = SuspendProcess(pid, tracked.created);
       if (!handle) continue;
       auto found = fresh.find(tracked.rule);
@@ -703,6 +727,7 @@ int ProcessWatcher::Relock(const std::set<std::string>& rules) {
         event.hold_id = hold_id;
         event.rule_id = tracked.rule;
         event.pid = pid;
+        event.session = tracked.session;
         event.name = hold.name;
         event.path = hold.path;
         event.relock = true;
@@ -716,8 +741,16 @@ int ProcessWatcher::Relock(const std::set<std::string>& rules) {
       tracked.state = State::kHeld;
       tracked.hold = hold_id;
     }
-    // Locked again: the next launch joins the new hold instead of walking in.
-    for (const auto& [rule, id] : fresh) unlocked_.erase(rule);
+    // Locked again: the next launch joins the new hold instead of walking in,
+    // unless a session-limited relock left the rule open in another session.
+    for (const auto& [rule, id] : fresh) {
+      bool still_open = false;
+      for (const auto& [other_pid, other] : tracked_) {
+        still_open = still_open || (session != kAnySession && other.session != session &&
+                                    other.state == State::kAllowed && other.rule == rule);
+      }
+      if (!still_open) unlocked_.erase(rule);
+    }
   }
   const int count = static_cast<int>(events.size());
   for (auto& event : events) sink_(std::move(event));
@@ -751,6 +784,21 @@ void ProcessWatcher::KillAll() {
   holds_.clear();
 }
 
+void ProcessWatcher::SetExemptRoots(std::vector<ProcessKey> roots) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // Only processes that start from now on are sorted under the new roots;
+    // nothing already running changes state.
+    exempt_roots_.clear();
+    for (const auto& root : roots) exempt_roots_[root.pid] = root.created;
+  }
+  Wake();
+}
+
+void ProcessWatcher::Wake() {
+  if (wake_) SetEvent(wake_);
+}
+
 Status ProcessWatcher::Snapshot() {
   std::lock_guard<std::mutex> lock(mutex_);
   Status status;
@@ -764,6 +812,7 @@ Status ProcessWatcher::Snapshot() {
     entry.suspended = fresh && !hold.processes.empty();
     for (const auto& process : hold.processes) {
       entry.pids.push_back(process.key.pid);
+      entry.keys.push_back(process.key);
       if (fresh && !AllSuspended(buffer, process.key.pid)) entry.suspended = false;
     }
     status.holds.push_back(std::move(entry));

@@ -2,6 +2,8 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <algorithm>
+
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -28,6 +30,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
+  // The App Guard service starts this as the password prompt while AMC may
+  // be running or not: it is not the app, so it owns no single instance.
+  const bool guard_prompt =
+      std::find(command_line_arguments.begin(), command_line_arguments.end(),
+                "--app-guard-prompt-standalone") != command_line_arguments.end();
 
   // A debug launch must start its own engine for Flutter to attach, even when
   // the installed app (or a previous debug session) is still running.
@@ -35,7 +42,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Auxiliary webview processes have their own arguments and must remain free
   // to start. Only the normal application owns the reminder scheduler.
   InstanceGuard guard;
-  if (command_line_arguments.empty() || command_line_arguments.front() != "web_view_title_bar") {
+  if (!guard_prompt &&
+      (command_line_arguments.empty() || command_line_arguments.front() != "web_view_title_bar")) {
     guard.handle = CreateMutex(nullptr, FALSE, L"Local\\AMC.PlanStudio.Main");
     if (!guard.handle) return EXIT_FAILURE;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -47,6 +55,22 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 #endif
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
+
+  if (guard_prompt) {
+    FlutterWindow prompt(project, nullptr, true, true);
+    if (!prompt.Create(L"AMC \u00b7 Kho\u00e1 \u1ee9ng d\u1ee5ng", Win32Window::Point(200, 200),
+                       Win32Window::Size(460, 290))) {
+      return EXIT_FAILURE;
+    }
+    prompt.SetQuitOnClose(true);
+    ::MSG prompt_msg;
+    while (::GetMessage(&prompt_msg, nullptr, 0, 0)) {
+      ::TranslateMessage(&prompt_msg);
+      ::DispatchMessage(&prompt_msg);
+    }
+    ::CoUninitialize();
+    return EXIT_SUCCESS;
+  }
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);

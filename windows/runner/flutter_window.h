@@ -14,8 +14,11 @@
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
+  // |standalone_prompt|: the App Guard prompt the service starts in the
+  // person's session (--app-guard-prompt-standalone). It is its own process,
+  // talks to the service itself and has no main window behind it.
   explicit FlutterWindow(const flutter::DartProject& project, FlutterWindow* main = nullptr,
-                         bool guard_prompt = false);
+                         bool guard_prompt = false, bool standalone_prompt = false);
   virtual ~FlutterWindow();
 
  protected:
@@ -42,6 +45,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<FlutterWindow> guard_popup_;
   flutter::EncodableValue guard_snapshot_;
   bool is_guard_prompt_ = false;
+  bool standalone_prompt_ = false;
+  bool close_requested_ = false;
+  bool closing_ = false;
   bool guard_ready_ = false;
   bool guard_visible_ = false;
   bool restore_background_ = false;
@@ -60,6 +66,9 @@ class FlutterWindow : public Win32Window {
   void HideGuardPrompt();
   void SetUpGuardPrompt();
   void SetUpGuardHost();
+  void SetUpStandalonePrompt();
+  void RunElevatedScript(const std::wstring& script, const std::wstring& arguments, bool wait,
+                         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   bool SetTray(bool enabled);
   void RestoreMain();
 };
