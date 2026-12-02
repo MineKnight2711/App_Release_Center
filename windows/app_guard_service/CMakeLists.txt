@@ -22,6 +22,7 @@ add_executable(amc_app_guard_service
   "pipe_server.cpp"
   "etw_process.cpp"
   "argon2.cpp"
+  "phone_crypto.cpp"
   "json.cpp"
   "util.cpp"
   # The same watcher AMC runs in-process: matching, holds, relock, own tree.

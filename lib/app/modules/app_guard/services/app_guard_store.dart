@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/app_guard_models.dart';
+import '../models/app_guard_remote.dart';
 
 /// App Guard's settings, apps and password hash: one JSON file under the
 /// application support folder, replaced atomically on every save.
@@ -43,14 +44,39 @@ class AppGuardStore {
     return const AppGuardConfig();
   }
 
-  Future<void> save(AppGuardConfig config) {
+  Future<void> save(AppGuardConfig config) =>
+      _write(_file, jsonEncode(config.toJson()));
+
+  /// The access log sits beside the settings, in its own file: it changes
+  /// on every prompt, the settings rarely.
+  Future<File> _logFile() async =>
+      File(p.join((await _file()).parent.path, 'app_guard_log.json'));
+
+  Future<AppGuardLog> loadLog() async {
+    final file = await _logFile();
+    if (!await file.exists()) return AppGuardLog();
+    try {
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map) {
+        return AppGuardLog.fromJson(Map<String, Object?>.from(decoded));
+      }
+    } on FormatException {
+      // A damaged log starts over; it records, it does not guard.
+    }
+    return AppGuardLog();
+  }
+
+  Future<void> saveLog(AppGuardLog log) =>
+      _write(_logFile, jsonEncode(log.toJson()));
+
+  Future<void> _write(Future<File> Function() target, String text) {
     final done = Completer<void>();
     _tail = _tail.then((_) async {
       try {
-        final file = await _file();
+        final file = await target();
         await file.parent.create(recursive: true);
         final temp = File('${file.path}.tmp');
-        await temp.writeAsString(jsonEncode(config.toJson()), flush: true);
+        await temp.writeAsString(text, flush: true);
         await temp.rename(file.path);
         done.complete();
       } catch (e, st) {

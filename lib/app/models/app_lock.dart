@@ -82,7 +82,12 @@ enum AppLockReason {
   open,
   unlockWindows,
   powerAction,
-  saveUnlockSession;
+  saveUnlockSession,
+
+  /// Opens a locked app on the desktop: stands in for the App Guard
+  /// password, so it is always asked (see AppLockService.confirmUnconditionally).
+  appGuardApprove,
+  appGuardDeny;
 
   String get prompt => switch (this) {
     AppLockReason.open => 'Xác thực để mở Management Remote',
@@ -90,6 +95,9 @@ enum AppLockReason {
     AppLockReason.powerAction => 'Xác thực để gửi lệnh nguồn cho máy tính',
     AppLockReason.saveUnlockSession =>
       'Xác thực để lưu mật khẩu Windows trên máy này',
+    AppLockReason.appGuardApprove =>
+      'Xác thực để mở khoá ứng dụng trên máy tính',
+    AppLockReason.appGuardDeny => 'Xác thực để đóng ứng dụng trên máy tính',
   };
 }
 

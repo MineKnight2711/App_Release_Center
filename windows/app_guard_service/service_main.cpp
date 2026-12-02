@@ -25,6 +25,7 @@
 #include "etw_process.h"
 #include "guard_core.h"
 #include "guard_store.h"
+#include "phone_crypto.h"
 #include "pipe_server.h"
 #include "process_watcher.h"
 #include "util.h"
@@ -300,7 +301,8 @@ int SelfTest() {
                     LockoutMs(9) == 480000 && LockoutMs(10) == 900000 &&
                     LockoutMs(40) == 900000;
   printf("Lockout schedule: %s\n", lockout_ok ? "passed" : "FAILED");
-  return ok && json_ok && lockout_ok ? 0 : 1;
+  const bool phone_ok = PhoneCryptoSelfTest(true);
+  return ok && json_ok && lockout_ok && phone_ok ? 0 : 1;
 }
 
 }  // namespace

@@ -35,6 +35,28 @@ struct GuardConfig {
   int64_t lock_remaining_ms = 0;
   bool relock_on_screen_lock = false;
   int max_unlock_minutes = 0;
+  // Phase 2C. AppGuardPhone.toJson objects: the phones whose signed answers
+  // open or end a frozen app. Set only through `configure`, which needs the
+  // password, so a program running as the person cannot add its own key.
+  std::vector<Json> phones;
+  // Kept for AMC, which sends the alerts: "off", "failures" or "every".
+  std::string alert_mode = "failures";
+  int alert_after = 3;
+};
+
+// One line of the access log (AppGuardLogEntry in Dart). Never what was
+// typed.
+struct LogEntry {
+  int64_t seq = 0;
+  int64_t at_ms = 0;
+  std::string kind;
+  std::string app;
+  std::string rule_id;
+  int failures = 0;
+  std::string by;
+  bool relock = false;
+  // "prompt", "settings" or "phone".
+  std::string source = "prompt";
 };
 
 struct AllowedProcess {
@@ -67,6 +89,11 @@ class GuardStore {
   bool SaveConfig(const GuardConfig& config);
   bool LoadState(GuardState* state);
   bool SaveState(const GuardState& state);
+  // log.json: the newest entries, oldest first, and the last number given.
+  bool LoadLog(std::vector<LogEntry>* entries, int64_t* last);
+  bool SaveLog(const std::vector<LogEntry>& entries, int64_t last);
+
+  static Json LogEntryToJson(const LogEntry& entry);
 
   // service.json, written by install_app_guard.ps1: where AMC is installed.
   std::wstring InstalledAmcPath();

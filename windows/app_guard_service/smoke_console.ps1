@@ -5,7 +5,10 @@
 # standalone prompt starting and asking the service, wrong and right
 # passwords, let-through while open, relock after close, cancel, closing the
 # prompt, the timeout, relock of an open app, a killed service ending what it
-# froze on restart, and a lockout surviving a restart.
+# froze on restart, and a lockout surviving a restart. Phase 2C adds the
+# access log, trusting a phone key, and phone answers signed here through CNG:
+# approve, replay, late, too long-lived, forged, wrong hold, stale challenge,
+# deny.
 #
 # It force-closes every copy of the target, so the target must be an app
 # nobody is using. Only charmap.exe is accepted.
@@ -212,6 +215,95 @@ try {
   Check 'relocked app unlocks again' (Wait-Until { -not (Test-Frozen $sixth.Id) } 2000)
   Stop-Target
   Wait-Until { @((Invoke-Guard @{ op = 'status' }).unlocked).Count -eq 0 } 3000 | Out-Null
+
+  # 2C-1. The access log: every outcome so far, and no password on disk.
+  $logged = Invoke-Guard @{ op = 'log'; after = 0 }
+  $kinds = @($logged.entries | ForEach-Object { $_.kind })
+  Check 'log has held, wrong, unlocked, cancelled and timedOut' (
+    $logged.ok -and ($kinds -contains 'held') -and ($kinds -contains 'wrong') -and
+    ($kinds -contains 'unlocked') -and ($kinds -contains 'cancelled') -and ($kinds -contains 'timedOut'))
+  $wrongEntry = @($logged.entries | Where-Object { $_.kind -eq 'wrong' })[0]
+  Check 'a wrong password is logged with the app and the count' ($wrongEntry.app -eq 'Character Map' -and $wrongEntry.failures -eq 1)
+  $onDisk = Get-Content -LiteralPath (Join-Path $data 'log.json') -Raw
+  Check 'the log file holds no password' (($onDisk -notmatch '1111') -and ($onDisk -notmatch '2468'))
+  $later = Invoke-Guard @{ op = 'log'; after = $logged.last }
+  Check 'log after the last entry is empty' ($later.ok -and @($later.entries).Count -eq 0 -and $later.last -eq $logged.last)
+
+  # 2C-2. A phone key, trusted with the password. Signed here through CNG,
+  # the way the phone signs with its own key.
+  function ConvertTo-Base64Url([byte[]]$Bytes) {
+    [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+  }
+  function New-PhoneKey {
+    $key = New-Object System.Security.Cryptography.ECDsaCng 256
+    $key.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+    $blob = $key.Key.Export([System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+    $public = [byte[]](@([byte]4) + $blob[8..71])
+    $digest = [System.Security.Cryptography.SHA256]::Create().ComputeHash($public)
+    [pscustomobject]@{
+      Key = $key
+      Public = (ConvertTo-Base64Url $public)
+      KeyId = ((0..7 | ForEach-Object { $digest[$_].ToString('x2') }) -join '')
+    }
+  }
+  function New-Decision($Phone, [string]$Decision, $HoldId, [string]$Challenge, [int64]$Exp, $SignedHoldId = $HoldId) {
+    $text = "amc-app-guard-decision-v1`n$Decision`n$SignedHoldId`n$Challenge`n$Exp`n$($Phone.KeyId)"
+    $signature = ConvertTo-Base64Url ($Phone.Key.SignData([Text.Encoding]::UTF8.GetBytes($text)))
+    @{ op = 'phoneDecision'; decision = $Decision; holdId = $HoldId; challenge = $Challenge; exp = $Exp
+       keyId = $Phone.KeyId; signature = $signature }
+  }
+  function Get-NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+
+  $phone = New-PhoneKey
+  $stranger = New-PhoneKey
+  $token = (Invoke-Guard @{ op = 'login'; password = '2468' }).token
+  $box = ConvertTo-Base64Url (New-Object byte[] 32)
+  $badPhone = Invoke-Guard @{ op = 'configure'; token = $token; phones = @(@{ deviceId = 'd1'; name = 'Smoke phone'; signPublicKey = $phone.Public; boxPublicKey = $box; keyId = '0000000000000000' }) }
+  Check 'a phone whose key id does not match its key is refused' ((-not $badPhone.ok) -and $badPhone.error -eq 'bad_request')
+  $trusted = Invoke-Guard @{ op = 'configure'; token = $token; alertMode = 'every'; alertAfter = 2; phones = @(@{ deviceId = 'd1'; name = 'Smoke phone'; signPublicKey = $phone.Public; boxPublicKey = $box; keyId = $phone.KeyId }) }
+  $status = Invoke-Guard @{ op = 'status' }
+  Check 'a trusted phone and the alert settings are kept' ($trusted.ok -and @($status.phones).Count -eq 1 -and $status.alertMode -eq 'every' -and $status.alertAfter -eq 2)
+
+  # 2C-3. Approve from the phone, then the same answer again.
+  $ninth = Start-Target
+  Wait-Hold | Out-Null
+  Check 'a hold carries a challenge' ($script:hold.challenge.Length -eq 43 -and $script:hold.challengeExpiresInMs -gt 200000)
+  $approve = New-Decision $phone 'approve' $script:hold.holdId $script:hold.challenge ((Get-NowMs) + 60000)
+  $approved = Invoke-Guard $approve
+  Check 'a signed approval unlocks the app' ($approved.ok -and (Wait-Until { -not (Test-Frozen $ninth.Id) } 2000))
+  Check 'the prompt closes after a phone approval' (Wait-Until { @(Get-Prompts).Count -eq 0 } 3000)
+  $replayed = Invoke-Guard $approve
+  Check 'the same approval does not work twice' ((-not $replayed.ok) -and $replayed.error -eq 'not_found')
+  $entry = @((Invoke-Guard @{ op = 'log'; after = $logged.last }).entries | Where-Object { $_.kind -eq 'phoneApproved' })[0]
+  Check 'a phone approval is logged with the phone' ($entry.by -eq 'Smoke phone' -and $entry.app -eq 'Character Map' -and $entry.source -eq 'phone')
+  Stop-Target
+  Wait-Until { @((Invoke-Guard @{ op = 'status' }).unlocked).Count -eq 0 } 3000 | Out-Null
+
+  # 2C-4. Late, too long-lived, forged, for another hold, or a stale
+  # challenge: all refused, and the app stays frozen. Then deny ends it.
+  $tenth = Start-Target
+  Wait-Hold | Out-Null
+  $id = $script:hold.holdId
+  $challenge = $script:hold.challenge
+  $late = Invoke-Guard (New-Decision $phone 'approve' $id $challenge ((Get-NowMs) - 1000))
+  Check 'an answer past its expiry is refused' ($late.error -eq 'expired')
+  $far = Invoke-Guard (New-Decision $phone 'approve' $id $challenge ((Get-NowMs) + 600000))
+  Check 'an answer dated too far ahead is refused' ($far.error -eq 'expired')
+  $forged = New-Decision $stranger 'approve' $id $challenge ((Get-NowMs) + 60000)
+  $forged.keyId = $phone.KeyId
+  $forgedReply = Invoke-Guard $forged
+  Check 'an answer signed by another key is refused' ($forgedReply.error -eq 'signature')
+  $unknown = Invoke-Guard (New-Decision $stranger 'approve' $id $challenge ((Get-NowMs) + 60000))
+  Check 'an untrusted key is refused' ($unknown.error -eq 'key')
+  $otherHold = Invoke-Guard (New-Decision $phone 'approve' $id $challenge ((Get-NowMs) + 60000) ($id + 1))
+  Check 'an answer signed for another hold is refused' ($otherHold.error -eq 'signature')
+  $stale = Invoke-Guard (New-Decision $phone 'approve' $id 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' ((Get-NowMs) + 60000))
+  Check 'an answer to a challenge never issued is refused' ($stale.error -eq 'challenge')
+  Check 'refused answers leave the app frozen' (Test-Frozen $tenth.Id)
+  $denied = Invoke-Guard (New-Decision $phone 'deny' $id $challenge ((Get-NowMs) + 60000))
+  Check 'a signed deny ends the app' ($denied.ok -and (Wait-Until { $null -eq (Get-Process -Id $tenth.Id -ErrorAction SilentlyContinue) } 3000))
+  $last2c = @((Invoke-Guard @{ op = 'log'; after = 0 }).entries)[-1]
+  Check 'a phone deny is logged' ($last2c.kind -eq 'phoneDenied' -and $last2c.by -eq 'Smoke phone')
 
   # 7. Killed with an app frozen: the restarted service ends it.
   $seventh = Start-Target

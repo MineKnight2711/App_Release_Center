@@ -19,6 +19,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'app_guard_test_support.dart';
+
 class FakePlatform implements AppGuardPlatform {
   final events_ = StreamController<AppGuardEvent>.broadcast(sync: true);
   final configures = <Map<String, Object?>>[];
@@ -200,9 +202,7 @@ void main() {
     ids = 1;
   });
 
-  tearDown(() async {
-    await directory.delete(recursive: true);
-  });
+  tearDown(() => deleteWhenFree(directory));
 
   group('password', () {
     test('a short password is refused', () async {

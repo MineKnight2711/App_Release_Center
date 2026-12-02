@@ -10,9 +10,11 @@ import 'package:uuid/uuid.dart';
 
 import '../../../services/app_background_service.dart';
 import '../models/app_guard_models.dart';
+import '../models/app_guard_remote.dart';
 import 'app_guard_mac_watchdog.dart';
 import 'app_guard_password.dart';
 import 'app_guard_prompt_host.dart';
+import 'app_guard_remote_crypto.dart';
 import 'app_guard_service_client.dart';
 import 'app_guard_store.dart';
 import 'app_guard_uac.dart';
@@ -134,11 +136,13 @@ class AppGuardService extends ChangeNotifier {
     AppGuardUac? uac,
     AppGuardServiceClient? serviceClient,
     AppGuardServiceInstaller? serviceInstaller,
+    AppGuardChallenges? challenges,
     DateTime Function()? now,
     String Function()? newId,
     this.promptTimeout = const Duration(minutes: 2),
     this.serviceWaitStep = const Duration(milliseconds: 250),
   }) : _platform = platform,
+       _challenges = challenges ?? AppGuardChallenges(),
        _store = store ?? AppGuardStore(),
        _hasher = hasher ?? AppGuardPasswordHasher(),
        _prompt = prompt ?? ChannelAppGuardPromptHost(),
@@ -162,6 +166,9 @@ class AppGuardService extends ChangeNotifier {
   final AppGuardUac _uac;
   final AppGuardServiceClient? _remote;
   final AppGuardServiceInstaller _installer;
+
+  /// What a phone has to sign to answer an app AMC itself holds.
+  final AppGuardChallenges _challenges;
   final DateTime Function() _now;
   final String Function() _newId;
   final Duration promptTimeout;
@@ -195,6 +202,11 @@ class AppGuardService extends ChangeNotifier {
   AppGuardServiceState _serviceState = const AppGuardServiceState();
   String? _serviceWarning;
 
+  // Phase 2C: the in-process log, and the service's as last read.
+  AppGuardLog _log = AppGuardLog();
+  AppGuardLog _remoteLog = AppGuardLog();
+  bool _takingAlerts = false;
+
   bool get supported => _platform.supported;
   bool get ready => _ready;
   AppGuardConfig get config => _config;
@@ -227,6 +239,19 @@ class AppGuardService extends ChangeNotifier {
   /// Why AMC is guarding in-process although the service is installed, or
   /// why the service did not answer the last check.
   String? get serviceWarning => _serviceWarning;
+
+  /// The newest access-log entries, newest first: the service's when it
+  /// guards, AMC's own otherwise.
+  List<AppGuardLogEntry> recentLog([int count = 50]) =>
+      (_serviceMode ? _remoteLog : _log).recent(count);
+
+  /// Wrong passwords in a row right now.
+  int get failures =>
+      _serviceMode ? _remoteStatus?.failures ?? 0 : _config.failures;
+
+  AppGuardAlertMode get alertMode => _config.alertMode;
+  int get alertAfter => _config.alertAfter;
+  List<AppGuardPhone> get phones => List.unmodifiable(_config.phones);
 
   /// The later of now and the latest time a check has seen: turning the
   /// clock back does not shorten a lockout.
@@ -269,6 +294,7 @@ class AppGuardService extends ChangeNotifier {
   Future<void> start() async {
     if (_ready) return;
     _config = await _store.load();
+    _log = await _store.loadLog();
     _events = _platform.events.listen(_onEvent);
     _prompt.attach(onSubmit: _submit, onCancel: _cancel);
     _hooks.onShutdown(handOff);
@@ -281,6 +307,7 @@ class AppGuardService extends ChangeNotifier {
       // The service guards; the in-process watcher is never started.
       _serviceMode = true;
       _ready = true;
+      await _refreshRemoteLog();
       notifyListeners();
       return;
     }
@@ -332,7 +359,25 @@ class AppGuardService extends ChangeNotifier {
       apps: apps,
       relockOnScreenLock: status.relockOnScreenLock,
       maxUnlockMinutes: status.maxUnlockMinutes,
+      phones: status.phones,
+      alertMode: status.alertMode,
+      alertAfter: status.alertAfter,
     );
+  }
+
+  /// Reads what the service logged since the last read.
+  Future<AppGuardServiceLog?> _refreshRemoteLog() async {
+    final remote = _remote;
+    if (!_serviceMode || remote == null) return null;
+    final page = await remote.log(after: _remoteLog.lastSeq);
+    if (page == null) return null;
+    if (page.last < _remoteLog.lastSeq) {
+      // A reinstalled service numbers from the start again.
+      _remoteLog = AppGuardLog();
+      return _refreshRemoteLog();
+    }
+    _remoteLog = AppGuardLog(entries: [..._remoteLog.entries, ...page.entries]);
+    return page;
   }
 
   /// Fetches the service's state again. The page calls this while it is
@@ -346,6 +391,7 @@ class AppGuardService extends ChangeNotifier {
     } else {
       _serviceWarning = null;
       _applyStatus(status);
+      if (status.logLast != _remoteLog.lastSeq) await _refreshRemoteLog();
     }
     notifyListeners();
   }
@@ -372,6 +418,9 @@ class AppGuardService extends ChangeNotifier {
       maxUnlockMinutes: _config.maxUnlockMinutes,
       trustRules: trustRules,
       trustProcesses: trustProcesses,
+      phones: _config.phones,
+      alertMode: _config.alertMode,
+      alertAfter: _config.alertAfter,
     );
     if (!answer.ok) {
       if (answer.error == 'auth') _token = null;
@@ -424,6 +473,17 @@ class AppGuardService extends ChangeNotifier {
         maxUnlockMinutes: _config.maxUnlockMinutes,
         trustProcesses: trust,
       );
+      final token = answer.token;
+      if (answer.ok && token != null) {
+        // setup takes the settings it was made for; the phones and alerts
+        // follow with the token it just gave.
+        await remote.configure(
+          token: token,
+          phones: _config.phones,
+          alertMode: _config.alertMode,
+          alertAfter: _config.alertAfter,
+        );
+      }
     } else {
       // A service that kept its settings (a reinstall): same password,
       // and this AMC's apps win.
@@ -437,6 +497,9 @@ class AppGuardService extends ChangeNotifier {
           relockOnScreenLock: _config.relockOnScreenLock,
           maxUnlockMinutes: _config.maxUnlockMinutes,
           trustProcesses: trust,
+          phones: _config.phones,
+          alertMode: _config.alertMode,
+          alertAfter: _config.alertAfter,
         );
         if (!configured.ok) answer = configured;
       }
@@ -467,6 +530,9 @@ class AppGuardService extends ChangeNotifier {
       debugPrint('App Guard could not stop the in-process watcher: $e');
     } on MissingPluginException {
       // Nothing was running.
+    }
+    for (final hold in _pending) {
+      _challenges.close(hold.holdId);
     }
     _pending.clear();
     _presented = null;
@@ -581,6 +647,9 @@ class AppGuardService extends ChangeNotifier {
         ? _pending.toList()
         : _pending.where((h) => !live.contains(h.ruleId)).toList();
     if (dropped.isNotEmpty) {
+      for (final hold in dropped) {
+        _challenges.close(hold.holdId);
+      }
       _pending.removeWhere(dropped.contains);
       if (dropped.any((h) => h.holdId == _presented)) {
         _presented = null;
@@ -612,19 +681,21 @@ class AppGuardService extends ChangeNotifier {
     switch (event) {
       case AppGuardHeld():
         if (_pending.any((h) => h.holdId == event.holdId)) return;
-        _pending.add(
-          PendingHold(
-            holdId: event.holdId,
-            ruleId: event.ruleId,
-            pid: event.pid,
-            name: event.name,
-            path: event.path,
-            relock: event.relock,
-          ),
+        final hold = PendingHold(
+          holdId: event.holdId,
+          ruleId: event.ruleId,
+          pid: event.pid,
+          name: event.name,
+          path: event.path,
+          relock: event.relock,
         );
+        _pending.add(hold);
+        _challenges.open(event.holdId);
+        _record(AppGuardLogKind.held, hold: hold);
         _unlocked.remove(event.ruleId);
         if (_presented == null) unawaited(_presentNext());
       case AppGuardHoldEnded():
+        _challenges.close(event.holdId);
         _pending.removeWhere((h) => h.holdId == event.holdId);
         if (_presented == event.holdId) {
           _presented = null;
@@ -697,7 +768,10 @@ class AppGuardService extends ChangeNotifier {
     // Nobody can answer behind a locked screen, and an app frozen again
     // while open may hold the person's work: neither times out into a kill.
     if (_sessionLocked || (hold?.relock ?? false)) return;
-    _timeout = Timer(promptTimeout, () => unawaited(_cancel(holdId)));
+    _timeout = Timer(
+      promptTimeout,
+      () => unawaited(_cancel(holdId, timedOut: true)),
+    );
   }
 
   Future<void> _onSession(bool locked) async {
@@ -741,7 +815,11 @@ class AppGuardService extends ChangeNotifier {
       );
     }
     _armTimeout(holdId);
-    final check = await checkPassword(password);
+    final check = await checkPassword(
+      password,
+      source: AppGuardLogSource.prompt,
+      hold: _pending.where((h) => h.holdId == holdId).firstOrNull,
+    );
     if (!check.ok) {
       return AppGuardPromptReply(
         ok: false,
@@ -751,6 +829,7 @@ class AppGuardService extends ChangeNotifier {
     }
     final hold = _pending.where((h) => h.holdId == holdId).firstOrNull;
     await _platform.release(holdId);
+    _challenges.close(holdId);
     _pending.removeWhere((h) => h.holdId == holdId);
     if (hold != null) {
       _unlocked.add(hold.ruleId);
@@ -761,18 +840,244 @@ class AppGuardService extends ChangeNotifier {
     return const AppGuardPromptReply(ok: true);
   }
 
-  Future<void> _cancel(int holdId) async {
+  /// Cancel, closing the prompt, or no answer in time: the app is ended.
+  Future<void> _cancel(int holdId, {bool timedOut = false}) async {
+    final hold = _pending.where((h) => h.holdId == holdId).firstOrNull;
     await _platform.kill(holdId);
+    _challenges.close(holdId);
     _pending.removeWhere((h) => h.holdId == holdId);
+    if (hold != null) {
+      _record(
+        timedOut ? AppGuardLogKind.timedOut : AppGuardLogKind.cancelled,
+        hold: hold,
+      );
+    }
     if (_presented == holdId) await _presentNext();
     notifyListeners();
   }
+
+  // ---- Access log and phones (Phase 2C) --------------------------------
+
+  /// Adds one line to AMC's own log. With the service installed the
+  /// service writes the log, so this is the in-process half only.
+  void _record(
+    AppGuardLogKind kind, {
+    PendingHold? hold,
+    AppGuardLogSource source = AppGuardLogSource.prompt,
+    int failures = 0,
+    String by = '',
+  }) {
+    if (_serviceMode) return;
+    _log.add(
+      AppGuardLogEntry(
+        seq: 0,
+        at: _now(),
+        kind: kind,
+        app: hold == null ? '' : appById(hold.ruleId)?.name ?? hold.name,
+        ruleId: hold?.ruleId ?? '',
+        failures: failures,
+        by: by,
+        relock: hold?.relock ?? false,
+        source: source,
+      ),
+    );
+    unawaited(
+      _store.saveLog(_log).catchError((Object e) {
+        debugPrint('App Guard could not save its log: $e');
+      }),
+    );
+  }
+
+  /// The frozen apps a trusted phone may answer, each with the challenge
+  /// its owner — the service, or AMC — will accept now.
+  List<AppGuardHoldOffer> holdOffers() {
+    if (_serviceMode) {
+      return [
+        for (final hold in _remoteStatus?.pending ?? const <PendingHold>[])
+          if (hold.challenge.isNotEmpty)
+            AppGuardHoldOffer(
+              holdId: hold.holdId,
+              app: appById(hold.ruleId)?.name ?? hold.name,
+              ruleId: hold.ruleId,
+              relock: hold.relock,
+              challenge: hold.challenge,
+              challengeExpiresIn: hold.challengeExpiresIn,
+              waiting: hold.waiting,
+            ),
+      ];
+    }
+    return [
+      for (final hold in _pending)
+        if (_challenges.current(hold.holdId) case final issued?)
+          AppGuardHoldOffer(
+            holdId: hold.holdId,
+            app: appById(hold.ruleId)?.name ?? hold.name,
+            ruleId: hold.ruleId,
+            relock: hold.relock,
+            challenge: issued.challenge,
+            challengeExpiresIn: issued.expiresIn,
+            waiting: issued.waiting,
+          ),
+    ];
+  }
+
+  /// Opens or ends a frozen app on a trusted phone's signed answer.
+  ///
+  /// Whoever holds the app checks it: the service when it guards (AMC only
+  /// passes the answer along), AMC otherwise. Returns the phone that
+  /// answered; throws [AppGuardDecisionException] when the answer is
+  /// refused — a stranger's key, a bad signature, a spent or stale
+  /// challenge, or an expired answer.
+  Future<AppGuardPhone> applyPhoneDecision(
+    AppGuardPhoneDecision decision,
+  ) async {
+    final remote = _remote;
+    if (_serviceMode && remote != null) {
+      final answer = await remote.phoneDecision(decision);
+      await refresh();
+      if (!answer.ok) {
+        throw AppGuardDecisionException(
+          AppGuardDecisionError.fromCode(answer.error),
+        );
+      }
+      return _config.phones.firstWhere(
+        (p) => p.keyId == decision.keyId,
+        orElse: () => AppGuardPhone(
+          deviceId: '',
+          name: '',
+          signPublicKey: '',
+          boxPublicKey: '',
+          keyId: decision.keyId,
+          addedAt: _now(),
+        ),
+      );
+    }
+    if (!active) {
+      throw const AppGuardDecisionException(AppGuardDecisionError.unavailable);
+    }
+    final hold = _pending.where((h) => h.holdId == decision.holdId).firstOrNull;
+    if (hold == null) {
+      throw const AppGuardDecisionException(AppGuardDecisionError.notFound);
+    }
+    // Checked and spent with no await in between: two answers to the same
+    // hold cannot both get through.
+    final phone = verifyAppGuardDecision(
+      decision: decision,
+      phones: _config.phones,
+      challenges: _challenges,
+      wallNow: _now(),
+    );
+    _pending.removeWhere((h) => h.holdId == hold.holdId);
+    if (decision.decision == AppGuardDecisionKind.approve) {
+      await _platform.release(hold.holdId);
+      _unlocked.add(hold.ruleId);
+      _startUnlockLimit(hold.ruleId);
+      _record(AppGuardLogKind.phoneApproved, hold: hold, by: phone.name);
+    } else {
+      await _platform.kill(hold.holdId);
+      _record(AppGuardLogKind.phoneDenied, hold: hold, by: phone.name);
+    }
+    if (_presented == hold.holdId) await _presentNext();
+    notifyListeners();
+    return phone;
+  }
+
+  /// Log entries since the last call that the alert settings say the
+  /// phones should hear about.
+  ///
+  /// The first call — and the first after the lock moves between AMC and
+  /// the service, whose logs count separately — only notes where the log
+  /// is, so history never turns into a burst of alerts. Entries older than
+  /// [maxAge] are skipped for the same reason.
+  Future<List<AppGuardLogEntry>> takeAlerts({
+    Duration maxAge = const Duration(minutes: 15),
+  }) async {
+    if (_takingAlerts) return const [];
+    _takingAlerts = true;
+    try {
+      final source = _serviceMode ? 'service' : 'local';
+      if (_serviceMode && await _refreshRemoteLog() == null) return const [];
+      final log = _serviceMode ? _remoteLog : _log;
+      final last = log.lastSeq;
+      final known =
+          _config.alertCursorSource == source && _config.alertCursor <= last;
+      final cursor = known ? _config.alertCursor : last;
+      if (known && cursor == last) return const [];
+      _config = _config.copyWith(alertCursor: last, alertCursorSource: source);
+      await _store.save(_config);
+      if (!known) return const [];
+      final now = _now();
+      return [
+        for (final entry in log.after(cursor))
+          if (now.difference(entry.at) <= maxAge &&
+              appGuardShouldAlert(
+                entry,
+                mode: _config.alertMode,
+                alertAfter: _config.alertAfter,
+              ))
+            entry,
+      ];
+    } finally {
+      _takingAlerts = false;
+    }
+  }
+
+  /// Trusts [phone]: its signed answers open frozen apps, and alerts are
+  /// sealed to it. The caller has the password (the page is open).
+  Future<void> trustPhone(AppGuardPhone phone) => _serial(() async {
+    _config = _config.copyWith(
+      phones: [
+        for (final known in _config.phones)
+          if (known.deviceId != phone.deviceId) known,
+        phone,
+      ],
+    );
+    await _store.save(_config);
+    if (_serviceMode) await _pushService();
+    notifyListeners();
+  });
+
+  Future<void> removePhone(String deviceId) => _serial(() async {
+    _config = _config.copyWith(
+      phones: [
+        for (final known in _config.phones)
+          if (known.deviceId != deviceId) known,
+      ],
+    );
+    await _store.save(_config);
+    if (_serviceMode) await _pushService();
+    notifyListeners();
+  });
+
+  Future<void> setAlertMode(AppGuardAlertMode mode) => _serial(() async {
+    _config = _config.copyWith(alertMode: mode);
+    await _store.save(_config);
+    if (_serviceMode) await _pushService();
+    notifyListeners();
+  });
+
+  Future<void> setAlertAfter(int failures) => _serial(() async {
+    if (failures < 1 || failures > 20) {
+      throw const AppGuardException('Số lần sai không hợp lệ.');
+    }
+    _config = _config.copyWith(alertAfter: failures);
+    await _store.save(_config);
+    if (_serviceMode) await _pushService();
+    notifyListeners();
+  });
 
   // ---- Password --------------------------------------------------------
 
   /// Checks [password] and counts the miss. One check at a time, so two
   /// prompts cannot race the failure counter.
-  Future<AppGuardCheck> checkPassword(String password) => _serial(() async {
+  ///
+  /// [source] and [hold] say what to write in the access log: the page
+  /// unless a prompt says otherwise. The service logs its own checks.
+  Future<AppGuardCheck> checkPassword(
+    String password, {
+    AppGuardLogSource source = AppGuardLogSource.settings,
+    PendingHold? hold,
+  }) => _serial(() async {
     final remote = _remote;
     if (_serviceMode && remote != null) {
       final answer = await remote.login(password);
@@ -794,6 +1099,7 @@ class AppGuardService extends ChangeNotifier {
     }
     final locked = lockedUntil;
     if (locked != null) {
+      _record(AppGuardLogKind.blocked, hold: hold, source: source);
       return AppGuardCheck.rejected(
         'Sai quá nhiều lần. Thử lại sau ${_wait(locked)}.',
         lockedUntil: locked,
@@ -807,6 +1113,7 @@ class AppGuardService extends ChangeNotifier {
         lastSeen: _wallNow,
       );
       await _store.save(_config);
+      _record(AppGuardLogKind.unlocked, hold: hold, source: source);
       return const AppGuardCheck.ok();
     }
     final failures = _config.failures + 1;
@@ -820,6 +1127,12 @@ class AppGuardService extends ChangeNotifier {
       lastSeen: _wallNow,
     );
     await _store.save(_config);
+    _record(
+      AppGuardLogKind.wrong,
+      hold: hold,
+      source: source,
+      failures: failures,
+    );
     notifyListeners();
     return AppGuardCheck.rejected(
       until == null

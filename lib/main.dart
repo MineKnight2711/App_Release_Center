@@ -4,11 +4,13 @@ import 'package:app_management_center/app/modules/analytics/analytics_activity.d
 import 'dart:convert';
 import 'package:amc_remote_core/amc_remote_core.dart';
 import 'package:amc_app_guard/amc_app_guard.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_remote_bridge.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_service.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_service_client.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_smoke.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_prompt_app.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_view.dart';
+import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/modules/plan_studio/services/plan_studio_runtime.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/reminder_popup_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/plan_studio_view.dart';
@@ -265,6 +267,17 @@ Future<void> _startAppGuard() async {
     await guard.start();
   } catch (e) {
     debugPrint('App Guard could not start: $e');
+  }
+  // Phase 2C: alerts to trusted phones, and their answers to frozen apps,
+  // ride on the remote-control agent.
+  if (guard.ready && Get.isRegistered<RemoteControlService>()) {
+    Get.put(
+      AppGuardRemoteBridge(
+        guard: guard,
+        remote: Get.find<RemoteControlService>(),
+      ),
+      permanent: true,
+    ).attach();
   }
 }
 

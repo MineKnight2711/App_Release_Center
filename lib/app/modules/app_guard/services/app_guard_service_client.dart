@@ -5,6 +5,7 @@ import 'package:amc_app_guard/amc_app_guard.dart';
 import 'package:flutter/services.dart';
 
 import '../models/app_guard_models.dart';
+import '../models/app_guard_remote.dart';
 
 /// What the native pipe call answered: [reply] is the service's JSON, or
 /// [connected] is false and [error] says why (`not_running`,
@@ -183,6 +184,10 @@ class AppGuardServiceStatus {
     required this.etw,
     required this.watching,
     this.lockedUntil,
+    this.phones = const [],
+    this.alertMode = AppGuardAlertMode.failures,
+    this.alertAfter = appGuardDefaultAlertAfter,
+    this.logLast = 0,
   });
 
   final String mode;
@@ -201,6 +206,13 @@ class AppGuardServiceStatus {
   final bool etw;
   final bool watching;
   final DateTime? lockedUntil;
+
+  /// Phase 2C: the phones the service accepts answers from, the alert
+  /// settings it keeps for AMC, and the newest log entry's number.
+  final List<AppGuardPhone> phones;
+  final AppGuardAlertMode alertMode;
+  final int alertAfter;
+  final int logLast;
 
   static AppGuardServiceStatus? fromJson(
     Map<String, Object?> json, {
@@ -232,6 +244,11 @@ class AppGuardServiceStatus {
               name: raw['name'] as String? ?? '',
               path: raw['path'] as String? ?? '',
               relock: raw['relock'] == true,
+              challenge: raw['challenge'] as String? ?? '',
+              challengeExpiresIn: Duration(
+                milliseconds: number(raw['challengeExpiresInMs']),
+              ),
+              waiting: Duration(milliseconds: number(raw['heldForMs'])),
             ),
       ],
       unlocked: {
@@ -253,8 +270,28 @@ class AppGuardServiceStatus {
       lockedUntil: lockedMs > 0
           ? at.add(Duration(milliseconds: lockedMs))
           : null,
+      phones: [
+        for (final raw in json['phones'] as List? ?? const [])
+          ?AppGuardPhone.fromJson(raw),
+      ],
+      alertMode: AppGuardAlertMode.fromWire(json['alertMode']),
+      alertAfter: number(json['alertAfter']) > 0
+          ? number(json['alertAfter'])
+          : appGuardDefaultAlertAfter,
+      logLast: number(json['logLast']),
     );
   }
+}
+
+/// A page of the service's access log.
+class AppGuardServiceLog {
+  const AppGuardServiceLog({required this.entries, required this.last});
+
+  /// Oldest first.
+  final List<AppGuardLogEntry> entries;
+
+  /// The newest entry's number, whether or not it was in this page.
+  final int last;
 }
 
 /// Talks to the App Guard service (Phase 2A) over its named pipe.
@@ -357,11 +394,17 @@ class AppGuardServiceClient {
     int? maxUnlockMinutes,
     Set<String> trustRules = const {},
     List<AppGuardProcess> trustProcesses = const [],
+    List<AppGuardPhone>? phones,
+    AppGuardAlertMode? alertMode,
+    int? alertAfter,
   }) => {
     'enabled': ?enabled,
     if (apps != null) 'apps': [for (final app in apps) app.toJson()],
     'relockOnScreenLock': ?relockOnScreenLock,
     'maxUnlockMinutes': ?maxUnlockMinutes,
+    if (phones != null) 'phones': [for (final phone in phones) phone.toJson()],
+    'alertMode': ?alertMode?.wire,
+    'alertAfter': ?alertAfter,
     if (trustRules.isNotEmpty) 'trustRules': trustRules.toList(),
     if (trustProcesses.isNotEmpty)
       'trustProcesses': [for (final p in trustProcesses) p.toWire()],
@@ -400,6 +443,9 @@ class AppGuardServiceClient {
     int? maxUnlockMinutes,
     Set<String> trustRules = const {},
     List<AppGuardProcess> trustProcesses = const [],
+    List<AppGuardPhone>? phones,
+    AppGuardAlertMode? alertMode,
+    int? alertAfter,
   }) => _answer({
     'op': 'configure',
     'token': token,
@@ -410,8 +456,41 @@ class AppGuardServiceClient {
       maxUnlockMinutes: maxUnlockMinutes,
       trustRules: trustRules,
       trustProcesses: trustProcesses,
+      phones: phones,
+      alertMode: alertMode,
+      alertAfter: alertAfter,
     ),
   });
+
+  /// The access log after entry [after], at most [limit] of the newest.
+  /// Needs no token: it holds no secret, and AMC reads it to alert phones
+  /// while nobody has typed the password.
+  Future<AppGuardServiceLog?> log({int after = 0, int limit = 100}) async {
+    final raw = await _call({'op': 'log', 'after': after, 'limit': limit});
+    if (raw == null || raw['ok'] != true) return null;
+    return AppGuardServiceLog(
+      entries: [
+        for (final entry in raw['entries'] as List? ?? const [])
+          ?AppGuardLogEntry.fromJson(entry),
+      ],
+      last: (raw['last'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  /// Hands the service a phone's signed answer to one frozen app. The
+  /// service checks the signature against the phones it was given with the
+  /// password, the challenge it issued and the expiry, so AMC passing a
+  /// forged answer along gets nowhere.
+  Future<AppGuardServiceAnswer> phoneDecision(AppGuardPhoneDecision decision) =>
+      _answer({
+        'op': 'phoneDecision',
+        'decision': decision.decision.wire,
+        'holdId': decision.holdId,
+        'challenge': decision.challenge,
+        'exp': decision.expiresAt.toUtc().millisecondsSinceEpoch,
+        'keyId': decision.keyId,
+        'signature': decision.signature,
+      });
 
   Future<AppGuardServiceAnswer> setPassword({
     required String token,

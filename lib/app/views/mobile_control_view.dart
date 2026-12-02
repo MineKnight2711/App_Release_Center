@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:app_management_center/app/models/app_lock.dart';
+import 'package:app_management_center/app/modules/app_guard/models/app_guard_remote.dart';
+import 'package:app_management_center/app/modules/app_guard/services/app_guard_phone_service.dart';
 import 'package:app_management_center/app/models/remote_unlock_session.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
 import 'package:app_management_center/app/services/remote_unlock_session_service.dart';
@@ -17,6 +19,8 @@ import 'package:app_management_center/app/views/app_settings_dialog.dart';
 import 'package:app_management_center/app/views/mobile_release_tab.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+
+part 'mobile_app_guard_tab.dart';
 
 class MobileControlView extends StatefulWidget {
   const MobileControlView({super.key});
@@ -177,7 +181,7 @@ class _MobileControlViewState extends State<MobileControlView> {
     RemoteCommand? command,
   ) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Column(
         children: [
           const TabBar(
@@ -185,6 +189,7 @@ class _MobileControlViewState extends State<MobileControlView> {
               Tab(icon: Icon(Icons.desktop_windows_outlined), text: 'Máy tính'),
               Tab(icon: Icon(Icons.rocket_launch_outlined), text: 'Release'),
               Tab(icon: Icon(Icons.terminal_outlined), text: 'Chạy'),
+              Tab(icon: Icon(Icons.lock_clock_outlined), text: 'Khoá app'),
             ],
           ),
           Expanded(
@@ -193,6 +198,7 @@ class _MobileControlViewState extends State<MobileControlView> {
                 _buildMachineTab(context, state),
                 MobileReleaseTab(remote: remote),
                 _buildRunTab(context, state, command),
+                MobileAppGuardTab(remote: remote),
               ],
             ),
           ),

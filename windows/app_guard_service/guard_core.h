@@ -71,6 +71,15 @@ class GuardCore {
     std::wstring name;
     std::wstring path;
     bool relock = false;
+    // Phase 2C: what a phone signs to answer this hold. A new challenge is
+    // issued kChallengeRotateMs before the current one ends; the previous
+    // one is still accepted until its own end, so an answer signed just
+    // before a rotation lands. Both go with the hold.
+    std::string challenge;
+    ULONGLONG challenge_expires = 0;
+    std::string previous_challenge;
+    ULONGLONG previous_expires = 0;
+    ULONGLONG held_at = 0;
   };
 
   struct Prompt {
@@ -119,6 +128,15 @@ class GuardCore {
   bool SessionLocked(DWORD session) const { return locked_sessions_.count(session) > 0; }
   void StartUnlockLimit(const std::string& rule_id);
 
+  // ---- access log and phones (Phase 2C, mutex_ held) ------------------------
+  void NewChallenge(Pending* hold);
+  void RotateChallenges();
+  std::string AppNameFor(const std::string& rule_id, const std::wstring& fallback) const;
+  void AddLog(const char* kind, const Pending* hold, const char* source, int failures = 0,
+              const std::string& by = std::string());
+  // Logs what a password check answered.
+  void LogCheck(Check check, const Pending* hold, const char* source);
+
   // ---- password -----------------------------------------------------------
   // Checks |password| against the stored hash, counting a miss. Serialised,
   // so two prompts cannot race the counter.
@@ -142,6 +160,8 @@ class GuardCore {
   Json OpRelock(const Json& request, const ClientInfo& client);
   Json OpAuthorizeUninstall(const Json& request, const ClientInfo& client);
   Json OpUninstallStatus();
+  Json OpLog(const Json& request);
+  Json OpPhoneDecision(const Json& request);
   // Applies the optional settings fields of a setup/configure request.
   bool ReadSettings(const Json& request, std::string* error);
 
@@ -157,6 +177,9 @@ class GuardCore {
   std::set<std::string> unlocked_;
   std::map<std::string, ULONGLONG> unlock_deadlines_;
   std::deque<Unprotected> unprotected_;
+  // The newest log entries, oldest first, and the last number given out.
+  std::deque<LogEntry> log_;
+  int64_t log_last_ = 0;
   std::vector<Token> tokens_;
   std::vector<amc_guard::ProcessKey> amc_roots_;
   ULONGLONG lock_until_ = 0;

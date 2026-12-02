@@ -232,6 +232,7 @@ class RemoteDesktopState {
     this.remoteUnlock = const RemoteUnlockState(),
     this.wake = const WakeDiagnostics(),
     this.buildStamp,
+    this.appGuard = const {},
   });
 
   final String desktopId;
@@ -274,6 +275,11 @@ class RemoteDesktopState {
   /// a broken feature.
   final DateTime? buildStamp;
 
+  /// App Guard's part (Phase 2C): the desktop's public key, which phones it
+  /// trusts, and an envelope sealed for each of them. Opened by
+  /// AppGuardPhoneService; the relay can read none of it but the key.
+  final Map<String, Object?> appGuard;
+
   factory RemoteDesktopState.fromJson(Map<String, Object?> json) {
     final state = json['state'] is Map<String, Object?>
         ? json['state']! as Map<String, Object?>
@@ -282,6 +288,9 @@ class RemoteDesktopState {
         ? Map<String, Object?>.from(state['sleepSupport']! as Map)
         : const <String, Object?>{};
     return RemoteDesktopState(
+      appGuard: state['appGuard'] is Map
+          ? Map<String, Object?>.from(state['appGuard']! as Map)
+          : const {},
       buildStamp: DateTime.tryParse(
         state['buildStamp']?.toString() ?? '',
       )?.toLocal(),
@@ -405,6 +414,7 @@ class RemoteCommand {
     this.yesNoPrompt,
     this.result = const {},
     this.updatedAt = '',
+    this.createdByDeviceId = '',
   });
 
   final String commandId;
@@ -422,6 +432,9 @@ class RemoteCommand {
   /// When the relay last changed this command. A desktop working on it
   /// reports every couple of seconds, so a stale value means nobody is.
   final String updatedAt;
+
+  /// The phone that queued it, as the relay authenticated it.
+  final String createdByDeviceId;
 
   bool get isActive =>
       status == 'queued' || status == 'claimed' || status == 'running';
@@ -444,6 +457,7 @@ class RemoteCommand {
           ? Map<String, Object?>.from(json['result']! as Map)
           : const {},
       updatedAt: _string(json['updatedAt']),
+      createdByDeviceId: _string(json['createdByDeviceId']),
     );
   }
 }

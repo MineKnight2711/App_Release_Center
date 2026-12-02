@@ -16,6 +16,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'app_guard_test_support.dart';
+
 /// A stand-in for amc_app_guard_service.exe behind the pipe: the same ops and
 /// reply shapes as windows/app_guard_service/guard_core.cpp.
 class FakeService implements AppGuardServiceTransport {
@@ -41,6 +43,13 @@ class FakeService implements AppGuardServiceTransport {
   int tokens = 0;
   bool uninstallAuthorized = false;
   final requests = <Map<String, Object?>>[];
+
+  // Phase 2C.
+  List<Map<String, Object?>> logEntries = [];
+  List<Map<String, Object?>> phones = [];
+  String alertMode = 'failures';
+  int alertAfter = 3;
+  Map<String, Object?> decisionReply = {'ok': true};
 
   List<String> get ops => [for (final r in requests) r['op'] as String];
   Map<String, Object?> last(String op) =>
@@ -77,7 +86,18 @@ class FakeService implements AppGuardServiceTransport {
     if (r.containsKey('maxUnlockMinutes')) {
       maxUnlockMinutes = r['maxUnlockMinutes'] as int;
     }
+    if (r.containsKey('phones')) {
+      phones = [
+        for (final p in r['phones'] as List)
+          Map<String, Object?>.from(p as Map),
+      ];
+    }
+    if (r.containsKey('alertMode')) alertMode = r['alertMode'] as String;
+    if (r.containsKey('alertAfter')) alertAfter = r['alertAfter'] as int;
   }
+
+  int get logLast =>
+      logEntries.isEmpty ? 0 : logEntries.last['seq'] as int;
 
   Map<String, Object?> handle(Map<String, Object?> r) {
     switch (r['op']) {
@@ -107,6 +127,10 @@ class FakeService implements AppGuardServiceTransport {
           'unprotected': const [],
           'etw': true,
           'watching': enabled,
+          'phones': phones,
+          'alertMode': alertMode,
+          'alertAfter': alertAfter,
+          'logLast': logLast,
         };
       case 'login':
         final check = _check(r['password']);
@@ -148,6 +172,18 @@ class FakeService implements AppGuardServiceTransport {
         return check;
       case 'cancel':
         return {'ok': true};
+      case 'log':
+        final after = r['after'] as int? ?? 0;
+        return {
+          'ok': true,
+          'entries': [
+            for (final e in logEntries)
+              if ((e['seq'] as int) > after) e,
+          ],
+          'last': logLast,
+        };
+      case 'phoneDecision':
+        return decisionReply;
     }
     return {'ok': false, 'error': 'unknown_op'};
   }
@@ -438,7 +474,7 @@ void main() {
       installer = FakeInstaller(remote);
     });
 
-    tearDown(() async => directory.delete(recursive: true));
+    tearDown(() => deleteWhenFree(directory));
 
     Future<AppGuardService> localGuard() async {
       final guard = make();
@@ -496,7 +532,7 @@ void main() {
         expect(guard.apps.single.id, 'svc1');
         expect(guard.unlockedRules, {'svc1'});
         expect(platform.configures, isEmpty);
-        expect(remote.ops, ['hello', 'status']);
+        expect(remote.ops, ['hello', 'status', 'log']);
         expect(remote.last('status')['icons'], isTrue);
       },
       skip: !Platform.isWindows,

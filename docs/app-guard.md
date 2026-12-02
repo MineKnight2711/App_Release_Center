@@ -53,7 +53,8 @@ Done:
 
 Not done yet (see the Phase 2 plan in the conversation that built this):
 
-- **2C — access log and phone** notifications / unlock through the relay.
+- ~~**2C — access log and phone** notifications / unlock through the relay.~~
+  Done: see [Phase 2C](#phase-2c-access-log-phone-alerts-and-unlock-from-the-phone).
 - **macOS Endpoint Security**, which needs a Developer ID and Apple's
   entitlement.
 
@@ -164,6 +165,224 @@ Vietnamese text; the service's native code stays ASCII.
 - `install_app_guard.ps1 -ResetPassword` (UAC; the page's "Quên mật khẩu"
   after Windows Hello): stops the service, clears the password and switches
   the guard off (`amc_app_guard_service.exe --reset-password`), starts it.
+
+## Phase 2C: access log, phone alerts and unlock from the phone
+
+Built and tested without a phone or a deploy (2026-12-02). **Needs the relay
+change deployed first** (`serverless/notifications`, see *Relay* below) and a
+run on a real phone (see *Manual test on a real phone*).
+
+### What the person sees
+
+- **Desktop, Khoá ứng dụng page:** two new sections. *Điện thoại* sets when
+  phones are told (off; after N wrong passwords in a row, default 3, then on
+  every wrong one after that; or every time a locked app is opened) and lists
+  the trusted phones. *Nhật ký truy cập* shows the newest 30 entries.
+- **Phone (Management Remote), new tab "Khoá app":** turn it on for this
+  phone, compare a safety code, then see the frozen apps waiting on the
+  desktop with **Mở khoá** / **Đóng ứng dụng**, and the last 20 log lines.
+  Alerts buzz on their own channel ("Cảnh báo Khoá ứng dụng") with a fixed
+  text that names neither the app nor the machine; the details are in the
+  app.
+
+### The access log
+
+One entry per outcome: `held` (a locked app was frozen; `relock` when it was
+frozen again while open), `unlocked`, `wrong` (with the count in a row),
+`blocked` (typed during a lockout), `timedOut`, `cancelled` (Cancel or the
+prompt closed), `phoneApproved`, `phoneDenied` (with the phone's name).
+Password checks on the AMC page are logged too, as `source: settings`.
+Never the typed text. The newest 200 are kept, numbered so a reader can ask
+for "everything after n".
+
+- With the service installed, **the service writes it**:
+  `%ProgramData%\App Management Center\App Guard\log.json` (SYSTEM and
+  Administrators only), read through the new `log` pipe op.
+- Without it, AMC writes `app_guard_log.json` beside `app_guard.json`.
+
+### Pairing a phone (keys and the safety code)
+
+The phone makes two keys and keeps the private halves in its secure storage:
+an **ECDSA P-256** key that signs its answers, and an **X25519** key the
+desktop seals to. It publishes the public halves to the relay
+(`POST /api/mobile/app-guard`). The desktop has its own X25519 key (in the
+person's secure storage) and puts the public half in its heartbeat.
+
+The relay carries all three keys, so it could swap any of them. Both screens
+therefore show a **safety code**: the first 8 bytes of
+SHA-256(`amc-app-guard-pair-v1` ‖ desktop key ‖ phone signing key ‖ phone
+box key) as `XXXX-XXXX-XXXX-XXXX`. The owner trusts the phone on the
+desktop page (the page is behind the App Guard password) only when the codes
+match, and confirms the desktop on the phone the same way. A desktop key that
+changes later sends the phone back to that confirmation.
+
+With the service installed, the trusted phones live **in the service's
+config** (set by `configure`, which needs the password's token). AMC's own
+file is the person's to edit, so a key written there cannot open anything.
+The service refuses a phone whose key id does not match its key.
+
+### Alerts
+
+AMC reads new log entries every 3 seconds (`log` over the pipe, or its own
+log), keeps the ones the alert setting wants, seals each for each trusted
+phone and hands them to the relay (`POST /api/app-guard-alerts`), which sends
+an FCM push to the phones that asked for one. The first read after a start —
+or after the lock moves between AMC and the service — only notes where the log
+is, and entries older than 15 minutes are never sent, so history does not turn
+into a burst of alerts. At most five entries go out per round.
+
+Sealing: AES-256-GCM under a key from HKDF-SHA256 over two X25519 agreements,
+an ephemeral key with the phone's (secrecy) and the desktop's long-term key
+with the phone's (the phone knows the desktop wrote it). The associated data
+binds each envelope to its kind (`state` or `alert`), the desktop id and the
+phone's device id.
+
+### Unlock from the phone
+
+Whoever holds the frozen app — the service, or AMC without it — issues a
+**challenge** for it: 32 random bytes, alive 5 minutes on a monotonic clock.
+A new one is issued 2 minutes before the current one ends and the previous
+one is still accepted until its own end. Each heartbeat carries the frozen
+apps with their current challenge, sealed for each trusted phone.
+
+The phone asks for its biometrics or screen lock (**every time** for Mở khoá,
+through `AppLockService.confirmUnconditionally`, because the answer stands in
+for the App Guard password; Đóng ứng dụng follows the app-lock setting,
+`confirmSensitiveAction`), then signs
+
+```
+amc-app-guard-decision-v1
+<approve|deny>
+<holdId>
+<challenge>
+<exp, Unix ms, 60 s ahead>
+<keyId: hex of the first 8 bytes of SHA-256(signing key)>
+```
+
+and sends it as an `appGuard` command on the control lane. The hold's owner
+refuses it, in this order, unless:
+
+1. the key id is a trusted phone's (`key`),
+2. `exp` is in the future and no more than 2 minutes ahead (`expired`),
+3. the hold is still waiting (`not_found`),
+4. the challenge is the hold's current or still-live previous one
+   (`challenge`),
+5. the signature verifies (`signature`) — checked before anything is spent,
+   so a forged answer cannot use up a real challenge.
+
+An accepted answer ends the hold and both of its challenges with it, so the
+same answer never works twice. The service verifies with Windows' CNG
+(`BCryptVerifySignature`); AMC with pointycastle. AMC also refuses a trusted
+key arriving from a different relay device than the one it belongs to.
+An approval counts as an unlock (unlock time limit, relock on screen lock);
+it does not reset the wrong-password count.
+
+### Protocol additions (pipe)
+
+- `log` (`after`, `limit`) → `entries` (oldest first), `last`. No token.
+- `phoneDecision` (`decision`, `holdId`, `challenge`, `exp`, `keyId`,
+  `signature`) → `ok`, or `key` / `expired` / `not_found` / `challenge` /
+  `signature` / `bad_request`. No token: the signature is the authority.
+- `configure` takes `phones`, `alertMode` (`off`/`failures`/`every`) and
+  `alertAfter` (1–20).
+- `status` adds `challenge`, `challengeExpiresInMs` and `heldForMs` per
+  frozen app, and `phones`, `alertMode`, `alertAfter`, `logLast`.
+
+### Relay
+
+A separate repository (`serverless/notifications`); **deploy it before**
+the app changes are used (`npx wrangler deploy`). No schema change: devices
+are JSON documents.
+
+- `POST /api/mobile/app-guard` (phone): the two public keys and the FCM token
+  for alerts; empty keys withdraw them.
+- `GET /api/devices` (desktop) now shows `appGuard: {signPublicKey,
+  boxPublicKey, push}`; never the token.
+- `POST /api/app-guard-alerts` (desktop): `{alerts: [{deviceId, envelope,
+  tag}]}`, at most 40; FCM on channel `app_guard_alert_v1` with a fixed text.
+  Needs `FCM_SERVICE_ACCOUNT_JSON`, like release pushes.
+- Command type `appGuard` (control lane, needs the device's `run` scope and a
+  target desktop): payload checked for shape only.
+
+With an old relay, publishing keys, listing phones and sending alerts fail
+with an error on the page or the phone (the old Worker has no such route), and
+`appGuard` commands are refused as an unknown type; nothing else changes. An old app with the new
+relay is unaffected.
+
+### Limits
+
+- Alerts and phone answers go through AMC: it holds the relay link. With AMC
+  ended (possible without the service; with the service, it no longer
+  unlocks anything) no alert goes out and no phone answer arrives. The lock
+  itself still holds.
+- Remote control must be on (Cài đặt → Điều khiển) and the phone paired: the
+  heartbeat is what carries the state.
+- Someone signed in as the owner can read the desktop's X25519 key and send
+  the phone false alerts or a false list of frozen apps. They cannot make an
+  approval work: that needs a challenge the lock issued and the phone's key.
+- Clocks: a phone whose clock is more than a minute off has its answers
+  refused as expired; the message says to check the phone's time.
+- macOS: the page and the in-process path work the same; not run on a Mac.
+
+### Testing (Phase 2C)
+
+- `flutter test test/app_guard_remote_test.dart` (26): the log (numbering,
+  capacity, survives a restart, every outcome, no password in the file), the
+  alert threshold and modes (history skipped, the third wrong password, old
+  entries dropped), answers from the phone (approve once, replay, late, too
+  far ahead, bound to the hold and its challenge, forged key, removed phone,
+  challenge rotation, deny), service mode (answers passed to the service,
+  log, phones and alert settings from it), the crypto (a signature checked
+  against Node and the service, sealing, the safety code), and desktop and
+  phone end to end through an in-memory relay (pairing, open an app, replay
+  and another device's command refused, alerts that open on the phone, a
+  changed desktop key), plus the page sections.
+- `flutter test test/mobile_app_guard_tab_test.dart` (6): the phone tab —
+  turning it on, the code, confirming the desktop, Mở khoá with the phone
+  lock, refused lock sends nothing, Đóng ứng dụng, the desktop's refusal, a
+  changed desktop key.
+- `amc_app_guard_service.exe --self-test` also verifies a signature made by
+  the Dart code (and refuses it altered).
+- `smoke_console.ps1` adds 20 checks (53 in all, passed in Debug and
+  Release) against `charmap.exe`:
+  the log's entries and file, trusting a phone key, and answers signed in
+  PowerShell through CNG — approve, replay, late, too far ahead, forged,
+  untrusted key, signed for another hold, a challenge never issued, deny.
+- Relay: `npx jest` in `serverless/notifications` (66, 7 new), and the
+  Worker run locally (`wrangler dev --local`, its own D1 state): pairing,
+  publishing and withdrawing keys, the device listing without the token, an
+  `appGuard` answer reaching the control lane and not the release lane, and
+  the alert route's auth — 12 checks, all passed. Not yet run deployed.
+
+### Manual test on a real phone
+
+Use `charmap.exe` as the locked app (never Chrome or Zalo: the test opens,
+freezes and ends it). Desktop and phone on any networks.
+
+1. Deploy the relay. Install the new AMC on Windows and the new APK on the
+   phone. Remote control on, phone paired (Cài đặt → Điều khiển).
+2. Desktop: Khoá ứng dụng → add Character Map, switch on.
+3. Phone: tab **Khoá app** → *Bật trên điện thoại này* (allow notifications).
+   It shows "Chờ máy tính tin cậy" and a code.
+4. Desktop: *Thêm điện thoại* → the phone is listed with a code. Same code
+   as the phone → *Mã khớp, tin cậy*. Phone: *Mã khớp với máy tính*.
+5. Open Character Map on the desktop. Within ~10 s the phone lists it under
+   *Đang chờ mở khoá*. Tap *Mở khoá* → fingerprint/face → Character Map
+   comes alive and its prompt closes; the log on both shows "Mở khoá từ …".
+6. Open it again, tap *Đóng ứng dụng* → it is ended; logged.
+7. Open it again and type a wrong password three times. The phone buzzes
+   once per wrong password from the third, on "Cảnh báo Khoá ứng dụng",
+   with text that names no app. Tap it: the tab shows the entries.
+8. Set *Báo cho điện thoại* to *Mỗi lần mở*, close the phone app, open
+   Character Map: a buzz arrives while the app is closed.
+9. Refusals: cancel the biometric prompt → nothing is sent. Late answer:
+   unplug the desktop from the network, open Character Map, tap *Mở khoá* on
+   the phone (it gives up after ~25 s), wait 70 s, reconnect: the desktop's
+   system log shows the queued answer refused as expired and Character Map
+   stays frozen until its own 2-minute timeout ends it.
+10. With the service installed (VM, see the checklist): repeat 5–7, and also
+    with AMC ended — the lock holds, alerts stop, answers are not delivered.
+11. Desktop: remove the phone → its next *Mở khoá* is refused.
 
 ## How it works
 

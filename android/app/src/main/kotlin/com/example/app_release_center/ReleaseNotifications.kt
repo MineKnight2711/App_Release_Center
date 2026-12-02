@@ -47,6 +47,16 @@ object ReleaseNotifications {
             vibration = longArrayOf(0, 450, 150, 450, 150, 900),
             color = Color.parseColor("#EF4444"),
         ),
+        /// App Guard on the desktop: a locked app was opened, or its password
+        /// was guessed at. The text never names the app (that stays sealed).
+        APP_GUARD(
+            channelId = "app_guard_alert_v1",
+            channelName = "Cảnh báo Khoá ứng dụng",
+            channelDescription = "Ứng dụng bị khoá trên máy tính vừa được mở hoặc bị nhập sai mật khẩu.",
+            sound = R.raw.release_failure,
+            vibration = longArrayOf(0, 250, 120, 250, 120, 250),
+            color = Color.parseColor("#F59E0B"),
+        ),
     }
 
     /// Channels from earlier builds. A channel's sound cannot be changed once
@@ -61,8 +71,11 @@ object ReleaseNotifications {
 
     /// Anything other than an explicit failure is a success: a test push, or a
     /// relay newer than this app, should still make a sound rather than none.
-    fun outcomeOf(value: String?): Outcome =
-        if (value == "failed") Outcome.FAILED else Outcome.SUCCEEDED
+    fun outcomeOf(value: String?): Outcome = when (value) {
+        "failed" -> Outcome.FAILED
+        "appGuard" -> Outcome.APP_GUARD
+        else -> Outcome.SUCCEEDED
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

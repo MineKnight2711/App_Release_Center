@@ -15,7 +15,8 @@ class ReleasePushService : FirebaseMessagingService() {
         val body = message.notification?.body ?: data["body"] ?: ""
         ReleaseNotifications.show(
             this,
-            ReleaseNotifications.outcomeOf(data["outcome"]),
+            // App Guard alerts say so in "kind"; releases in "outcome".
+            ReleaseNotifications.outcomeOf(data["kind"] ?: data["outcome"]),
             title,
             body,
             data["tag"],

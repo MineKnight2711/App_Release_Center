@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:amc_app_guard/amc_app_guard.dart';
 
+import 'app_guard_remote.dart';
+
 /// One app the person chose to lock.
 class GuardedApp {
   const GuardedApp({
@@ -167,6 +169,11 @@ class AppGuardConfig {
     this.handoff = const [],
     this.relockOnScreenLock = false,
     this.maxUnlockMinutes = 0,
+    this.alertMode = AppGuardAlertMode.failures,
+    this.alertAfter = appGuardDefaultAlertAfter,
+    this.phones = const [],
+    this.alertCursor = 0,
+    this.alertCursorSource = '',
   });
 
   /// Watching at all. Off until a password exists and the person turns it on.
@@ -199,6 +206,22 @@ class AppGuardConfig {
 
   static const unlockLimits = [0, 15, 30, 60, 120];
 
+  /// When the trusted phones hear about the lock (Phase 2C).
+  final AppGuardAlertMode alertMode;
+
+  /// Wrong passwords in a row before [AppGuardAlertMode.failures] alerts.
+  final int alertAfter;
+
+  /// Phones whose signed answers open or end a frozen app, and that alerts
+  /// are sealed to. With the service installed, its copy is the one that
+  /// counts: AMC's file is the person's to edit.
+  final List<AppGuardPhone> phones;
+
+  /// The last log entry already considered for an alert, and whose log it
+  /// numbers (`local` or `service`): the two count separately.
+  final int alertCursor;
+  final String alertCursorSource;
+
   AppGuardConfig copyWith({
     bool? enabled,
     List<GuardedApp>? apps,
@@ -210,6 +233,11 @@ class AppGuardConfig {
     List<AppGuardProcess>? handoff,
     bool? relockOnScreenLock,
     int? maxUnlockMinutes,
+    AppGuardAlertMode? alertMode,
+    int? alertAfter,
+    List<AppGuardPhone>? phones,
+    int? alertCursor,
+    String? alertCursorSource,
   }) => AppGuardConfig(
     enabled: enabled ?? this.enabled,
     apps: apps ?? this.apps,
@@ -220,6 +248,11 @@ class AppGuardConfig {
     handoff: handoff ?? this.handoff,
     relockOnScreenLock: relockOnScreenLock ?? this.relockOnScreenLock,
     maxUnlockMinutes: maxUnlockMinutes ?? this.maxUnlockMinutes,
+    alertMode: alertMode ?? this.alertMode,
+    alertAfter: alertAfter ?? this.alertAfter,
+    phones: phones ?? this.phones,
+    alertCursor: alertCursor ?? this.alertCursor,
+    alertCursorSource: alertCursorSource ?? this.alertCursorSource,
   );
 
   Map<String, Object?> toJson() => {
@@ -234,11 +267,18 @@ class AppGuardConfig {
     'handoff': [for (final process in handoff) process.toWire()],
     'relockOnScreenLock': relockOnScreenLock,
     'maxUnlockMinutes': maxUnlockMinutes,
+    'alertMode': alertMode.wire,
+    'alertAfter': alertAfter,
+    'phones': [for (final phone in phones) phone.toJson()],
+    'alertCursor': alertCursor,
+    if (alertCursorSource.isNotEmpty) 'alertCursorSource': alertCursorSource,
   };
 
   factory AppGuardConfig.fromJson(Map<String, Object?> json) {
     final failures = json['failures'];
     final limit = json['maxUnlockMinutes'];
+    final alertAfter = json['alertAfter'];
+    final cursor = json['alertCursor'];
     return AppGuardConfig(
       enabled: json['enabled'] == true,
       apps: [
@@ -257,6 +297,16 @@ class AppGuardConfig {
       maxUnlockMinutes: limit is int && unlockLimits.contains(limit)
           ? limit
           : 0,
+      alertMode: AppGuardAlertMode.fromWire(json['alertMode']),
+      alertAfter: alertAfter is int && alertAfter > 0
+          ? alertAfter
+          : appGuardDefaultAlertAfter,
+      phones: [
+        for (final raw in json['phones'] as List? ?? const [])
+          ?AppGuardPhone.fromJson(raw),
+      ],
+      alertCursor: cursor is int && cursor > 0 ? cursor : 0,
+      alertCursorSource: json['alertCursorSource'] as String? ?? '',
     );
   }
 }
@@ -281,6 +331,9 @@ class PendingHold {
     required this.name,
     required this.path,
     this.relock = false,
+    this.challenge = '',
+    this.challengeExpiresIn = Duration.zero,
+    this.waiting = Duration.zero,
   });
 
   final int holdId;
@@ -288,6 +341,14 @@ class PendingHold {
   final int pid;
   final String name;
   final String path;
+
+  /// What a phone signs to answer this hold, as the App Guard service issued
+  /// it (empty in-process, where AMC keeps its own challenges).
+  final String challenge;
+  final Duration challengeExpiresIn;
+
+  /// How long the app has been frozen, as the service reported it.
+  final Duration waiting;
 
   /// Frozen again while already open (screen lock, unlock time limit) rather
   /// than at launch. Such a hold never times out into killing the app: the

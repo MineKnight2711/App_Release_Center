@@ -11,7 +11,9 @@ import '../../../services/app_background_service.dart';
 import '../../shared/module_widgets.dart';
 import '../models/app_guard_models.dart';
 import '../services/app_guard_password.dart';
+import '../services/app_guard_remote_bridge.dart';
 import '../services/app_guard_service.dart';
+import 'app_guard_remote_sections.dart';
 
 /// Opens App Guard as a full page over the shell.
 Future<void> showAppGuard(BuildContext context, {AppGuardService? service}) =>
@@ -65,10 +67,13 @@ Future<bool?> showAppGuardPasswordDialog(
 );
 
 class AppGuardView extends StatefulWidget {
-  const AppGuardView({super.key, this.service});
+  const AppGuardView({super.key, this.service, this.bridge});
 
   /// Injected by the tests; left null the page uses the app-wide service.
   final AppGuardService? service;
+
+  /// The relay side (Phase 2C); left null the page uses the app-wide one.
+  final AppGuardRemoteBridge? bridge;
 
   @override
   State<AppGuardView> createState() => _AppGuardViewState();
@@ -152,7 +157,10 @@ class _AppGuardViewState extends State<AppGuardView> {
                     ),
                   );
                 }
-                return _ManagePane(service: service);
+                return _ManagePane(
+                  service: service,
+                  bridge: widget.bridge ?? AppGuardRemoteBridge.current,
+                );
               },
             ),
     );
@@ -445,9 +453,10 @@ class _UnlockPaneState extends State<_UnlockPane> {
 }
 
 class _ManagePane extends StatelessWidget {
-  const _ManagePane({required this.service});
+  const _ManagePane({required this.service, this.bridge});
 
   final AppGuardService service;
+  final AppGuardRemoteBridge? bridge;
 
   Future<void> _run(
     BuildContext context,
@@ -719,6 +728,10 @@ class _ManagePane extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: 20),
+        AppGuardPhonesSection(service: service, bridge: bridge),
+        const SizedBox(height: 20),
+        AppGuardLogSection(service: service),
         const SizedBox(height: 20),
         NoticeBox(
           text: Platform.isMacOS

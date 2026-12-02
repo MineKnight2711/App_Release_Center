@@ -145,6 +145,13 @@ bool GuardStore::LoadConfig(GuardConfig* config) {
   const int limit = static_cast<int>(json["maxUnlockMinutes"].AsInt());
   config->max_unlock_minutes =
       (limit == 15 || limit == 30 || limit == 60 || limit == 120) ? limit : 0;
+  for (const auto& phone : json["phones"].Items()) {
+    if (phone.IsObject() && !phone["keyId"].AsString().empty()) config->phones.push_back(phone);
+  }
+  const std::string& mode = json["alertMode"].AsString();
+  config->alert_mode = (mode == "off" || mode == "every") ? mode : "failures";
+  const int after = static_cast<int>(json["alertAfter"].AsInt(3));
+  config->alert_after = (after >= 1 && after <= 20) ? after : 3;
   return true;
 }
 
@@ -159,6 +166,11 @@ bool GuardStore::SaveConfig(const GuardConfig& config) {
                   .Set("lockRemainingMs", Json(config.lock_remaining_ms))
                   .Set("relockOnScreenLock", config.relock_on_screen_lock)
                   .Set("maxUnlockMinutes", config.max_unlock_minutes);
+  Json phones = Json::Array();
+  for (const auto& phone : config.phones) phones.Push(phone);
+  json.Set("phones", phones)
+      .Set("alertMode", config.alert_mode)
+      .Set("alertAfter", config.alert_after);
   if (config.has_credential) json.Set("credential", CredentialToJson(config.credential));
   const bool ok = WriteFileAtomic(JoinPath(directory_, L"config.json"), json.Dump());
   if (!ok) Log("cannot write config.json (error %lu)", GetLastError());
@@ -194,6 +206,58 @@ bool GuardStore::SaveState(const GuardState& state) {
   }
   const Json json = Json::Object().Set("holds", holds).Set("allowed", allowed);
   return WriteFileAtomic(JoinPath(directory_, L"state.json"), json.Dump());
+}
+
+Json GuardStore::LogEntryToJson(const LogEntry& entry) {
+  Json json = Json::Object()
+                  .Set("seq", Json(entry.seq))
+                  .Set("at", Json(entry.at_ms))
+                  .Set("kind", entry.kind);
+  if (!entry.app.empty()) json.Set("app", entry.app);
+  if (!entry.rule_id.empty()) json.Set("ruleId", entry.rule_id);
+  if (entry.failures > 0) json.Set("failures", entry.failures);
+  if (!entry.by.empty()) json.Set("by", entry.by);
+  if (entry.relock) json.Set("relock", true);
+  if (entry.source != "prompt") json.Set("source", entry.source);
+  return json;
+}
+
+bool GuardStore::LoadLog(std::vector<LogEntry>* entries, int64_t* last) {
+  entries->clear();
+  *last = 0;
+  std::string text;
+  if (!ReadFileText(JoinPath(directory_, L"log.json"), &text)) return false;
+  Json json;
+  if (!Json::Parse(text, &json) || !json.IsObject()) {
+    Log("log.json is damaged; starting a new log");
+    return false;
+  }
+  for (const auto& item : json["entries"].Items()) {
+    LogEntry entry;
+    entry.seq = item["seq"].AsInt();
+    entry.at_ms = item["at"].AsInt();
+    entry.kind = item["kind"].AsString();
+    if (entry.seq <= 0 || entry.kind.empty()) continue;
+    entry.app = item["app"].AsString();
+    entry.rule_id = item["ruleId"].AsString();
+    entry.failures = static_cast<int>(item["failures"].AsInt());
+    entry.by = item["by"].AsString();
+    entry.relock = item["relock"].AsBool();
+    entry.source = item["source"].AsString().empty() ? "prompt" : item["source"].AsString();
+    if (entry.seq > *last) *last = entry.seq;
+    entries->push_back(std::move(entry));
+  }
+  if (json["last"].AsInt() > *last) *last = json["last"].AsInt();
+  return true;
+}
+
+bool GuardStore::SaveLog(const std::vector<LogEntry>& entries, int64_t last) {
+  Json items = Json::Array();
+  for (const auto& entry : entries) items.Push(LogEntryToJson(entry));
+  const Json json = Json::Object().Set("version", 1).Set("last", Json(last)).Set("entries", items);
+  const bool ok = WriteFileAtomic(JoinPath(directory_, L"log.json"), json.Dump());
+  if (!ok) Log("cannot write log.json (error %lu)", GetLastError());
+  return ok;
 }
 
 std::wstring GuardStore::InstalledAmcPath() {

@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "argon2.h"
+#include "phone_crypto.h"
 #include "util.h"
 
 namespace amc_guard_service {
@@ -26,6 +27,11 @@ constexpr size_t kMaxTokens = 8;
 constexpr size_t kMaxUnprotected = 20;
 constexpr int kFreeTries = 5;
 constexpr size_t kMinPasswordLength = 4;
+constexpr ULONGLONG kChallengeLifetimeMs = 5 * 60 * 1000;
+constexpr ULONGLONG kChallengeRotateMs = 2 * 60 * 1000;
+// How far ahead a phone may date its answer (AppGuardPhoneDecision.maxLifetime).
+constexpr int64_t kMaxDecisionLifetimeMs = 2 * 60 * 1000;
+constexpr size_t kMaxLog = 200;
 
 ULONGLONG Now() { return GetTickCount64(); }
 
@@ -135,6 +141,12 @@ bool GuardCore::Start(std::string* error) {
     return false;
   }
   store_.LoadConfig(&config_);
+  {
+    std::vector<LogEntry> entries;
+    store_.LoadLog(&entries, &log_last_);
+    for (auto& entry : entries) log_.push_back(std::move(entry));
+    while (log_.size() > kMaxLog) log_.pop_front();
+  }
   if (config_.lock_remaining_ms > 0) {
     lock_until_ = Now() + static_cast<ULONGLONG>(std::min(config_.lock_remaining_ms, kMaxLockoutMs));
   }
@@ -250,7 +262,10 @@ void GuardCore::OnEvent(const Event& event) {
       hold.name = event.name;
       hold.path = event.path;
       hold.relock = event.relock;
+      hold.held_at = Now();
+      NewChallenge(&hold);
       pending_.push_back(hold);
+      AddLog("held", &pending_.back(), "prompt");
       unlocked_.erase(event.rule_id);
       unlock_deadlines_.erase(event.rule_id);
       Log("held %s (pid %lu, session %lu, hold %lld%s)", WideToUtf8(event.name).c_str(),
@@ -320,6 +335,8 @@ void GuardCore::Tick() {
       } else {
         // Closing the prompt is Cancel, as in AMC.
         Log("prompt for hold %lld closed without an answer", static_cast<long long>(prompt.hold_id));
+        AddLog("cancelled", hold, "prompt");
+        prompt.deadline = 0;
         to_kill.push_back(prompt.hold_id);
       }
     }
@@ -328,12 +345,15 @@ void GuardCore::Tick() {
     }
     if (prompt.deadline != 0 && now >= prompt.deadline) {
       Log("hold %lld timed out", static_cast<long long>(prompt.hold_id));
+      AddLog("timedOut", hold, "prompt");
+      prompt.deadline = 0;
       to_kill.push_back(prompt.hold_id);
     }
     ++it;
   }
   for (const int64_t id : to_kill) EndHold(id, true);
   for (const DWORD session : to_present) PresentNext(session);
+  RotateChallenges();
 
   for (auto it = unlock_deadlines_.begin(); it != unlock_deadlines_.end();) {
     if (now < it->second) {
@@ -689,7 +709,7 @@ std::string GuardCore::Handle(const std::string& request, const ClientInfo& clie
   const std::string& op = json["op"].AsString();
   // Who asked for what, never with what: requests may carry the password.
   // hello and status are polled by the page and left out.
-  if (op != "hello" && op != "status") {
+  if (op != "hello" && op != "status" && op != "log") {
     Log("%s from pid %lu (%s)", op.c_str(), client.pid,
         WideToUtf8(FileNameOf(client.image)).c_str());
   }
@@ -707,6 +727,8 @@ std::string GuardCore::Handle(const std::string& request, const ClientInfo& clie
   else if (op == "relock") reply = OpRelock(json, client);
   else if (op == "authorizeUninstall") reply = OpAuthorizeUninstall(json, client);
   else if (op == "uninstallStatus") reply = OpUninstallStatus();
+  else if (op == "log") reply = OpLog(json);
+  else if (op == "phoneDecision") reply = OpPhoneDecision(json);
   else reply = Error("unknown_op");
   return reply.Dump();
 }
@@ -754,7 +776,12 @@ Json GuardCore::OpStatus(const Json& request) {
                      .Set("session", Json(static_cast<int64_t>(hold.session)))
                      .Set("name", WideToUtf8(hold.name))
                      .Set("path", WideToUtf8(hold.path))
-                     .Set("relock", hold.relock));
+                     .Set("relock", hold.relock)
+                     .Set("challenge", hold.challenge)
+                     .Set("challengeExpiresInMs",
+                          Json(static_cast<int64_t>(
+                              hold.challenge_expires > now ? hold.challenge_expires - now : 0)))
+                     .Set("heldForMs", Json(static_cast<int64_t>(now - hold.held_at))));
   }
   Json unlocked = Json::Array();
   for (const auto& rule : unlocked_) unlocked.Push(rule);
@@ -781,14 +808,22 @@ Json GuardCore::OpStatus(const Json& request) {
                    .Set("unprotected", unprotected)
                    .Set("etw", etw_running_.load())
                    .Set("watching", watcher_ ? watcher_->Snapshot().running : false);
+  Json phones = Json::Array();
+  for (const auto& phone : config_.phones) phones.Push(phone);
+  reply.Set("phones", phones)
+      .Set("alertMode", config_.alert_mode)
+      .Set("alertAfter", config_.alert_after)
+      .Set("logLast", Json(log_last_));
   LockoutInfo(&reply);
   return reply;
 }
 
 Json GuardCore::OpLogin(const Json& request, const ClientInfo& client) {
   Json reply;
-  if (CheckPassword(request["password"].AsString(), &reply) != Check::kOk) return reply;
+  const Check check = CheckPassword(request["password"].AsString(), &reply);
   std::lock_guard<std::mutex> lock(mutex_);
+  LogCheck(check, nullptr, "settings");
+  if (check != Check::kOk) return reply;
   return Ok()
       .Set("token", NewToken(client))
       .Set("expiresInMs", Json(static_cast<int64_t>(kTokenLifetimeMs)));
@@ -820,6 +855,41 @@ bool GuardCore::ReadSettings(const Json& request, std::string* error) {
       return false;
     }
     config_.max_unlock_minutes = static_cast<int>(limit);
+  }
+  if (request.Has("phones")) {
+    if (!request["phones"].IsArray()) {
+      *error = "phones must be a list";
+      return false;
+    }
+    std::vector<Json> phones;
+    for (const auto& phone : request["phones"].Items()) {
+      std::vector<uint8_t> key;
+      // A phone is only as good as its key: refuse one whose id does not
+      // match it, rather than trust a label.
+      if (!phone.IsObject() || !Base64UrlDecode(phone["signPublicKey"].AsString(), &key) ||
+          key.size() != 65 || key[0] != 0x04 || PhoneKeyId(key) != phone["keyId"].AsString()) {
+        *error = "every phone needs a P-256 key and its key id";
+        return false;
+      }
+      phones.push_back(phone);
+    }
+    config_.phones = std::move(phones);
+  }
+  if (request.Has("alertMode")) {
+    const std::string& mode = request["alertMode"].AsString();
+    if (mode != "off" && mode != "failures" && mode != "every") {
+      *error = "alertMode must be off, failures or every";
+      return false;
+    }
+    config_.alert_mode = mode;
+  }
+  if (request.Has("alertAfter")) {
+    const int64_t after = request["alertAfter"].AsInt(-1);
+    if (after < 1 || after > 20) {
+      *error = "alertAfter must be 1 to 20";
+      return false;
+    }
+    config_.alert_after = static_cast<int>(after);
   }
   if (request.Has("enabled")) config_.enabled = request["enabled"].AsBool();
   return true;
@@ -895,13 +965,18 @@ Json GuardCore::OpSetPassword(const Json& request, const ClientInfo& client) {
 
 Json GuardCore::OpUnlock(const Json& request, const ClientInfo& client) {
   const int64_t hold_id = request["holdId"].AsInt();
+  Pending asked;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!FindPending(hold_id)) return Error("not_found");
+    const Pending* found = FindPending(hold_id);
+    if (!found) return Error("not_found");
+    asked = *found;
   }
   Json reply;
-  if (CheckPassword(request["password"].AsString(), &reply) != Check::kOk) return reply;
+  const Check check = CheckPassword(request["password"].AsString(), &reply);
   std::lock_guard<std::mutex> lock(mutex_);
+  LogCheck(check, &asked, "prompt");
+  if (check != Check::kOk) return reply;
   const Pending* hold = FindPending(hold_id);
   if (!hold || !watcher_->Release(hold_id)) return Error("not_found");
   const std::string rule = hold->rule_id;
@@ -921,8 +996,10 @@ Json GuardCore::OpUnlock(const Json& request, const ClientInfo& client) {
 Json GuardCore::OpCancel(const Json& request) {
   const int64_t hold_id = request["holdId"].AsInt();
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!FindPending(hold_id)) return Error("not_found");
+  const Pending* hold = FindPending(hold_id);
+  if (!hold) return Error("not_found");
   Log("hold %lld cancelled", static_cast<long long>(hold_id));
+  AddLog("cancelled", hold, "prompt");
   EndHold(hold_id, true);
   return Ok();
 }
@@ -960,7 +1037,9 @@ Json GuardCore::OpPrompt(const Json& request) {
 
 Json GuardCore::OpVerify(const Json& request) {
   Json reply;
-  CheckPassword(request["password"].AsString(), &reply);
+  const Check check = CheckPassword(request["password"].AsString(), &reply);
+  std::lock_guard<std::mutex> lock(mutex_);
+  LogCheck(check, nullptr, "settings");
   return reply;
 }
 
@@ -987,6 +1066,171 @@ Json GuardCore::OpUninstallStatus() {
   return Ok()
       .Set("authorized", uninstall_until_ > Now())
       .Set("hasPassword", config_.has_credential);
+}
+
+// ---- access log and phones (Phase 2C) ---------------------------------------
+
+void GuardCore::NewChallenge(Pending* hold) {
+  std::vector<uint8_t> bytes;
+  if (!RandomBytes(32, &bytes)) {
+    // No challenge, no phone answer; the password still works.
+    hold->challenge.clear();
+    hold->challenge_expires = 0;
+    return;
+  }
+  hold->challenge = Base64UrlEncode(bytes);
+  hold->challenge_expires = Now() + kChallengeLifetimeMs;
+}
+
+void GuardCore::RotateChallenges() {
+  const ULONGLONG now = Now();
+  for (auto& hold : pending_) {
+    if (hold.previous_expires != 0 && now >= hold.previous_expires) {
+      hold.previous_challenge.clear();
+      hold.previous_expires = 0;
+    }
+    if (hold.challenge.empty() || hold.challenge_expires <= now + kChallengeRotateMs) {
+      hold.previous_challenge = hold.challenge;
+      hold.previous_expires = hold.challenge_expires;
+      NewChallenge(&hold);
+    }
+  }
+}
+
+std::string GuardCore::AppNameFor(const std::string& rule_id, const std::wstring& fallback) const {
+  for (const auto& app : config_.apps) {
+    if (app["id"].AsString() == rule_id && !app["name"].AsString().empty()) {
+      return app["name"].AsString();
+    }
+  }
+  return WideToUtf8(fallback);
+}
+
+void GuardCore::AddLog(const char* kind, const Pending* hold, const char* source, int failures,
+                       const std::string& by) {
+  LogEntry entry;
+  entry.seq = ++log_last_;
+  entry.at_ms = WallNowMs();
+  entry.kind = kind;
+  entry.source = source;
+  entry.failures = failures;
+  entry.by = by;
+  if (hold) {
+    entry.app = AppNameFor(hold->rule_id, hold->name);
+    entry.rule_id = hold->rule_id;
+    entry.relock = hold->relock;
+  }
+  log_.push_back(std::move(entry));
+  while (log_.size() > kMaxLog) log_.pop_front();
+  store_.SaveLog(std::vector<LogEntry>(log_.begin(), log_.end()), log_last_);
+}
+
+void GuardCore::LogCheck(Check check, const Pending* hold, const char* source) {
+  switch (check) {
+    case Check::kOk:
+      AddLog("unlocked", hold, source);
+      break;
+    case Check::kWrong:
+      AddLog("wrong", hold, source, config_.failures);
+      break;
+    case Check::kLocked:
+      AddLog("blocked", hold, source);
+      break;
+    case Check::kNoPassword:
+      break;
+  }
+}
+
+Json GuardCore::OpLog(const Json& request) {
+  const int64_t after = request["after"].AsInt(0);
+  int64_t limit = request["limit"].AsInt(100);
+  if (limit < 1) limit = 1;
+  if (limit > static_cast<int64_t>(kMaxLog)) limit = static_cast<int64_t>(kMaxLog);
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<const LogEntry*> found;
+  for (const auto& entry : log_) {
+    if (entry.seq > after) found.push_back(&entry);
+  }
+  // The newest |limit| of them, oldest first.
+  const size_t skip = found.size() > static_cast<size_t>(limit) ? found.size() - limit : 0;
+  Json entries = Json::Array();
+  for (size_t i = skip; i < found.size(); ++i) entries.Push(GuardStore::LogEntryToJson(*found[i]));
+  return Ok().Set("entries", entries).Set("last", Json(log_last_));
+}
+
+// A phone's signed answer to one frozen app. Refused unless the key is one
+// the password owner trusted, the answer is in date, the challenge is one
+// this hold still accepts, and the signature verifies. The signature is
+// checked before anything is spent, so a forged answer cannot use up a real
+// challenge; an accepted one ends the hold, and both of its challenges with
+// it, so the same answer never works twice.
+Json GuardCore::OpPhoneDecision(const Json& request) {
+  const std::string& decision = request["decision"].AsString();
+  const int64_t hold_id = request["holdId"].AsInt(-1);
+  const std::string& challenge = request["challenge"].AsString();
+  const int64_t expires = request["exp"].AsInt(0);
+  const std::string& key_id = request["keyId"].AsString();
+  std::vector<uint8_t> signature;
+  if ((decision != "approve" && decision != "deny") || hold_id < 0 || challenge.empty() ||
+      challenge.size() > 128 || key_id.size() != 16 ||
+      !Base64UrlDecode(request["signature"].AsString(), &signature) || signature.size() != 64) {
+    return Error("bad_request");
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  const Json* phone = nullptr;
+  for (const auto& candidate : config_.phones) {
+    if (candidate["keyId"].AsString() == key_id) phone = &candidate;
+  }
+  std::vector<uint8_t> public_key;
+  if (!phone || !Base64UrlDecode((*phone)["signPublicKey"].AsString(), &public_key) ||
+      PhoneKeyId(public_key) != key_id) {
+    return Error("key");
+  }
+  const int64_t wall = WallNowMs();
+  if (expires <= wall || expires > wall + kMaxDecisionLifetimeMs) return Error("expired");
+  Pending* hold = nullptr;
+  for (auto& candidate : pending_) {
+    if (candidate.hold_id == hold_id) hold = &candidate;
+  }
+  if (!hold) return Error("not_found");
+  const ULONGLONG now = Now();
+  const bool live = (challenge == hold->challenge && now < hold->challenge_expires) ||
+                    (!hold->previous_challenge.empty() && challenge == hold->previous_challenge &&
+                     now < hold->previous_expires);
+  if (!live) return Error("challenge");
+  if (!VerifyP256(public_key,
+                  PhoneDecisionText(decision, hold_id, challenge, expires, key_id), signature)) {
+    Log("phone answer for hold %lld has a bad signature", static_cast<long long>(hold_id));
+    return Error("signature");
+  }
+  // Spent from here on, whatever happens next.
+  hold->challenge.clear();
+  hold->challenge_expires = 0;
+  hold->previous_challenge.clear();
+  hold->previous_expires = 0;
+  const std::string name = (*phone)["name"].AsString();
+  const Pending asked = *hold;
+
+  if (decision == "deny") {
+    AddLog("phoneDenied", &asked, "phone", 0, name);
+    Log("hold %lld ended from a phone", static_cast<long long>(hold_id));
+    EndHold(hold_id, true);
+    return Ok();
+  }
+  if (!watcher_ || !watcher_->Release(hold_id)) return Error("not_found");
+  pending_.erase(std::remove_if(pending_.begin(), pending_.end(),
+                                [&](const Pending& p) { return p.hold_id == hold_id; }),
+                 pending_.end());
+  unlocked_.insert(asked.rule_id);
+  StartUnlockLimit(asked.rule_id);
+  // The prompt on the screen has nothing left to ask.
+  ClosePrompt(hold_id, 0);
+  PresentNext(asked.session);
+  SaveState();
+  AddLog("phoneApproved", &asked, "phone", 0, name);
+  Log("hold %lld unlocked from a phone", static_cast<long long>(hold_id));
+  return Ok();
 }
 
 }  // namespace amc_guard_service

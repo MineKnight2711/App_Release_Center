@@ -17,6 +17,7 @@ import 'package:app_management_center/app/services/release_push_device.dart';
 import 'package:app_management_center/app/services/remote_release_handler.dart';
 import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
+import 'package:app_management_center/app/services/remote_app_guard_handler.dart';
 import 'package:app_management_center/app/services/remote_command_publisher.dart';
 import 'package:app_management_center/app/services/remote_unlock_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
@@ -81,6 +82,10 @@ class RemoteControlService extends GetxService {
   /// The desktop's release flows, registered by the home controller once it
   /// exists. Null until then, and on a phone.
   RemoteReleaseHandler? releaseHandler;
+
+  /// App Guard's part of the agent (Phase 2C), registered once App Guard
+  /// has started. Null until then, and on a phone.
+  RemoteAppGuardHandler? appGuardHandler;
 
   /// What the phone says about release notifications, for its settings card.
   final releasePushStatus = ''.obs;
@@ -652,6 +657,130 @@ class RemoteControlService extends GetxService {
     }
   }
 
+  /// Publishes this phone's App Guard keys, and the FCM token to buzz for
+  /// alerts (empty: no buzz). The desktop pins the keys only after its owner
+  /// compares the safety code on both screens.
+  Future<Map<String, Object?>> publishAppGuardKeys({
+    required String signPublicKey,
+    required String boxPublicKey,
+    String pushToken = '',
+  }) async {
+    final settings = _requireMobileSettings();
+    final response = await _connect
+        .post(_endpoint(settings.endpointBaseUrl, 'mobile/app-guard'), {
+          'signPublicKey': signPublicKey,
+          'boxPublicKey': boxPublicKey,
+          'pushToken': pushToken,
+        }, headers: _mobileHeaders(settings));
+    _ensureResponseOk(
+      response.statusCode ?? 0,
+      response.body,
+      'publish App Guard keys',
+    );
+    return _bodyMap(response.body);
+  }
+
+  /// Sends a signed App Guard answer on the control lane and waits for the
+  /// desktop's verdict: the finished command, or an exception with the
+  /// desktop's reason.
+  Future<RemoteCommand> sendAppGuardCommand({
+    required String desktopId,
+    required Map<String, Object?> payload,
+    Duration timeout = const Duration(seconds: 25),
+    Duration step = const Duration(milliseconds: 500),
+  }) async {
+    final command = await _postMobileCommand({
+      'type': 'appGuard',
+      'targetDesktopId': desktopId,
+      'payload': payload,
+    });
+    final deadline = DateTime.now().add(timeout);
+    while (true) {
+      await Future<void>.delayed(step);
+      final answer = await fetchMobileCommand(command.commandId);
+      if (!answer.isActive) {
+        if (answer.status == 'completed') return answer;
+        throw RemoteControlException(
+          answer.error ?? 'Máy tính không trả lời được.',
+        );
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw const RemoteControlException(
+          'Máy tính không phản hồi. Kiểm tra AMC trên máy tính đang mở và '
+          'online.',
+        );
+      }
+    }
+  }
+
+  // ---- Desktop: App Guard (Phase 2C) ----------------------------------
+
+  /// Phones linked to this relay that published App Guard keys.
+  Future<List<RelayAppGuardPhone>> listAppGuardPhones() async {
+    final endpoint = _desktopEndpoint;
+    if (endpoint == null) {
+      throw const RemoteControlException(
+        'Chưa cấu hình relay. Bật điều khiển từ xa và nhập endpoint trước.',
+      );
+    }
+    final response = await _connect.get(
+      _endpoint(endpoint, 'devices'),
+      headers: await _desktopHeaders(),
+    );
+    _ensureResponseOk(response.statusCode ?? 0, response.body, 'list phones');
+    final devices = _bodyMap(response.body)['devices'];
+    if (devices is! List) return const [];
+    return [
+      for (final device in devices)
+        if (device is Map)
+          ?RelayAppGuardPhone.fromDeviceJson(Map<String, Object?>.from(device)),
+    ];
+  }
+
+  /// Hands sealed alerts to the relay, which buzzes the phones that asked.
+  /// Returns how many went out.
+  Future<int> postAppGuardAlerts(List<AppGuardRelayAlert> alerts) async {
+    final endpoint = _desktopEndpoint;
+    if (endpoint == null || alerts.isEmpty) return 0;
+    final response = await _connect.post(
+      _endpoint(endpoint, 'app-guard-alerts'),
+      {
+        'alerts': [for (final alert in alerts) alert.toJson()],
+      },
+      headers: await _desktopHeaders(),
+    );
+    _ensureResponseOk(
+      response.statusCode ?? 0,
+      response.body,
+      'send App Guard alerts',
+    );
+    return _int(_bodyMap(response.body)['sent']) ?? 0;
+  }
+
+  bool _heartbeatRunning = false;
+  bool _heartbeatAgain = false;
+
+  /// Sends a heartbeat now instead of at the next tick: a phone waiting to
+  /// approve a frozen app should not wait ten seconds to see it.
+  Future<void> sendHeartbeatNow() async {
+    if (!settings.value.enabled || Platform.isAndroid || Platform.isIOS) {
+      return;
+    }
+    if (_heartbeatRunning) {
+      _heartbeatAgain = true;
+      return;
+    }
+    _heartbeatRunning = true;
+    try {
+      do {
+        _heartbeatAgain = false;
+        await _sendHeartbeat();
+      } while (_heartbeatAgain);
+    } finally {
+      _heartbeatRunning = false;
+    }
+  }
+
   Future<String> _releaseDesktopId() async {
     if (desktopState.value == null) await refreshMobileDesktopState();
     final desktopId = desktopState.value?.desktopId ?? '';
@@ -830,6 +959,14 @@ class RemoteControlService extends GetxService {
         return _executePower(command.payload);
       case 'unlock':
         return _executeUnlock(command.payload);
+      case 'appGuard':
+        final handler = appGuardHandler;
+        if (handler == null) {
+          throw const RemoteControlException(
+            'Máy tính này chưa bật Khoá ứng dụng.',
+          );
+        }
+        return handler.handleCommand(command);
       default:
         throw RemoteControlException(
           'Lệnh điều khiển không hỗ trợ: ${command.type}.',
@@ -941,20 +1078,17 @@ class RemoteControlService extends GetxService {
     if (endpoint == null) return;
 
     try {
-      final response = await _connect.post(
-        _endpoint(endpoint, 'desktop/commands/$commandId/events'),
-        {
-          'status': status,
-          'startedAt': startedAt?.toUtc().toIso8601String(),
-          'finishedAt': finishedAt?.toUtc().toIso8601String(),
-          'durationMs': durationMs,
-          'exitCode': exitCode,
-          'error': error,
-          'logLines': RemoteCommandPublisher.logTail(logLines),
-          'result': ?result,
-        },
-        headers: await _desktopHeaders(),
-      );
+      final response = await _connect
+          .post(_endpoint(endpoint, 'desktop/commands/$commandId/events'), {
+            'status': status,
+            'startedAt': startedAt?.toUtc().toIso8601String(),
+            'finishedAt': finishedAt?.toUtc().toIso8601String(),
+            'durationMs': durationMs,
+            'exitCode': exitCode,
+            'error': error,
+            'logLines': RemoteCommandPublisher.logTail(logLines),
+            'result': ?result,
+          }, headers: await _desktopHeaders());
       _ensureResponseOk(
         response.statusCode ?? 0,
         response.body,
@@ -1413,6 +1547,7 @@ class RemoteControlService extends GetxService {
       'powerControlEnabled': settings.value.allowPowerControl,
       'windowControlEnabled': settings.value.allowWindowControl,
       'remoteUnlock': remoteUnlock.toJson(),
+      'appGuard': ?await _appGuardState(),
       'iosBuildHost': await _iosBuildHostState(),
       'sleepSupport': _sleepSupport!.toJson(),
       'isRunning': _runner.isBusy,
@@ -1428,6 +1563,17 @@ class RemoteControlService extends GetxService {
       ),
       'projects': await _projectSummaries(),
     };
+  }
+
+  Future<Map<String, Object?>?> _appGuardState() async {
+    final handler = appGuardHandler;
+    if (handler == null) return null;
+    try {
+      return await handler.heartbeatState(settings.value.desktopId);
+    } catch (error) {
+      // A guard that cannot be read must not cost the heartbeat.
+      return {'v': 1, 'error': error.toString()};
+    }
   }
 
   Future<Map<String, Object?>> _iosBuildHostState() async {
