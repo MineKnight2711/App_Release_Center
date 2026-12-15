@@ -496,6 +496,34 @@ List<_PaletteCommand> _buildPaletteCommands({
       keywords: const ['tien', 'chi tieu', 'ngan sach', 'vi'],
       run: (context) => showFlowFinDialog(context),
     ),
+    if (Get.isRegistered<GoldRepository>())
+      _PaletteCommand(
+        id: 'tool.gold_price',
+        group: 'Công cụ',
+        icon: Icons.monetization_on_outlined,
+        title: 'Giá vàng',
+        subtitle: 'Vàng miếng và nhẫn SJC',
+        keywords: const ['gia vang', 'sjc', 'gold', 'vang nhan', 'vang mieng'],
+        run: showGoldPrices,
+      ),
+    if (Get.isRegistered<GoldWidgetService>())
+      _PaletteCommand(
+        id: 'tool.gold_widget',
+        group: 'Công cụ',
+        icon: Icons.widgets_outlined,
+        title: Get.find<GoldWidgetService>().enabled
+            ? 'Tắt Widget Giá vàng'
+            : 'Bật Widget Giá vàng',
+        subtitle: 'Widget nổi theo dõi giá vàng SJC trên màn hình',
+        keywords: const [
+          'widget',
+          'gia vang',
+          'gold widget',
+          'floating',
+          'man hinh',
+        ],
+        run: (_) => Get.find<GoldWidgetService>().toggle(),
+      ),
     if (Get.isRegistered<AuthService>())
       _PaletteCommand(
         id: 'tool.team',

@@ -2,6 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'package:app_management_center/app/modules/analytics/analytics_transport.dart';
 import 'package:app_management_center/app/modules/analytics/feature_analytics_service.dart';
+import 'package:app_management_center/app/modules/gold_price/gold_controller.dart';
+import 'package:app_management_center/app/modules/gold_price/gold_dialog.dart';
+import 'package:app_management_center/app/modules/gold_price/gold_widget_service.dart';
+import 'package:app_management_center/app/services/app_background_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:app_management_center/app/config/backend_config.dart';
 import 'package:app_management_center/app/controllers/app_shell_controller.dart';
@@ -99,6 +104,25 @@ class AppBinding extends Bindings {
       permanent: true,
     );
     api?.onUnauthorized = () => unawaited(auth.handleSessionRejected());
+    if (api != null && (Platform.isWindows || Platform.isMacOS)) {
+      final goldRepository = Get.put<GoldRepository>(
+        GoldRepository(api, await SharedPreferences.getInstance()),
+        permanent: true,
+      );
+      Get.put<GoldWidgetService>(
+        GoldWidgetService(
+          repository: goldRepository,
+          background: AppBackgroundService.shared,
+          theme: Get.find<ThemeService>(),
+          auth: auth,
+          onOpenDialog: () {
+            final context = Get.key.currentContext;
+            if (context != null) unawaited(showGoldPrices(context));
+          },
+        ),
+        permanent: true,
+      );
+    }
     if (backendConfig != null &&
         (Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
       Get.put<FeatureAnalyticsService>(

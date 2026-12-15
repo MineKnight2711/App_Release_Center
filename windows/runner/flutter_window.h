@@ -18,7 +18,8 @@ class FlutterWindow : public Win32Window {
   // person's session (--app-guard-prompt-standalone). It is its own process,
   // talks to the service itself and has no main window behind it.
   explicit FlutterWindow(const flutter::DartProject& project, FlutterWindow* main = nullptr,
-                         bool guard_prompt = false, bool standalone_prompt = false);
+                         bool guard_prompt = false, bool standalone_prompt = false,
+                         bool gold_widget = false);
   virtual ~FlutterWindow();
 
  protected:
@@ -44,8 +45,15 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> guard_;
   std::unique_ptr<FlutterWindow> guard_popup_;
   flutter::EncodableValue guard_snapshot_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> gold_widget_;
+  std::unique_ptr<FlutterWindow> gold_widget_popup_;
+  flutter::EncodableValue gold_widget_snapshot_;
   bool is_guard_prompt_ = false;
   bool standalone_prompt_ = false;
+  bool is_gold_widget_ = false;
+  bool gold_widget_ready_ = false;
+  bool gold_widget_positioned_ = false;
+  bool gold_widget_topmost_ = true;
   bool close_requested_ = false;
   bool closing_ = false;
   bool guard_ready_ = false;
@@ -67,6 +75,10 @@ class FlutterWindow : public Win32Window {
   void SetUpGuardPrompt();
   void SetUpGuardHost();
   void SetUpStandalonePrompt();
+  void ShowGoldWidget();
+  void HideGoldWidget();
+  void SetUpGoldWidget();
+  void SetUpGoldWidgetHost();
   void RunElevatedScript(const std::wstring& script, const std::wstring& arguments, bool wait,
                          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   bool SetTray(bool enabled);

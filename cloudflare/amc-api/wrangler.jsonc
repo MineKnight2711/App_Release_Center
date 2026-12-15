@@ -4,7 +4,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
-  "triggers": { "crons": ["17 * * * *"] },
+  "triggers": { "crons": ["17 * * * *", "*/5 * * * *"] },
   "vars": { "DESKTOP_ENABLED": "false", "TURN_URLS": "", "STUN_URLS": "" },
   "durable_objects": { "bindings": [{ "name": "DESKTOP_ROOMS", "class_name": "DesktopRoom" }] },
   "migrations": [{ "tag": "desktop-v1", "new_sqlite_classes": ["DesktopRoom"] }],

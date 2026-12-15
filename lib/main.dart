@@ -15,6 +15,8 @@ import 'package:app_management_center/app/modules/plan_studio/services/plan_stud
 import 'package:app_management_center/app/modules/plan_studio/views/reminder_popup_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/plan_studio_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/today_view.dart';
+import 'package:app_management_center/app/modules/gold_price/gold_widget_service.dart';
+import 'package:app_management_center/app/modules/gold_price/gold_widget_window.dart';
 
 import 'package:app_management_center/app/bindings/app_binding.dart';
 import 'package:app_management_center/app/config/backend_config.dart';
@@ -165,6 +167,107 @@ Future<void> main(List<String> args) async {
     runApp(const ReminderPopupApp());
     return;
   }
+  if (args.contains('--gold-widget-window')) {
+    runApp(const GoldDesktopWidgetApp());
+    return;
+  }
+  final goldWidgetSmoke = args
+      .where((a) => a.startsWith('--gold-widget-smoke-report='))
+      .firstOrNull;
+  if (goldWidgetSmoke != null) {
+    final reportPath = goldWidgetSmoke.substring(
+      '--gold-widget-smoke-report='.length,
+    );
+    const channel = GoldWidgetService.defaultChannel;
+    runApp(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(child: Text('AMC · Kiểm tra Gold Desktop Widget')),
+        ),
+      ),
+    );
+    unawaited(() async {
+      Map<String, Object?>? shownState;
+      Map<String, Object?>? unpinnedState;
+      Map<String, Object?>? hiddenState;
+      String? failure;
+      try {
+        await channel.invokeMethod<void>('show', {
+          'theme': 'cyber',
+          'topmost': true,
+          'loading': false,
+          'hasData': true,
+          'product': 'SJL1L10',
+          'productLabel': 'Miếng SJC',
+          'productSubtitle': '1L – 10L · 99,99%',
+          'periodLabel': 'Tháng',
+          'buy': '132,80',
+          'sell': '136,30',
+          'spread': '3,50',
+          'buyChange': '+3,43%',
+          'sellChange': '+3,02%',
+          'buyTrend': 1,
+          'sellTrend': 1,
+          'updatedAt': '16:40 · 14/12',
+          'sparklineSell': [134000000, 135200000, 136300000],
+          'sparklineBuy': [130500000, 131700000, 132800000],
+        });
+        for (var i = 0; i < 40; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final raw = await channel.invokeMapMethod<String, Object?>('state');
+          if (raw != null && raw['visible'] == true && raw['ready'] == true) {
+            shownState = raw;
+            break;
+          }
+          shownState = raw;
+        }
+        await channel.invokeMethod<void>('show', {
+          'theme': 'console',
+          'topmost': false,
+          'loading': false,
+          'hasData': true,
+          'product': 'SJ9999',
+          'productLabel': 'Nhẫn SJC',
+          'buy': '131,80',
+          'sell': '135,80',
+          'spread': '4,00',
+          'buyChange': '+2,10%',
+          'sellChange': '+2,05%',
+          'buyTrend': 1,
+          'sellTrend': 1,
+          'updatedAt': '16:40 · 14/12',
+          'sparklineSell': [133000000, 134500000, 135800000],
+          'sparklineBuy': [129500000, 130800000, 131800000],
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        unpinnedState = await channel.invokeMapMethod<String, Object?>('state');
+        await channel.invokeMethod<void>('hide');
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        hiddenState = await channel.invokeMapMethod<String, Object?>('state');
+      } catch (e) {
+        failure = '$e';
+      }
+      await File(reportPath).writeAsString(
+        jsonEncode({
+          'outcome':
+              failure == null &&
+                  shownState?['visible'] == true &&
+                  shownState?['topmost'] == true &&
+                  unpinnedState?['visible'] == true &&
+                  unpinnedState?['topmost'] == false &&
+                  hiddenState?['visible'] == false
+              ? 'passed'
+              : 'failed',
+          'failure': failure,
+          'shownState': shownState,
+          'unpinnedState': unpinnedState,
+          'hiddenState': hiddenState,
+        }),
+      );
+      await AppBackgroundService.shared.channel.invokeMethod<void>('quitNow');
+    }());
+    return;
+  }
   // A console App Guard service (testing) names its own pipe.
   AppGuardServiceClient.configureFromArgs(args);
   if (args.contains('--app-guard-prompt-standalone')) {
@@ -246,6 +349,9 @@ Future<void> main(List<String> args) async {
       if (Platform.isWindows) unawaited(_startPlanStudio());
       unawaited(_restoreSwiftDesk());
       unawaited(_startAppGuard());
+      if (Get.isRegistered<GoldWidgetService>()) {
+        Get.find<GoldWidgetService>().start();
+      }
     });
   }
 }
@@ -350,21 +456,26 @@ class AppManagementCenterApp extends StatelessWidget {
         child: AppDisplayScale(
           settings: Get.find<AppSettingsService>(),
           child: AnalyticsActivity(
-            child: Column(
+            child: Stack(
               children: [
-                Expanded(child: child ?? const SizedBox.shrink()),
-                SwiftDeskGlobalStatus(
-                  onOpen: () {
-                    final runtime = SwiftDeskRuntime.current.value;
-                    if (runtime != null) {
-                      Get.key.currentState?.push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => SwiftDeskView(runtime: runtime),
-                        ),
-                      );
-                    }
-                  },
+                Column(
+                  children: [
+                    Expanded(child: child ?? const SizedBox.shrink()),
+                    SwiftDeskGlobalStatus(
+                      onOpen: () {
+                        final runtime = SwiftDeskRuntime.current.value;
+                        if (runtime != null) {
+                          Get.key.currentState?.push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => SwiftDeskView(runtime: runtime),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  ],
                 ),
+                const GoldWidgetFallbackOverlay(),
               ],
             ),
           ),

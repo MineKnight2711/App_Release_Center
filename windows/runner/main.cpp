@@ -39,10 +39,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // A debug launch must start its own engine for Flutter to attach, even when
   // the installed app (or a previous debug session) is still running.
 #ifndef _DEBUG
+  const bool diagnostic_smoke = std::any_of(
+      command_line_arguments.begin(), command_line_arguments.end(),
+      [](const std::string& arg) {
+        return arg.rfind("--gold-widget-smoke-report=", 0) == 0;
+      });
   // Auxiliary webview processes have their own arguments and must remain free
   // to start. Only the normal application owns the reminder scheduler.
   InstanceGuard guard;
-  if (!guard_prompt &&
+  if (!guard_prompt && !diagnostic_smoke &&
       (command_line_arguments.empty() || command_line_arguments.front() != "web_view_title_bar")) {
     guard.handle = CreateMutex(nullptr, FALSE, L"Local\\AMC.PlanStudio.Main");
     if (!guard.handle) return EXIT_FAILURE;

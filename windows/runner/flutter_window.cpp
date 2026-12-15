@@ -1,6 +1,8 @@
 #include "flutter_window.h"
 
 #include <algorithm>
+#include <dwmapi.h>
+#include <flutter_windows.h>
 #include <optional>
 #include <shellapi.h>
 #include <wtsapi32.h>
@@ -32,13 +34,47 @@ std::wstring ExecutableDirectory() {
   const size_t separator = executable.find_last_of(L"\\/");
   return separator == std::wstring::npos ? std::wstring() : executable.substr(0, separator);
 }
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+constexpr wchar_t kGoldWidgetRegKey[] = L"Software\\AMC\\GoldWidget";
+
+bool LoadGoldWidgetOrigin(int* out_x, int* out_y) {
+  DWORD raw_x = 0, raw_y = 0, size_x = sizeof(DWORD), size_y = sizeof(DWORD);
+  if (RegGetValueW(HKEY_CURRENT_USER, kGoldWidgetRegKey, L"X", RRF_RT_REG_DWORD,
+                   nullptr, &raw_x, &size_x) == ERROR_SUCCESS &&
+      RegGetValueW(HKEY_CURRENT_USER, kGoldWidgetRegKey, L"Y", RRF_RT_REG_DWORD,
+                   nullptr, &raw_y, &size_y) == ERROR_SUCCESS) {
+    *out_x = static_cast<int>(static_cast<int32_t>(raw_x));
+    *out_y = static_cast<int>(static_cast<int32_t>(raw_y));
+    return true;
+  }
+  return false;
+}
+
+void SaveGoldWidgetOrigin(int x, int y) {
+  const DWORD raw_x = static_cast<DWORD>(static_cast<int32_t>(x));
+  const DWORD raw_y = static_cast<DWORD>(static_cast<int32_t>(y));
+  RegSetKeyValueW(HKEY_CURRENT_USER, kGoldWidgetRegKey, L"X", REG_DWORD, &raw_x, sizeof(DWORD));
+  RegSetKeyValueW(HKEY_CURRENT_USER, kGoldWidgetRegKey, L"Y", REG_DWORD, &raw_y, sizeof(DWORD));
+}
+
+bool TopmostFromSnapshot(const flutter::EncodableValue& snapshot) {
+  const auto* map = std::get_if<flutter::EncodableMap>(&snapshot);
+  if (!map) return true;
+  const auto it = map->find(flutter::EncodableValue("topmost"));
+  if (it == map->end()) return true;
+  if (const auto* flag = std::get_if<bool>(&it->second)) return *flag;
+  return true;
+}
 }
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project, FlutterWindow* main,
-                             bool guard_prompt, bool standalone_prompt)
+                             bool guard_prompt, bool standalone_prompt, bool gold_widget)
     : project_(project),
       is_guard_prompt_(guard_prompt || standalone_prompt),
       standalone_prompt_(standalone_prompt),
+      is_gold_widget_(gold_widget),
       main_(main) {}
 FlutterWindow::~FlutterWindow() { OnDestroy(); }
 
@@ -271,6 +307,183 @@ void FlutterWindow::SetUpGuardHost() {
   });
 }
 
+void FlutterWindow::ShowGoldWidget() {
+  if (!main_ || main_->session_locked_ ||
+      std::holds_alternative<std::monostate>(main_->gold_widget_snapshot_)) {
+    return;
+  }
+  const HWND window = GetHandle();
+  if (!window) return;
+  gold_widget_topmost_ = TopmostFromSnapshot(main_->gold_widget_snapshot_);
+
+  RECT rect{};
+  GetWindowRect(window, &rect);
+  int x = rect.left;
+  int y = rect.top;
+  HMONITOR monitor = MonitorFromWindow(
+      main_->GetHandle() ? main_->GetHandle() : window, MONITOR_DEFAULTTONEAREST);
+  if (!gold_widget_positioned_) {
+    int saved_x = 0, saved_y = 0;
+    if (LoadGoldWidgetOrigin(&saved_x, &saved_y)) {
+      x = saved_x;
+      y = saved_y;
+      const POINT pt{x, y};
+      monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+    } else {
+      MONITORINFO work{};
+      work.cbSize = sizeof(work);
+      GetMonitorInfo(monitor, &work);
+      const double init_scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+      const int init_w = static_cast<int>(318 * init_scale);
+      const int margin = static_cast<int>(20 * init_scale);
+      x = work.rcWork.right - init_w - margin;
+      y = work.rcWork.top + margin;
+    }
+    gold_widget_positioned_ = true;
+  } else {
+    monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  }
+
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  GetMonitorInfo(monitor, &info);
+  const double scale = FlutterDesktopGetDpiForMonitor(monitor) / 96.0;
+  const int width = std::min(static_cast<int>(318 * scale),
+                             static_cast<int>(info.rcWork.right - info.rcWork.left));
+  const int height = std::min(static_cast<int>(192 * scale),
+                              static_cast<int>(info.rcWork.bottom - info.rcWork.top));
+  x = std::clamp(x, static_cast<int>(info.rcWork.left),
+                 static_cast<int>(info.rcWork.right) - width);
+  y = std::clamp(y, static_cast<int>(info.rcWork.top),
+                 static_cast<int>(info.rcWork.bottom) - height);
+  SetWindowPos(window, gold_widget_topmost_ ? HWND_TOPMOST : HWND_NOTOPMOST,
+               x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  RECT client = GetClientArea();
+  if (flutter_controller_ && flutter_controller_->view()) {
+    MoveWindow(flutter_controller_->view()->GetNativeWindow(), client.left, client.top,
+               client.right - client.left, client.bottom - client.top, TRUE);
+  }
+}
+
+void FlutterWindow::HideGoldWidget() {
+  gold_widget_snapshot_ = Value();
+  if (gold_widget_popup_) {
+    ShowWindow(gold_widget_popup_->GetHandle(), SW_HIDE);
+  }
+}
+
+void FlutterWindow::SetUpGoldWidget() {
+  // Register the MethodChannel handler FIRST, before any Win32 style or DWM
+  // calls: in AOT Release builds the Dart UI isolate starts on its own thread
+  // in <1ms and invokes "ready" while the main thread is still inside OnCreate.
+  gold_widget_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/gold_widget",
+      &flutter::StandardMethodCodec::GetInstance());
+  gold_widget_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    const Value args = call.arguments() ? *call.arguments() : Value();
+    if (method == "ready") {
+      gold_widget_ready_ = true;
+      result->Success(main_->gold_widget_snapshot_);
+      ShowGoldWidget();
+      if (flutter_controller_) flutter_controller_->ForceRedraw();
+      return;
+    }
+    if (method == "rendered") {
+      gold_widget_ready_ = true;
+      ShowGoldWidget();
+      if (flutter_controller_) flutter_controller_->ForceRedraw();
+      result->Success();
+      return;
+    }
+    if (method == "startDrag") {
+      ReleaseCapture();
+      SendMessage(GetHandle(), WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      RECT rect{};
+      if (GetWindowRect(GetHandle(), &rect)) {
+        SaveGoldWidgetOrigin(rect.left, rect.top);
+      }
+      result->Success();
+      return;
+    }
+    if (method == "action" && main_->gold_widget_) {
+      main_->gold_widget_->InvokeMethod("action", std::make_unique<Value>(args));
+      result->Success();
+      return;
+    }
+    result->NotImplemented();
+  });
+
+  const HWND window = GetHandle();
+  SetWindowLongPtr(window, GWL_STYLE, WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+  const LONG_PTR ex_style = GetWindowLongPtr(window, GWL_EXSTYLE);
+  SetWindowLongPtr(window, GWL_EXSTYLE, (ex_style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW);
+  const DWORD corner_round = 2;  // DWMWCP_ROUND on Windows 11+.
+  DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner_round, sizeof(corner_round));
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void FlutterWindow::SetUpGoldWidgetHost() {
+  gold_widget_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/gold_widget",
+      &flutter::StandardMethodCodec::GetInstance());
+  gold_widget_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const auto& method = call.method_name();
+    if (method == "show") {
+      gold_widget_snapshot_ = call.arguments() ? *call.arguments() : Value();
+      if (!gold_widget_popup_) {
+        auto widget_project = project_;
+        widget_project.set_dart_entrypoint_arguments({"--gold-widget-window"});
+        gold_widget_popup_ = std::make_unique<FlutterWindow>(
+            widget_project, this, false, false, true);
+        if (!gold_widget_popup_->Create(L"AMC \u00b7 Gi\u00e1 v\u00e0ng SJC",
+                                        Point(120, 120), Size(318, 192))) {
+          gold_widget_popup_.reset();
+          result->Error("window", "Cannot create the Gold Price widget window");
+          return;
+        }
+        gold_widget_popup_->SetQuitOnClose(false);
+      } else if (gold_widget_popup_->gold_widget_) {
+        gold_widget_popup_->ShowGoldWidget();
+        gold_widget_popup_->gold_widget_->InvokeMethod(
+            "snapshot", std::make_unique<Value>(gold_widget_snapshot_));
+        if (gold_widget_popup_->flutter_controller_) {
+          gold_widget_popup_->flutter_controller_->ForceRedraw();
+        }
+      }
+      result->Success();
+      return;
+    }
+    if (method == "hide") {
+      HideGoldWidget();
+      result->Success();
+      return;
+    }
+    if (method == "state") {
+      const HWND widget_hwnd =
+          gold_widget_popup_ ? gold_widget_popup_->GetHandle() : nullptr;
+      RECT rect{};
+      if (widget_hwnd) GetWindowRect(widget_hwnd, &rect);
+      const LONG_PTR ex =
+          widget_hwnd ? GetWindowLongPtr(widget_hwnd, GWL_EXSTYLE) : 0;
+      result->Success(Value(flutter::EncodableMap{
+          {Value("created"), Value(gold_widget_popup_ != nullptr)},
+          {Value("ready"),
+           Value(gold_widget_popup_ && gold_widget_popup_->gold_widget_ready_)},
+          {Value("visible"),
+           Value(widget_hwnd != nullptr && IsWindowVisible(widget_hwnd) != FALSE)},
+          {Value("topmost"), Value((ex & WS_EX_TOPMOST) != 0)},
+          {Value("width"), Value(static_cast<int32_t>(rect.right - rect.left))},
+          {Value("height"), Value(static_cast<int32_t>(rect.bottom - rect.top))},
+      }));
+      return;
+    }
+    result->NotImplemented();
+  });
+}
+
 bool FlutterWindow::SetTray(bool enabled) {
   NOTIFYICONDATA data{};
   data.cbSize = sizeof(data);
@@ -315,6 +528,12 @@ bool FlutterWindow::OnCreate() {
         flutter_controller_->engine()->GetRegistrarForPlugin("AmcAppGuardPluginCApi"));
     SetChildContent(flutter_controller_->view()->GetNativeWindow(), true);
     SetUpStandalonePrompt();
+    flutter_controller_->ForceRedraw();
+    return true;
+  }
+  if (is_gold_widget_) {
+    SetUpGoldWidget();
+    SetChildContent(flutter_controller_->view()->GetNativeWindow(), false);
     flutter_controller_->ForceRedraw();
     return true;
   }
@@ -422,6 +641,7 @@ bool FlutterWindow::OnCreate() {
       }
     });
     SetUpGuardHost();
+    SetUpGoldWidgetHost();
     WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
     flutter_controller_->engine()->SetNextFrameCallback([this]() { Show(); });
   }
@@ -433,7 +653,9 @@ void FlutterWindow::OnDestroy() {
   if (!main_) { SetTray(false); WTSUnRegisterSessionNotification(GetHandle()); }
   popup_.reset();
   guard_popup_.reset();
+  gold_widget_popup_.reset();
   if (guard_) { guard_->SetMethodCallHandler(nullptr); guard_.reset(); }
+  if (gold_widget_) { gold_widget_->SetMethodCallHandler(nullptr); gold_widget_.reset(); }
   if (background_channel_) { background_channel_->SetMethodCallHandler(nullptr); background_channel_.reset(); }
   if (windows_) { windows_->SetMethodCallHandler(nullptr); windows_.reset(); }
   if (reminders_) { reminders_->SetMethodCallHandler(nullptr); reminders_.reset(); }
@@ -470,6 +692,13 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
       if (hold != 0 && main_->guard_) {
         main_->guard_->InvokeMethod("cancel", std::make_unique<Value>(flutter::EncodableMap{
             {Value("holdId"), Value(hold)}}));
+      }
+      return 0;
+    }
+    if (main_ && is_gold_widget_) {
+      main_->HideGoldWidget();
+      if (main_->gold_widget_) {
+        main_->gold_widget_->InvokeMethod("closed", nullptr);
       }
       return 0;
     }
@@ -531,13 +760,33 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     return 0;
   }
   if (!main_ && message == WM_WTSSESSION_CHANGE) {
-    if (wparam == WTS_SESSION_LOCK) { session_locked_ = true; if (popup_) ShowWindow(popup_->GetHandle(), SW_HIDE); }
-    if (wparam == WTS_SESSION_UNLOCK) { session_locked_ = false; reminders_->InvokeMethod("wake", nullptr); }
+    if (wparam == WTS_SESSION_LOCK) {
+      session_locked_ = true;
+      if (popup_) ShowWindow(popup_->GetHandle(), SW_HIDE);
+      if (gold_widget_popup_) ShowWindow(gold_widget_popup_->GetHandle(), SW_HIDE);
+    }
+    if (wparam == WTS_SESSION_UNLOCK) {
+      session_locked_ = false;
+      reminders_->InvokeMethod("wake", nullptr);
+      if (gold_widget_popup_ &&
+          !std::holds_alternative<std::monostate>(gold_widget_snapshot_)) {
+        gold_widget_popup_->ShowGoldWidget();
+      }
+    }
   }
   if (!main_ && (message == WM_TIMECHANGE || (message == WM_POWERBROADCAST && (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND)))) {
     reminders_->InvokeMethod("wake", nullptr);
   }
-  if (main_ && message == WM_DISPLAYCHANGE) { if (IsWindowVisible(hwnd)) ShowReminder(); }
+  if (main_ && is_gold_widget_ && message == WM_EXITSIZEMOVE) {
+    RECT rect{};
+    if (GetWindowRect(hwnd, &rect)) SaveGoldWidgetOrigin(rect.left, rect.top);
+  }
+  if (main_ && message == WM_DISPLAYCHANGE) {
+    if (IsWindowVisible(hwnd)) {
+      if (is_gold_widget_) ShowGoldWidget();
+      else if (!is_guard_prompt_) ShowReminder();
+    }
+  }
   if (flutter_controller_) {
     auto result = flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam, lparam);
     if (result) return *result;

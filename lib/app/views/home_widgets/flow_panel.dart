@@ -824,6 +824,7 @@ enum _AutomationMenuAction {
   apiTool,
   apiMonitor,
   flowFin,
+  goldPrice,
   safe,
   appGuard,
   mailCleaner,
@@ -849,6 +850,8 @@ Future<void> _runAutomationMenuAction(
       await showApiMonitorDialog(context);
     case _AutomationMenuAction.flowFin:
       await showFlowFinDialog(context);
+    case _AutomationMenuAction.goldPrice:
+      await showGoldPrices(context);
     case _AutomationMenuAction.safe:
       await showSafe(context);
     case _AutomationMenuAction.appGuard:
@@ -942,6 +945,15 @@ class _AutomationMenuButton extends GetView<HomeController> {
               subtitle: 'Ví, ngân sách và giao dịch.',
             ),
           ),
+          if (Get.isRegistered<GoldRepository>())
+            const PopupMenuItem(
+              value: _AutomationMenuAction.goldPrice,
+              child: _ExtendedMenuItem(
+                icon: Icons.monetization_on_outlined,
+                title: 'Giá vàng',
+                subtitle: 'Vàng miếng và nhẫn SJC.',
+              ),
+            ),
           const PopupMenuItem(
             value: _AutomationMenuAction.safe,
             child: _ExtendedMenuItem(
