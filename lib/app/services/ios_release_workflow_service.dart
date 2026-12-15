@@ -1382,6 +1382,7 @@ Artifacts and manifests stay in runs/. Android scripts are unchanged.
           'input:${input.path}',
         ],
         environment: {
+          'LC_ALL': 'en_US.UTF-8',
           'FASTLANE_SKIP_UPDATE_CHECK': '1',
           'FASTLANE_SKIP_SCREEN': '1',
           'FASTLANE_OPT_OUT_USAGE': '1',

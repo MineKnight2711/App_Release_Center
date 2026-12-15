@@ -26,7 +26,7 @@ void main() {
   );
   const settings = IosReleaseSettings(
     teamId: 'TEAM',
-    notes: 'Test notes',
+    notes: 'Cập nhật tiếng Việt',
     groups: ['Internal'],
   );
   setUp(() async {
@@ -144,6 +144,8 @@ void main() {
         isNot(contains('PRIVATE TEST FIXTURE')),
       );
       expect(runner.appleActions, ['query']);
+      expect(runner.inputs.single['notes'], settings.notes);
+      expect(runner.appleEnvironments.single['LC_ALL'], 'en_US.UTF-8');
     },
   );
 
@@ -931,6 +933,7 @@ class _Runner extends ReleaseRunnerService {
   final Directory project;
   final List<String> executables = [], appleActions = [], keyDirectories = [];
   final List<Map<String, dynamic>> inputs = [];
+  final appleEnvironments = <Map<String, String>>[];
   List<String> buildArguments = [];
   List<String> configurationArguments = [];
   final sourceFiles = ['pubspec.yaml', 'lib/main.dart'];
@@ -1034,6 +1037,7 @@ class _Runner extends ReleaseRunnerService {
       });
     }
     if (executable == 'fastlane' || executable == 'bundle') {
+      appleEnvironments.add(environment);
       expect(
         File(p.join(workingDirectory, 'fastlane', 'Fastfile')).existsSync(),
         isTrue,

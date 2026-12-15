@@ -6,7 +6,7 @@ default_platform(:ios)
 
 platform :ios do
   lane :amc_ios do |options|
-    input = JSON.parse(File.read(options[:input].to_s))
+    input = JSON.parse(File.read(options[:input].to_s, encoding: 'UTF-8'))
     action = input.fetch('action')
     api_key = app_store_connect_api_key(
       key_id: input.fetch('key_id'), issuer_id: input.fetch('issuer_id'),

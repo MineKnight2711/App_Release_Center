@@ -392,6 +392,12 @@ class ReleaseRunnerService extends GetxService {
 
     Directory? bashEnvironmentDirectory;
     try {
+      // A Finder launch has a limited PATH, even when a command starts by
+      // absolute path. Flutter still needs to find tools such as CocoaPods.
+      if (Platform.isMacOS && !environment.containsKey('PATH')) {
+        final loginPath = await _macOSLoginShellPath();
+        if (loginPath != null) mergedEnvironment['PATH'] = loginPath;
+      }
       if (useBashEnvironment) {
         bashEnvironmentDirectory = await Directory.systemTemp.createTemp(
           'amc_bash_env_',
@@ -741,6 +747,22 @@ class ReleaseRunnerService extends GetxService {
     if (fromPath != null) return fromPath;
 
     return null;
+  }
+
+  Future<String?> _macOSLoginShellPath() async {
+    try {
+      final result = await Process.run('/bin/zsh', [
+        '-lic',
+        r'''printf '\0%s\0' "$PATH"''',
+      ]);
+      if (result.exitCode != 0) return null;
+
+      // Shell startup files can write banners before or after the command.
+      final fields = (result.stdout as String).split('\x00');
+      return fields.length >= 3 && fields[1].isNotEmpty ? fields[1] : null;
+    } on ProcessException {
+      return null;
+    }
   }
 
   /// Apps launched from Finder do not inherit the user's shell PATH. Resolve

@@ -24,11 +24,12 @@ with tempfile.TemporaryDirectory(prefix='amc_contract_') as root:
     cases.append(('query', 'many'))
     cases.extend([('draft', 'automatic'), ('draft', 'explicit-fr'),
                   ('draft', 'no-notes'), ('draft', 'first-release'), ('draft', 'legacy')])
+    release_notes = 'Cập nhật tiếng Việt'
     for action, variant in cases:
         data = dict(action=action, key_id='fixture-key', issuer_id='fixture-issuer',
                     key_filepath=str(Path(root) / 'key.p8'), bundle_id='com.example.demo',
                     version='1.2.3', build_number=12, ipa=str(Path(root) / 'app.ipa'),
-                    groups=['Internal'], notes='Notes', locale='vi-VN',
+                    groups=['Internal'], notes=release_notes, locale='vi-VN',
                     use_app_store_locale=False,
                     external_testing=False, automatic_release=False)
         if variant == 'automatic': data['use_app_store_locale'] = True
@@ -38,13 +39,13 @@ with tempfile.TemporaryDirectory(prefix='amc_contract_') as root:
             data['locale'] = 'en-US'
             del data['use_app_store_locale']
         inp = Path(root) / 'input.json'
-        inp.write_text(json.dumps(data))
+        inp.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
         result = subprocess.run(
             [fastlane, 'ios', 'amc_ios', 'input:' + str(inp)], cwd=root,
-            env=dict(os.environ, CI='1', FASTLANE_SKIP_UPDATE_CHECK='1',
+            env=dict(os.environ, LC_ALL='C', CI='1', FASTLANE_SKIP_UPDATE_CHECK='1',
                      FASTLANE_OPT_OUT_USAGE='1', AMC_TEST_ACTION=action,
                      AMC_TEST_VERSIONS=variant),
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, encoding='utf-8', timeout=30)
         if result.returncode:
             print(result.stdout[-5000:], result.stderr[-2000:])
             raise SystemExit(result.returncode)
@@ -76,7 +77,7 @@ with tempfile.TemporaryDirectory(prefix='amc_contract_') as root:
             else:
                 assert len(notes) == 1
                 assert notes[0]['locale'] == ('fr-FR' if variant in ['automatic', 'explicit-fr'] else 'vi')
-                assert notes[0]['attributes'] == {'whats_new': 'Notes'}
+                assert notes[0]['attributes'] == {'whats_new': release_notes}
         if action == 'distribute':
             assert calls[0]['distribute_only'] is True
             assert calls[0]['build'] == '12' and calls[0]['version'] == '1.2.3'

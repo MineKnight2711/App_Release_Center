@@ -7,9 +7,32 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
+  test('macOS direct commands pass the terminal PATH to child tools', () async {
+    final runner = ReleaseRunnerService();
+    Future<CommandRunResult> run({Map<String, String> environment = const {}}) {
+      return runner.runCommandWithOutput(
+        workingDirectory: Directory.systemTemp.path,
+        statusLabel: 'Read child PATH',
+        activePath: 'test:child-path',
+        executable: '/bin/sh',
+        arguments: ['-c', '/usr/bin/printenv PATH'],
+        environment: environment,
+      );
+    }
+
+    final inherited = await run();
+    expect(inherited.exitCode, 0, reason: inherited.output);
+    expect(inherited.output.trim(), await _terminalPath());
+
+    final explicit = await run(environment: {'PATH': '/usr/bin:/bin'});
+    expect(explicit.exitCode, 0, reason: explicit.output);
+    expect(explicit.output.trim(), '/usr/bin:/bin');
+  }, skip: !Platform.isMacOS);
+
   test(
-    'macOS Bash preserves script paths across prompts and nested scripts',
+    'macOS Bash inherits the terminal PATH and preserves script paths',
     () async {
+      final terminalPath = await _terminalPath();
       final root = Directory.systemTemp.createTempSync('amc_shell_paths_');
       addTearDown(() => root.deleteSync(recursive: true));
       final auto = Directory(p.join(root.path, 'auto with spaces'))
@@ -43,6 +66,7 @@ set -euo pipefail
 [[ "$1" == 'child argument' ]]
 read -r -p 'Child choice (1/2/3): ' choice
 echo "CHILD_SOURCE:${BASH_SOURCE[0]}:$choice"
+echo "AMC_TEST_PATH=$PATH"
 ''');
       final project = ReleaseProject(
         path: projectRoot.path,
@@ -79,6 +103,10 @@ echo "CHILD_SOURCE:${BASH_SOURCE[0]}:$choice"
       );
       expect(result.output, contains('HELPER_SOURCE:./helper.sh:helper value'));
       expect(result.output, contains('CHILD_SOURCE:./child with spaces.sh:1'));
+      expect(
+        result.output.split('\n'),
+        contains('AMC_TEST_PATH=$terminalPath'),
+      );
       expect(result.output, contains('ORIGINAL_ENV:preserved'));
       final startupPath = RegExp(
         r'STARTUP_FILE:([^\r\n]+)',
@@ -88,6 +116,19 @@ echo "CHILD_SOURCE:${BASH_SOURCE[0]}:$choice"
     },
     skip: !Platform.isMacOS,
   );
+}
+
+Future<String> _terminalPath() async {
+  const prefix = 'AMC_TEST_PATH=';
+  final loginShell = await Process.run('/bin/zsh', [
+    '-lic',
+    r'''printf '\nAMC_TEST_PATH=%s\n' "$PATH"''',
+  ]);
+  expect(loginShell.exitCode, 0, reason: '${loginShell.stderr}');
+  return (loginShell.stdout as String)
+      .split('\n')
+      .singleWhere((line) => line.startsWith(prefix))
+      .substring(prefix.length);
 }
 
 Future<void> _waitForPrompt(ReleaseRunnerService runner, String prompt) async {
