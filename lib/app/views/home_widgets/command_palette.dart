@@ -523,9 +523,27 @@ List<_PaletteCommand> _buildPaletteCommands({
         group: 'Công cụ',
         icon: Icons.monetization_on_outlined,
         title: 'Giá vàng',
-        subtitle: 'Vàng miếng và nhẫn SJC',
+        subtitle: 'Vàng miếng và nhẫn SJC theo ngày, tuần, tháng, năm',
         keywords: const ['gia vang', 'sjc', 'gold', 'vang nhan', 'vang mieng'],
         run: showGoldPrices,
+      ),
+    if (Get.isRegistered<FuelRepository>())
+      _PaletteCommand(
+        id: 'tool.fuel_price',
+        group: 'Công cụ',
+        icon: Icons.local_gas_station_outlined,
+        title: 'Giá xăng dầu',
+        subtitle: 'Giá xăng RON 95, E5 RON 92, dầu DO Petrolimex',
+        keywords: const [
+          'gia xang',
+          'xang dau',
+          'ron 95',
+          'e5 ron 92',
+          'dau do',
+          'petrolimex',
+          'fuel',
+        ],
+        run: showFuelPrices,
       ),
     if (Get.isRegistered<GoldWidgetService>())
       _PaletteCommand(
@@ -533,13 +551,15 @@ List<_PaletteCommand> _buildPaletteCommands({
         group: 'Công cụ',
         icon: Icons.widgets_outlined,
         title: Get.find<GoldWidgetService>().enabled
-            ? 'Tắt Widget Giá vàng'
-            : 'Bật Widget Giá vàng',
-        subtitle: 'Widget nổi theo dõi giá vàng SJC trên màn hình',
+            ? 'Tắt Widget Giá vàng & xăng'
+            : 'Bật Widget Giá vàng & xăng',
+        subtitle: 'Widget nổi theo dõi giá vàng SJC & xăng dầu trên màn hình',
         keywords: const [
           'widget',
           'gia vang',
+          'gia xang',
           'gold widget',
+          'fuel widget',
           'floating',
           'man hinh',
         ],

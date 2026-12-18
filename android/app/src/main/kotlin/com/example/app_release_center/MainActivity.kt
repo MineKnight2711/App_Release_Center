@@ -38,6 +38,10 @@ class MainActivity : FlutterFragmentActivity() {
                     "requestPermission" -> requestPermission(result)
                     "token" -> token(result)
                     "deleteToken" -> deleteToken(result)
+                    "setArfRecipient" -> {
+                        ArfProgressNotification.setRecipient(this, call.argument<String>("id").orEmpty())
+                        result.success(null)
+                    }
                     "test" -> {
                         val outcome = ReleaseNotifications.outcomeOf(call.argument<String>("outcome"))
                         ReleaseNotifications.show(

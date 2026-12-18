@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../modules/arf/mobile.dart';
+
 import 'package:app_management_center/app/models/app_lock.dart';
 import 'package:app_management_center/app/modules/app_guard/models/app_guard_remote.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_phone_service.dart';
@@ -57,7 +59,10 @@ class _MobileControlViewState extends State<MobileControlView> {
   @override
   void initState() {
     super.initState();
-    _endpointController.text = remote.mobileSettings.value.endpointBaseUrl;
+    _endpointController.text =
+        remote.mobileSettings.value.endpointBaseUrl.isEmpty
+        ? RemoteControlService.relayEndpoint
+        : remote.mobileSettings.value.endpointBaseUrl;
     _startRefreshTimer();
     unawaited(_refresh());
   }
@@ -85,6 +90,30 @@ class _MobileControlViewState extends State<MobileControlView> {
       final state = remote.desktopState.value;
       final command = remote.activeMobileCommand.value;
 
+      if (mobileSettings.isLinked && mobileSettings.arfDesktopId.isNotEmpty) {
+        return ArfMobile(
+          key: ValueKey(mobileSettings.deviceId),
+          host: mobileSettings.arfDesktopId,
+          deviceId: mobileSettings.deviceId,
+          send: remote.arfControl,
+          online:
+              state?.desktopId == mobileSettings.arfDesktopId &&
+              state?.online == true,
+          unlink: remote.clearMobileLink,
+          settings: const AppSettingsButton(),
+          notifications: remote.releasePushDevice.supported
+              ? IconButton(
+                  icon: Icon(
+                    mobileSettings.releasePushEnabled
+                        ? Icons.notifications_active_outlined
+                        : Icons.notifications_outlined,
+                  ),
+                  tooltip: 'Thông báo tiến trình',
+                  onPressed: () => _showArfNotifications(context),
+                )
+              : null,
+        );
+      }
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         appBar: AppBar(
@@ -350,7 +379,7 @@ class _MobileControlViewState extends State<MobileControlView> {
         pairingCode: _pairingCodeController.text,
         pairingId: _pairingIdController.text,
         deviceName: Platform.localHostname.isEmpty
-            ? 'Điện thoại Android'
+            ? (Platform.isIOS ? 'iPhone' : 'Điện thoại Android')
             : Platform.localHostname,
       );
       await _refresh();
@@ -564,6 +593,41 @@ class _MobileControlViewState extends State<MobileControlView> {
   /// How long to keep watching for the machine to report in. Booting from off
   /// and signing back in takes a good deal longer than resuming from sleep.
   static const _wakeWaitSeconds = 90;
+
+  Future<void> _showArfNotifications(BuildContext context) => showDialog<void>(
+    context: context,
+    builder: (dialog) => Obx(
+      () => AlertDialog(
+        title: const Text('Thông báo tiến trình'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Theo dõi release'),
+              subtitle: const Text(
+                'Xem bước đang chạy và nhận kết quả khi rời app.',
+              ),
+              value: remote.mobileSettings.value.releasePushEnabled,
+              onChanged: remote.releasePushBusy.value ? null : _setReleasePush,
+            ),
+            if (remote.releasePushStatus.value.isNotEmpty)
+              Text(remote.releasePushStatus.value),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => unawaited(remote.releasePushDevice.openSettings()),
+            child: const Text('Cài đặt Android'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Future<void> _setReleasePush(bool enabled) async {
     try {

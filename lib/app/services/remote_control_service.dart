@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import '../modules/arf/catalog.dart';
+import '../modules/arf/host.dart';
+import 'app_background_service.dart';
+
 import 'package:app_management_center/app/data/release_center_connect.dart';
 import 'package:app_management_center/app/models/release_fastlane_lane.dart';
 import 'package:app_management_center/app/models/release_project.dart';
@@ -47,6 +51,7 @@ class RemoteControlService extends GetxService {
     WakeProbeListener? wakeProbe,
     IosBuildHostService? iosBuildHost,
     ReleasePushDevice? releasePushDevice,
+    this.arfOverride,
   }) : _store = store,
        _catalog = catalog,
        _runner = runner,
@@ -60,6 +65,16 @@ class RemoteControlService extends GetxService {
        _wakeProbe = wakeProbe ?? WakeProbeListener(),
        iosBuildHost = iosBuildHost ?? IosBuildHostService(runner: runner),
        releasePushDevice = releasePushDevice ?? ReleasePushDevice();
+
+  final ArfHost? arfOverride;
+  late final arf =
+      arfOverride ??
+      ArfHost(
+        catalog: () => managedApps(_store),
+        settings: () => settings.value,
+        runner: _runner,
+        pushProgress: _pushArfProgress,
+      );
 
   final ProjectStoreService _store;
   final ScriptCatalogService _catalog;
@@ -155,7 +170,12 @@ class RemoteControlService extends GetxService {
     if (releasePushDevice.supported &&
         mobileSettings.value.isLinked &&
         mobileSettings.value.releasePushEnabled) {
-      unawaited(_syncReleasePushToken(quiet: true));
+      releasePushBusy.value = true;
+      unawaited(
+        _syncReleasePushToken(quiet: true).whenComplete(() {
+          releasePushBusy.value = false;
+        }),
+      );
     }
     return this;
   }
@@ -232,6 +252,7 @@ class RemoteControlService extends GetxService {
 
   @override
   void onClose() {
+    arf.stop();
     unawaited(_wakeProbe.stop());
     _heartbeatTimer?.cancel();
     _inputTimer?.cancel();
@@ -244,6 +265,50 @@ class RemoteControlService extends GetxService {
     await _store.saveRemoteControlSettings(updated);
     settings.value = updated;
     await _syncDesktopAgent();
+  }
+
+  Future<void> configureArf({
+    bool? enabled,
+    List<String>? productionApps,
+    List<String>? gitApps,
+    Map<String, String>? icons,
+  }) async {
+    if (enabled == true) {
+      if ((_desktopEndpoint ?? '').isEmpty ||
+          (await _credentialStore.readApiToken() ?? '').trim().isEmpty) {
+        throw StateError('Cấu hình relay và token desktop trong Thông báo.');
+      }
+      await arf.doctor();
+    }
+    final current = settings.value;
+    final updated = current.copyWith(
+      allowArf: enabled,
+      productionApps: productionApps,
+      gitApps: gitApps,
+      appIcons: icons,
+      desktopId: enabled == true && current.desktopId == 'default'
+          ? buildHostDesktopId()
+          : null,
+    );
+    await _store.saveRemoteControlSettings(updated);
+    settings.value = updated;
+    if (enabled != null) {
+      await _syncArf();
+      await sendHeartbeatNow();
+    }
+  }
+
+  Future<void> _syncArf() async {
+    if (!Platform.isMacOS && arfOverride == null) return;
+    if (arf.enabled) {
+      await arf.start();
+    } else {
+      arf.stop();
+    }
+    if (arfOverride == null &&
+        (arf.enabled || AppBackgroundService.shared.reasons.contains('arf'))) {
+      await AppBackgroundService.shared.reason('arf', arf.enabled);
+    }
   }
 
   Future<void> setAllowPowerControl(bool allowed) async {
@@ -347,6 +412,10 @@ class RemoteControlService extends GetxService {
       endpointBaseUrl: endpoint,
       deviceControlToken: token,
       deviceId: device['id']?.toString() ?? '',
+      arfDesktopId:
+          device['scopes'] is List && (device['scopes'] as List).contains('arf')
+          ? body['desktopId']?.toString() ?? ''
+          : '',
     );
     await _mobileCredentialStore.saveControlToken(token);
     await _store.saveMobileControlSettings(updated);
@@ -375,19 +444,28 @@ class RemoteControlService extends GetxService {
             'Cài đặt Android rồi thử lại.',
           );
         }
-        await _saveMobileSettings(
-          mobileSettings.value.copyWith(releasePushEnabled: true),
-        );
         await _syncReleasePushToken(quiet: false);
       } else {
+        final isArf = mobileSettings.value.arfDesktopId.isNotEmpty;
+        if (isArf) {
+          await releasePushDevice.setArfRecipient('');
+          await _saveMobileSettings(
+            mobileSettings.value.copyWith(
+              releasePushEnabled: false,
+              releasePushToken: '',
+            ),
+          );
+        }
         await _registerReleasePushToken('');
-        await releasePushDevice.deleteToken();
-        await _saveMobileSettings(
-          mobileSettings.value.copyWith(
-            releasePushEnabled: false,
-            releasePushToken: '',
-          ),
-        );
+        if (!isArf) {
+          await releasePushDevice.deleteToken();
+          await _saveMobileSettings(
+            mobileSettings.value.copyWith(
+              releasePushEnabled: false,
+              releasePushToken: '',
+            ),
+          );
+        }
         releasePushStatus.value = 'Đã tắt thông báo release.';
       }
     } catch (error) {
@@ -413,24 +491,51 @@ class RemoteControlService extends GetxService {
       if (token.isEmpty) {
         throw const RemoteControlException('Firebase không cấp được token.');
       }
-      if (token != mobileSettings.value.releasePushToken || !quiet) {
+      final mobile = _requireMobileSettings();
+      final isArf = mobile.arfDesktopId.isNotEmpty;
+      if (isArf || token != mobile.releasePushToken || !quiet) {
         await _registerReleasePushToken(token);
+        if (isArf) await releasePushDevice.setArfRecipient(mobile.deviceId);
         await _saveMobileSettings(
-          mobileSettings.value.copyWith(releasePushToken: token),
+          mobile.copyWith(releasePushToken: token, releasePushEnabled: true),
         );
       }
-      releasePushStatus.value =
-          'Đang bật: máy tính báo khi release xong hoặc lỗi.';
+      releasePushStatus.value = isArf
+          ? 'Đang bật tiến trình release trong thông báo Android.'
+          : 'Đang bật: máy tính báo khi release xong hoặc lỗi.';
     } catch (error) {
       releasePushStatus.value = 'Không đăng ký được thông báo: $error';
       if (!quiet) rethrow;
     }
   }
 
+  Future<void> _pushArfProgress(ArfData update) async {
+    final endpoint = _desktopEndpoint;
+    if (endpoint == null) return;
+    final response = await _connect
+        .post(
+          _endpoint(endpoint, 'arf-progress'),
+          update,
+          headers: await _desktopHeaders(),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode == 404) return;
+    _ensureResponseOk(
+      response.statusCode ?? 0,
+      response.body,
+      'push ARF progress',
+    );
+  }
+
   Future<void> _registerReleasePushToken(String token) async {
     final settings = _requireMobileSettings();
     final response = await _connect.post(
-      _endpoint(settings.endpointBaseUrl, 'mobile/push-token'),
+      _endpoint(
+        settings.endpointBaseUrl,
+        settings.arfDesktopId.isEmpty
+            ? 'mobile/push-token'
+            : 'mobile/arf-push-token',
+      ),
       {'token': token},
       headers: _mobileHeaders(settings),
     );
@@ -452,6 +557,10 @@ class RemoteControlService extends GetxService {
     if (mobileSettings.value.isLinked &&
         mobileSettings.value.releasePushEnabled) {
       try {
+        if (mobileSettings.value.arfDesktopId.isNotEmpty &&
+            releasePushDevice.supported) {
+          await releasePushDevice.setArfRecipient('');
+        }
         await _registerReleasePushToken('');
       } catch (_) {
         // Unlinking must work offline too.
@@ -614,6 +723,42 @@ class RemoteControlService extends GetxService {
     _ensureResponseOk(response.statusCode ?? 0, response.body, 'load command');
     return RemoteCommand.fromJson(
       Map<String, Object?>.from(_bodyMap(response.body)['command'] as Map),
+    );
+  }
+
+  Future<Map<String, dynamic>> arfControl(Map<String, Object?> payload) async {
+    final host = _requireMobileSettings().arfDesktopId;
+    if (host.isEmpty) {
+      throw const RemoteControlException(
+        'Ghép lại bằng mã AMC Remote trên Mac.',
+      );
+    }
+    final command = await _postMobileCommand({
+      'type': 'arf',
+      'targetDesktopId': host,
+      'payload': payload,
+    });
+    final deadline = DateTime.now().add(
+      Duration(
+        seconds: switch (payload['action']) {
+          'preview' || 'gitInspect' || 'storeStatus' => 180,
+          'gitApply' || 'appleSubmit' => 300,
+          _ => 25,
+        },
+      ),
+    );
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 750));
+      final response = await fetchMobileCommand(command.commandId);
+      if (!response.isActive) {
+        if (response.status == 'completed') {
+          return Map<String, dynamic>.from(response.result);
+        }
+        throw RemoteControlException(response.error ?? 'Mac chưa trả kết quả.');
+      }
+    } while (DateTime.now().isBefore(deadline));
+    throw const RemoteControlException(
+      'Mac chưa phản hồi. Kiểm tra kết nối và lịch sử.',
     );
   }
 
@@ -793,6 +938,11 @@ class RemoteControlService extends GetxService {
   Future<void> _syncDesktopAgent() async {
     _heartbeatTimer?.cancel();
     _heartbeatTimer = null;
+    try {
+      await _syncArf();
+    } catch (e) {
+      _runner.appendSystemLog('Khởi động AMC Remote lỗi: $e');
+    }
 
     if (Platform.isAndroid || Platform.isIOS || !settings.value.enabled) {
       agentStatus.value = 'Đã tắt điều khiển từ xa.';
@@ -821,7 +971,26 @@ class RemoteControlService extends GetxService {
       while (settings.value.enabled && !Platform.isAndroid && !Platform.isIOS) {
         final commands = await _fetchQueuedControlCommands();
         for (final command in commands) {
-          await _claimAndExecuteControl(command);
+          if (command.type == 'arf' &&
+              const [
+                'preview',
+                'gitInspect',
+                'gitApply',
+                'storeStatus',
+                'appleSubmit',
+              ].contains(command.payload['action'])) {
+            unawaited(
+              _claimAndExecuteControl(command).catchError((Object error) {
+                agentStatus.value = 'Lỗi AMC Remote: $error';
+              }),
+            );
+          } else {
+            try {
+              await _claimAndExecuteControl(command);
+            } catch (e) {
+              agentStatus.value = 'Lỗi trả kết quả điều khiển: $e';
+            }
+          }
         }
       }
     } finally {
@@ -920,6 +1089,27 @@ class RemoteControlService extends GetxService {
         final outcome = await iosBuildHost.query(command.payload);
         log.addAll(outcome.logLines);
         result = outcome.result;
+      } else if (command.type == 'arf') {
+        final created = DateTime.tryParse(command.createdAt);
+        if ((!Platform.isMacOS && arfOverride == null) ||
+            !arf.enabled ||
+            command.targetDesktopId != settings.value.desktopId ||
+            created == null ||
+            DateTime.now().difference(created).abs() >
+                const Duration(minutes: 3)) {
+          throw const RemoteControlException(
+            'Mac chưa bật AMC Remote hoặc lệnh đã hết hạn.',
+          );
+        }
+        try {
+          result = await arf.handle(command.createdByDeviceId, command.payload);
+        } on StateError catch (e) {
+          throw RemoteControlException(e.message);
+        } catch (_) {
+          throw const RemoteControlException(
+            'Kiểm tra ARF và cấu hình dự án trên Mac.',
+          );
+        }
       } else if (command.type == 'releaseControl') {
         result = await _executeReleaseControl(command.payload);
       } else {
@@ -933,7 +1123,9 @@ class RemoteControlService extends GetxService {
     // Whoever is at the machine should be able to see what the phone did,
     // successful or not. Questions answer with logs and state, which are the
     // asker's to read, not something that happened here.
-    if (command.type != 'iosQuery' && command.type != 'releaseControl') {
+    if (command.type != 'iosQuery' &&
+        command.type != 'releaseControl' &&
+        command.type != 'arf') {
       for (final line in log) {
         _runner.appendSystemLog(line);
       }

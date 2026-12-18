@@ -2983,6 +2983,53 @@ class _RemoteControlOptions extends GetView<HomeController> {
               'sau khi bật.',
             ),
           ),
+          if (Platform.isMacOS) ...[
+            SwitchListTile(
+              value: settings.allowArf,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('AMC Remote · ARF'),
+              subtitle: const Text(
+                'Nhận lô release từ điện thoại và giữ Mac thức khi chạy nền.',
+              ),
+              onChanged: settings.enabled
+                  ? (value) => _configureArf(
+                      context,
+                      () => remote.configureArf(enabled: value),
+                    )
+                  : null,
+            ),
+            if (settings.allowArf)
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    onPressed: settings.enabled
+                        ? () => _pairArf(context)
+                        : null,
+                    icon: const Icon(Icons.phone_iphone),
+                    label: const Text('Ghép AMC Remote'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _showArfLogs(context, remote.arf),
+                    icon: const Icon(Icons.receipt_long_outlined),
+                    label: const Text('Log AMC Remote'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _manageArf(context),
+                    icon: const Icon(Icons.apps),
+                    label: const Text('Icon và quyền Git, Production'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _configureArf(context, () async {
+                      await DesktopAutoStartService().setEnabled(true);
+                    }),
+                    icon: const Icon(Icons.login),
+                    label: const Text('Tự mở AMC khi đăng nhập Mac'),
+                  ),
+                ],
+              ),
+          ],
           if (Platform.isMacOS)
             SwitchListTile(
               key: const Key('allow-ios-build'),
@@ -3091,6 +3138,155 @@ class _RemoteControlOptions extends GetView<HomeController> {
         ],
       );
     });
+  }
+
+  Future<void> _configureArf(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã lưu cấu hình AMC Remote.')),
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
+  Future<void> _pairArf(BuildContext context) async {
+    final session = await controller.createPhonePairing(
+      scopes: const ['arf'],
+      desktopId: remote.settings.value.desktopId,
+    );
+    if (!context.mounted) return;
+    if (session == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(controller.notificationStatus.value)),
+      );
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _PhonePairingDialog(session: session),
+    );
+  }
+
+  Future<void> _manageArf(BuildContext context) async {
+    final apps = remote.arf.catalog();
+    final allowed = remote.settings.value.productionApps.toSet();
+    final gitApps = remote.settings.value.gitApps.toSet();
+    final icons = {...remote.settings.value.appIcons};
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('Quyền AMC Remote theo ứng dụng'),
+          content: SizedBox(
+            width: 490,
+            child: apps.isEmpty
+                ? const Text('Thêm dự án CH Play hoặc App Store trước.')
+                : ListView(
+                    shrinkWrap: true,
+                    children: [
+                      const Text(
+                        'Git cho phép commit, push, tạo PR, cất thay đổi và chuyển hoặc merge vào main.',
+                      ),
+                      for (final app in apps) ...[
+                        const Divider(),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(app.name),
+                          subtitle: Text(
+                            [?app.package, ?app.bundle].join(' · '),
+                          ),
+                        ),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text('Quản lý Git'),
+                          value: gitApps.contains(app.id),
+                          onChanged: (value) => update(() {
+                            if (value == true) {
+                              gitApps.add(app.id);
+                            } else {
+                              gitApps.remove(app.id);
+                            }
+                          }),
+                        ),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text('Phát hành Production'),
+                          value: allowed.contains(app.id),
+                          onChanged: (value) => update(() {
+                            if (value == true) {
+                              allowed.add(app.id);
+                            } else {
+                              allowed.remove(app.id);
+                            }
+                          }),
+                          secondary: IconButton(
+                            tooltip: icons.containsKey(app.id)
+                                ? 'Dùng lại icon dự án'
+                                : 'Chọn icon',
+                            icon: Icon(
+                              icons.containsKey(app.id)
+                                  ? Icons.restore
+                                  : Icons.add_photo_alternate_outlined,
+                            ),
+                            onPressed: () async {
+                              if (icons.containsKey(app.id)) {
+                                update(() => icons.remove(app.id));
+                                return;
+                              }
+                              final file = await file_selector.openFile(
+                                acceptedTypeGroups: const [
+                                  file_selector.XTypeGroup(
+                                    label: 'Icon',
+                                    extensions: ['png', 'jpg', 'jpeg', 'webp'],
+                                  ),
+                                ],
+                              );
+                              if (file != null && context.mounted) {
+                                update(() => icons[app.id] = file.path);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Lưu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (save == true && context.mounted) {
+      await _configureArf(
+        context,
+        () => remote.configureArf(
+          productionApps: allowed.toList(),
+          gitApps: gitApps.toList(),
+          icons: icons,
+        ),
+      );
+    }
   }
 
   Future<void> _showControlPairingDialog(BuildContext context) async {

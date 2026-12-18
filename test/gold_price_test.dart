@@ -24,7 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 final now = DateTime.utc(2026, 12, 14, 4, 10);
 final epoch = now.millisecondsSinceEpoch ~/ 1000;
 
-Map<String, Object?> data(String product) {
+Map<String, Object?> data(String product, {int days = 30}) {
   final buy = product == 'SJ9999' ? 131800000 : 132000000;
   final sell = buy + 4000000;
   return {
@@ -35,7 +35,7 @@ Map<String, Object?> data(String product) {
     'sourceAt': epoch - 120,
     'latest': {'buy': buy, 'sell': sell},
     'daily': [
-      for (int i = 29; i >= 0; i--)
+      for (int i = days - 1; i >= 0; i--)
         {
           'date': now
               .subtract(Duration(days: i))
@@ -116,6 +116,13 @@ void main() {
     expect(prices.points(GoldPeriod.day, market).length, 3);
     expect(prices.points(GoldPeriod.week, market).length, 7);
     expect(prices.points(GoldPeriod.month, market).length, 30);
+    final yearPrices = GoldPrices.fromJson(
+      GoldProduct.bar,
+      data('SJL1L10', days: 365),
+    );
+    expect(yearPrices.points(GoldPeriod.year, market).length, 365);
+    expect(goldMonthYear(DateTime.utc(2026, 12, 16)), '12/26');
+    expect(goldFullDate(DateTime.utc(2026, 12, 16)), '16/12/2026');
     expect(prices.latest.spread, 4000000);
     expect(prices.warning(market), isNull);
     expect(
@@ -193,6 +200,7 @@ void main() {
       for (final period in [
         GoldPeriod.week,
         GoldPeriod.day,
+        GoldPeriod.year,
         GoldPeriod.month,
       ]) {
         await tester.tap(find.byKey(Key('gold-period-${period.days}')));
@@ -201,7 +209,9 @@ void main() {
         expect(repo.period, period);
         expect(
           tester.widget<GoldChart>(find.byType(GoldChart)).points.length,
-          period == GoldPeriod.day ? 3 : period.days,
+          period == GoldPeriod.day
+              ? 3
+              : (period == GoldPeriod.year ? 30 : period.days),
         );
       }
       await tester.tap(find.byKey(const Key('gold-buy')));
@@ -298,6 +308,32 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('gold year option plots 365 days with full-year date range', (
+    tester,
+  ) async {
+    var count = 0;
+    final repo = await repository((r) async {
+      count++;
+      return http.Response(
+        jsonEncode(data(r.url.queryParameters['product']!, days: 365)),
+        200,
+      );
+    });
+    final c = GoldController(repo, clock: () => now);
+    await mount(tester, c);
+    await tester.tap(find.byKey(const Key('gold-period-365')));
+    await tester.pumpAndSettle();
+    expect(c.period, GoldPeriod.year);
+    expect(repo.period, GoldPeriod.year);
+    expect(
+      tester.widget<GoldChart>(find.byType(GoldChart)).points.length,
+      365,
+    );
+    expect(find.textContaining('2025 – '), findsOneWidget);
+    expect(count, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets(
     'empty intraday state lets the user jump directly to the 7-day week view',
@@ -564,6 +600,32 @@ void main() {
     });
   }
 
+  testWidgets('gold year option plots 365 days with full-year date range', (
+    tester,
+  ) async {
+    var count = 0;
+    final repo = await repository((r) async {
+      count++;
+      return http.Response(
+        jsonEncode(data(r.url.queryParameters['product']!, days: 365)),
+        200,
+      );
+    });
+    final c = GoldController(repo, clock: () => now);
+    await mount(tester, c);
+    await tester.tap(find.byKey(const Key('gold-period-365')));
+    await tester.pumpAndSettle();
+    expect(c.period, GoldPeriod.year);
+    expect(repo.period, GoldPeriod.year);
+    expect(
+      tester.widget<GoldChart>(find.byType(GoldChart)).points.length,
+      365,
+    );
+    expect(find.textContaining('2025 – '), findsOneWidget);
+    expect(count, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   final capture = Platform.environment['GOLD_CAPTURE'];
   if (capture != null) {
     testWidgets('render verified Worker response for visual review', (
@@ -656,4 +718,30 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('gold year option plots 365 days with full-year date range', (
+    tester,
+  ) async {
+    var count = 0;
+    final repo = await repository((r) async {
+      count++;
+      return http.Response(
+        jsonEncode(data(r.url.queryParameters['product']!, days: 365)),
+        200,
+      );
+    });
+    final c = GoldController(repo, clock: () => now);
+    await mount(tester, c);
+    await tester.tap(find.byKey(const Key('gold-period-365')));
+    await tester.pumpAndSettle();
+    expect(c.period, GoldPeriod.year);
+    expect(repo.period, GoldPeriod.year);
+    expect(
+      tester.widget<GoldChart>(find.byType(GoldChart)).points.length,
+      365,
+    );
+    expect(find.textContaining('2025 – '), findsOneWidget);
+    expect(count, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

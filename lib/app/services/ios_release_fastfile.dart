@@ -4,7 +4,133 @@ const iosReleaseFastfile = r'''
 require 'json'
 default_platform(:ios)
 
+# Latest version on the selected platform. Apple's versions endpoint does
+# not support server-side sorting.
+def amc_latest_store_version(versions)
+  versions.max_by { |entry| Gem::Version.new(entry.version_string) }
+end
+
+def amc_has_other_review_items(items, version, build)
+  return false if items.empty?
+  !(version && items.size == 1 &&
+    items.first.app_store_version&.id == version.id && version.build&.id == build.id)
+end
+
+def amc_review_items(submission)
+  return [] unless submission
+  Spaceship::ConnectAPI::ReviewSubmissionItem.all(
+    review_submission_id: submission.id, includes: 'appStoreVersion'
+  )
+end
+
+def amc_build_submit_issue(build, latest, in_review, declare_no_encryption)
+  return 'Build đang xử lý hoặc không còn hợp lệ.' unless build.processing_state == 'VALID' && !build.expired
+  if build.uses_non_exempt_encryption.nil? && !declare_no_encryption
+    return 'Cần hoàn tất Export Compliance trong App Store Connect.'
+  end
+  return 'App đang có hồ sơ duyệt trên App Store Connect.' if in_review
+  return nil unless latest
+  stage = latest.app_version_state || latest.app_store_state
+  if latest.version_string == build.app_version
+    return nil if %w[PREPARE_FOR_SUBMISSION DEVELOPER_REJECTED REJECTED METADATA_REJECTED INVALID_BINARY].include?(stage)
+    return nil if stage == 'READY_FOR_REVIEW' && latest.build&.id == build.id
+    return 'Phiên bản này chưa thể gửi duyệt.'
+  end
+  closed = %w[READY_FOR_DISTRIBUTION READY_FOR_SALE REPLACED_WITH_NEW_VERSION REMOVED_FROM_SALE DEVELOPER_REMOVED_FROM_SALE]
+  if closed.include?(stage) && Gem::Version.new(build.app_version) > Gem::Version.new(latest.version_string)
+    return nil
+  end
+  'Cần xử lý phiên bản hiện tại trên App Store Connect trước.'
+end
+
 platform :ios do
+  lane :amc_store_review do |options|
+    input = JSON.parse(File.read(options[:input].to_s, encoding: 'UTF-8'))
+    app_store_connect_api_key(
+      key_id: input.fetch('key_id'), issuer_id: input.fetch('issuer_id'),
+      key_filepath: input.fetch('key_filepath'), in_house: false, duration: 1200
+    )
+    app = Spaceship::ConnectAPI::App.find(input.fetch('bundle_id'))
+    UI.user_error!('Bundle ID not accessible with this API key') unless app
+    versions = app.get_app_store_versions(filter: { platform: 'IOS' }, includes: 'build')
+    latest = amc_latest_store_version(versions)
+    in_review = app.get_in_progress_review_submission(platform: 'IOS')
+    declare = input.fetch('declare_no_encryption', false)
+    submission = app.get_ready_review_submission(platform: 'IOS')
+    items = amc_review_items(submission)
+
+    if input.fetch('action') == 'storeStatus'
+      version = input['version']
+      builds = Spaceship::ConnectAPI.get_builds(
+        filter: { app: app.id, 'preReleaseVersion.version' => version },
+        includes: 'preReleaseVersion', sort: '-uploadedDate', limit: 50
+      ).to_models.select { |b| b.pre_release_version&.platform == 'IOS' }
+      rows = versions.sort_by { |v| Gem::Version.new(v.version_string) }.reverse
+      rows = version ? rows.select { |v| v.version_string == version } : rows.first(20)
+      puts "AMC_IOS_RESULT:#{JSON.generate({
+        versions: rows.map { |v| { version: v.version_string, state: v.app_version_state || v.app_store_state, buildNumber: v.build&.version } },
+        builds: builds.first(30).map { |b| {
+          id: b.id, version: b.app_version, number: b.version, state: b.processing_state,
+          expired: b.expired, uploadedAt: b.uploaded_date,
+          issue: amc_build_submit_issue(b, latest, in_review, declare) ||
+            (amc_has_other_review_items(items, latest, b) ? 'Hồ sơ gửi duyệt đang có mục khác.' : nil)
+        } }
+      })}"
+      next
+    end
+
+    version = input.fetch('version')
+    number = input.fetch('build_number')
+    build = Spaceship::ConnectAPI::Build.all(
+      app_id: app.id, version: version, build_number: number,
+      platform: 'IOS', includes: 'preReleaseVersion'
+    ).find { |b| b.id == input.fetch('build_id') }
+    UI.user_error!('AMC_REVIEW_BLOCK: Build đã thay đổi. Kiểm tra lại trên App Store Connect.') unless build
+
+    existing = versions.find { |v| v.version_string == version }
+    stage = existing&.app_version_state || existing&.app_store_state
+    if existing&.build&.id == build.id && %w[WAITING_FOR_REVIEW IN_REVIEW ACCEPTED PENDING_DEVELOPER_RELEASE PENDING_APPLE_RELEASE PROCESSING_FOR_APP_STORE PROCESSING_FOR_DISTRIBUTION READY_FOR_DISTRIBUTION READY_FOR_SALE].include?(stage)
+      puts "AMC_IOS_RESULT:#{JSON.generate({ version: version, number: number, state: stage })}"
+      next
+    end
+    issue = amc_build_submit_issue(build, latest, in_review, declare)
+    UI.user_error!("AMC_REVIEW_BLOCK: #{issue}") if issue
+
+    if amc_has_other_review_items(items, existing, build)
+      UI.user_error!('AMC_REVIEW_BLOCK: Hồ sơ gửi duyệt đang có mục khác. Kiểm tra App Store Connect.')
+    end
+
+    # Create only if the chosen version has no record. Never rename a draft.
+    version_record = existing || Spaceship::ConnectAPI.post_app_store_version(
+      app_id: app.id, attributes: { versionString: version, platform: 'IOS', releaseType: 'MANUAL' }
+    ).to_models.first
+    if build.uses_non_exempt_encryption.nil? && declare
+      build.update(attributes: { usesNonExemptEncryption: false })
+    end
+    version_record.update(attributes: { releaseType: 'MANUAL' }) if existing && existing.release_type != 'MANUAL'
+    version_record.select_build(build_id: build.id) unless existing&.build&.id == build.id
+    submission ||= app.create_review_submission(platform: 'IOS')
+    submission.add_app_store_version_to_review_items(app_store_version_id: version_record.id) if items.empty?
+    ready = nil
+    9.times do |attempt|
+      sleep(3) unless attempt.zero?
+      ready = Spaceship::ConnectAPI::AppStoreVersion.get(
+        app_store_version_id: version_record.id, includes: 'build'
+      )
+      break if (ready&.app_version_state || ready&.app_store_state) == 'READY_FOR_REVIEW'
+    end
+    if (ready&.app_version_state || ready&.app_store_state) != 'READY_FOR_REVIEW'
+      UI.user_error!('AMC_REVIEW_BLOCK: Apple chưa xác nhận hồ sơ sẵn sàng. Kiểm tra metadata và tải lại trạng thái.')
+    end
+    confirmed_items = amc_review_items(submission)
+    unless confirmed_items.size == 1 && !amc_has_other_review_items(confirmed_items, ready, build)
+      UI.user_error!('AMC_REVIEW_BLOCK: Hồ sơ hoặc build đã đổi. Kiểm tra lại trên App Store Connect.')
+    end
+    result = submission.submit_for_review
+    UI.user_error!('AMC_REVIEW_BLOCK: Apple chưa xác nhận kết quả. Tải lại trạng thái App Store.') if result&.state.nil?
+    puts "AMC_IOS_RESULT:#{JSON.generate({ version: version, number: number, state: result.state })}"
+  end
+
   lane :amc_ios do |options|
     input = JSON.parse(File.read(options[:input].to_s, encoding: 'UTF-8'))
     action = input.fetch('action')

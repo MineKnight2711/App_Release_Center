@@ -11,7 +11,8 @@ enum GoldProduct {
 enum GoldPeriod {
   day(1, 'Ngày'),
   week(7, 'Tuần'),
-  month(30, 'Tháng');
+  month(30, 'Tháng'),
+  year(365, 'Năm');
 
   const GoldPeriod(this.days, this.label);
   final int days;
@@ -36,6 +37,9 @@ DateTime _timestamp(Object? value) {
 
 String _two(int n) => n.toString().padLeft(2, '0');
 String goldDate(DateTime d) => '${_two(d.day)}/${_two(d.month)}';
+String goldFullDate(DateTime d) => '${goldDate(d)}/${d.year}';
+String goldMonthYear(DateTime d) =>
+    '${_two(d.month)}/${(d.year % 100).toString().padLeft(2, '0')}';
 String goldClock(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
 String goldMillions(int value) {
   final fraction = (value % 1000000)
@@ -188,6 +192,25 @@ class GoldPrices {
     return (period == GoldPeriod.day ? intraday : daily)
         .where((p) => !p.at.isBefore(first) && p.at.isBefore(end))
         .toList();
+  }
+
+  /// Merges supplemental daily history (e.g. older dates beyond 30 days)
+  /// without overwriting any daily point already returned by the AMC server.
+  GoldPrices mergeDaily(List<GoldPoint> supplemental) {
+    if (supplemental.isEmpty) return this;
+    final byDate = <DateTime, GoldPoint>{
+      for (final point in supplemental) point.at: point,
+      for (final point in daily) point.at: point,
+    };
+    final merged = byDate.values.toList()
+      ..sort((a, b) => a.at.compareTo(b.at));
+    return GoldPrices(
+      product: product,
+      latest: latest,
+      checkedAt: checkedAt,
+      intraday: intraday,
+      daily: merged,
+    );
   }
 
   String? warning(DateTime now) {

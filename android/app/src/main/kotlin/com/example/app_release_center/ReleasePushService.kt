@@ -3,7 +3,7 @@ package com.example.app_release_center
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 
-/// Receives release pushes while the app is in the foreground.
+/// Receives data messages in the foreground and background.
 ///
 /// When the app is in the background or not running, Firebase shows the
 /// notification itself on the channel the relay names, so the sound and the
@@ -11,6 +11,10 @@ import com.google.firebase.messaging.RemoteMessage
 class ReleasePushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val data = message.data
+        if (data["kind"] == "arfProgress") {
+            ArfProgressNotification.show(this, data)
+            return
+        }
         val title = message.notification?.title ?: data["title"] ?: return
         val body = message.notification?.body ?: data["body"] ?: ""
         ReleaseNotifications.show(

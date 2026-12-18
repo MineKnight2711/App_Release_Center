@@ -82,6 +82,8 @@ enum AppLockReason {
   open,
   unlockWindows,
   powerAction,
+  production,
+  git,
   saveUnlockSession,
 
   /// Opens a locked app on the desktop: stands in for the App Guard
@@ -92,6 +94,8 @@ enum AppLockReason {
   String get prompt => switch (this) {
     AppLockReason.open => 'Xác thực để mở Management Remote',
     AppLockReason.unlockWindows => 'Xác thực để mở khóa máy tính',
+    AppLockReason.git => 'Xác thực để thay đổi Git trên Mac',
+    AppLockReason.production => 'Xác thực để phát hành Production',
     AppLockReason.powerAction => 'Xác thực để gửi lệnh nguồn cho máy tính',
     AppLockReason.saveUnlockSession =>
       'Xác thực để lưu mật khẩu Windows trên máy này',

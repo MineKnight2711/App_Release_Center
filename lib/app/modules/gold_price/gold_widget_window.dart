@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
+import 'fuel_chart.dart';
+import 'fuel_prices.dart';
 import 'gold_chart.dart';
 import 'gold_dialog.dart';
 import 'gold_prices.dart';
@@ -98,7 +100,9 @@ class _GoldDesktopWidgetAppState extends State<GoldDesktopWidgetApp> {
           snapshot: _snapshot,
           onStartDrag: () =>
               unawaited(widget.channel.invokeMethod<void>('startDrag')),
+          onSwitchAsset: () => unawaited(_sendAction('switchAsset')),
           onSwitchProduct: () => unawaited(_sendAction('switchProduct')),
+          onSwitchPeriod: () => unawaited(_sendAction('switchPeriod')),
           onToggleTopmost: () => unawaited(_sendAction('toggleTopmost')),
           onOpenDialog: () => unawaited(_sendAction('openDialog')),
           onRefresh: () => unawaited(_sendAction('refresh')),
@@ -114,7 +118,9 @@ class GoldDesktopWidgetCard extends StatelessWidget {
     super.key,
     required this.snapshot,
     this.onStartDrag,
+    this.onSwitchAsset,
     this.onSwitchProduct,
+    this.onSwitchPeriod,
     this.onToggleTopmost,
     this.onOpenDialog,
     this.onRefresh,
@@ -123,7 +129,9 @@ class GoldDesktopWidgetCard extends StatelessWidget {
 
   final Map<String, Object?> snapshot;
   final VoidCallback? onStartDrag;
+  final VoidCallback? onSwitchAsset;
   final VoidCallback? onSwitchProduct;
+  final VoidCallback? onSwitchPeriod;
   final VoidCallback? onToggleTopmost;
   final VoidCallback? onOpenDialog;
   final VoidCallback? onRefresh;
@@ -132,28 +140,65 @@ class GoldDesktopWidgetCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = AppCyberTheme.palette;
-    final sellColor = goldLineColor(GoldSide.sell, p);
-    final buyColor = goldLineColor(GoldSide.buy, p);
+    final isFuel = snapshot['asset'] == MarketAsset.fuel.code;
+    final canSwitchAsset = snapshot['canSwitchAsset'] == true;
+    final primaryColor = isFuel
+        ? fuelLineColor(FuelZone.zone1, p)
+        : goldLineColor(GoldSide.sell, p);
+    final secondaryColor = isFuel
+        ? fuelLineColor(FuelZone.zone2, p)
+        : goldLineColor(GoldSide.buy, p);
+    final altAssetColor = isFuel
+        ? goldLineColor(GoldSide.sell, p)
+        : fuelLineColor(FuelZone.zone1, p);
     final loading = snapshot['loading'] == true;
     final hasData = snapshot['hasData'] == true;
     final topmost = snapshot['topmost'] != false;
     final error = snapshot['error'] as String?;
     final warning = snapshot['warning'] as String?;
-    final productLabel = snapshot['productLabel'] as String? ?? 'Miếng SJC';
-    final buy = snapshot['buy'] as String? ?? '—';
-    final sell = snapshot['sell'] as String? ?? '—';
-    final spread = snapshot['spread'] as String? ?? '—';
-    final buyChange = snapshot['buyChange'] as String? ?? '—';
-    final sellChange = snapshot['sellChange'] as String? ?? '—';
-    final buyTrend = (snapshot['buyTrend'] as num?)?.toInt() ?? 0;
-    final sellTrend = (snapshot['sellTrend'] as num?)?.toInt() ?? 0;
+    final title =
+        snapshot['title'] as String? ?? (isFuel ? 'Xăng dầu' : 'Vàng SJC');
+    final productLabel =
+        snapshot['productLabel'] as String? ??
+        (isFuel ? 'RON 95-III' : 'Miếng SJC');
+    final periodLabel = snapshot['periodLabel'] as String? ?? 'Tháng';
+    final leftLabel =
+        snapshot['leftLabel'] as String? ?? (isFuel ? 'Vùng 1' : 'Mua vào');
+    final rightLabel =
+        snapshot['rightLabel'] as String? ?? (isFuel ? 'Vùng 2' : 'Bán ra');
+    final leftPrice =
+        (snapshot['leftPrice'] ?? snapshot['buy']) as String? ?? '—';
+    final rightPrice =
+        (snapshot['rightPrice'] ?? snapshot['sell']) as String? ?? '—';
+    final leftChange =
+        (snapshot['leftChange'] ?? snapshot['buyChange']) as String? ?? '—';
+    final rightChange =
+        (snapshot['rightChange'] ?? snapshot['sellChange']) as String? ?? '—';
+    final leftTrend =
+        ((snapshot['leftTrend'] ?? snapshot['buyTrend']) as num?)?.toInt() ?? 0;
+    final rightTrend =
+        ((snapshot['rightTrend'] ?? snapshot['sellTrend']) as num?)?.toInt() ??
+        0;
+    final leftHighlight = (snapshot['leftHighlight'] as bool?) ?? isFuel;
+    final rightHighlight = (snapshot['rightHighlight'] as bool?) ?? !isFuel;
+    final legacySpread = snapshot['spread'] as String? ?? '—';
+    final footerLabel = snapshot['footerLabel'] as String? ?? 'Chênh ';
+    final footerValue =
+        snapshot['footerValue'] as String? ??
+        (legacySpread == '—' ? '—' : '$legacySpread tr');
     final updatedAt = snapshot['updatedAt'] as String? ?? '';
-    final sparkSell = [
-      for (final n in (snapshot['sparklineSell'] as List? ?? const []))
+    final sparkPrimary = [
+      for (final n
+          in ((snapshot['sparklinePrimary'] ?? snapshot['sparklineSell'])
+                  as List? ??
+              const []))
         if (n is num) n.toInt(),
     ];
-    final sparkBuy = [
-      for (final n in (snapshot['sparklineBuy'] as List? ?? const []))
+    final sparkSecondary = [
+      for (final n
+          in ((snapshot['sparklineSecondary'] ?? snapshot['sparklineBuy'])
+                  as List? ??
+              const []))
         if (n is num) n.toInt(),
     ];
 
@@ -165,18 +210,22 @@ class GoldDesktopWidgetCard extends StatelessWidget {
           end: Alignment.bottomRight,
           colors: p.isDark
               ? [
-                  Color.lerp(p.panelStrong, sellColor, p.hasGlow ? 0.08 : 0.05)!,
+                  Color.lerp(
+                    p.panelStrong,
+                    primaryColor,
+                    p.hasGlow ? 0.08 : 0.05,
+                  )!,
                   p.base,
                 ]
               : [
                   Colors.white,
-                  Color.lerp(p.base, sellColor, 0.04)!,
+                  Color.lerp(p.base, primaryColor, 0.04)!,
                 ],
         ),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: p.hasGlow
-              ? sellColor.withValues(alpha: 0.45)
+              ? primaryColor.withValues(alpha: 0.45)
               : p.dialogBorder,
           width: 1.1,
         ),
@@ -222,28 +271,30 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
                                 colors: [
-                                  sellColor.withValues(alpha: 0.26),
-                                  sellColor.withValues(alpha: 0.1),
+                                  primaryColor.withValues(alpha: 0.26),
+                                  primaryColor.withValues(alpha: 0.1),
                                 ],
                               ),
                               borderRadius: BorderRadius.circular(7),
                               border: Border.all(
-                                color: sellColor.withValues(alpha: 0.42),
+                                color: primaryColor.withValues(alpha: 0.42),
                               ),
                             ),
                             child: Icon(
-                              Icons.toll_rounded,
+                              isFuel
+                                  ? Icons.local_gas_station_rounded
+                                  : Icons.toll_rounded,
                               size: 14,
-                              color: sellColor,
+                              color: primaryColor,
                             ),
                           ),
-                          const SizedBox(width: 7),
+                          const SizedBox(width: 6),
                           Flexible(
                             child: FittedBox(
                               fit: BoxFit.scaleDown,
                               alignment: Alignment.centerLeft,
                               child: Text(
-                                'Vàng SJC',
+                                title,
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -260,12 +311,30 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                   _WidgetPillButton(
                     key: const Key('gold-widget-product'),
                     label: productLabel,
-                    tooltip: 'Đổi loại vàng (Miếng / Nhẫn SJC)',
+                    tooltip: isFuel
+                        ? 'Đổi loại xăng dầu (RON 95 / E5 / DO)'
+                        : 'Đổi loại vàng (Miếng / Nhẫn SJC)',
                     onTap: onSwitchProduct,
                     palette: p,
-                    accent: sellColor,
+                    accent: primaryColor,
                   ),
-                  const SizedBox(width: 4),
+                  if (canSwitchAsset) ...[
+                    const SizedBox(width: 2),
+                    _WidgetIconAction(
+                      key: const Key('gold-widget-asset'),
+                      icon: isFuel
+                          ? Icons.toll_rounded
+                          : Icons.local_gas_station_rounded,
+                      tooltip: isFuel
+                          ? 'Chuyển sang Giá vàng SJC'
+                          : 'Chuyển sang Giá xăng dầu',
+                      active: true,
+                      onTap: onSwitchAsset,
+                      palette: p,
+                      accent: altAssetColor,
+                    ),
+                  ],
+                  const SizedBox(width: 2),
                   _WidgetIconAction(
                     key: const Key('gold-widget-pin'),
                     icon: topmost
@@ -277,19 +346,21 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                     active: topmost,
                     onTap: onToggleTopmost,
                     palette: p,
-                    accent: sellColor,
+                    accent: primaryColor,
                   ),
                   _WidgetIconAction(
                     key: const Key('gold-widget-expand'),
                     icon: Icons.open_in_full_rounded,
-                    tooltip: 'Mở bảng Giá vàng chi tiết',
+                    tooltip: isFuel
+                        ? 'Mở bảng Giá xăng chi tiết'
+                        : 'Mở bảng Giá vàng chi tiết',
                     onTap: onOpenDialog,
                     palette: p,
                   ),
                   _WidgetIconAction(
                     key: const Key('gold-widget-close'),
                     icon: Icons.close_rounded,
-                    tooltip: 'Tắt Widget giá vàng',
+                    tooltip: 'Tắt Widget giá vàng & xăng',
                     onTap: onClose,
                     palette: p,
                   ),
@@ -321,7 +392,7 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                             child: Text(
                               'Thử lại',
                               style: TextStyle(
-                                color: sellColor,
+                                color: primaryColor,
                                 fontWeight: FontWeight.w700,
                                 fontSize: 12,
                               ),
@@ -342,23 +413,28 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                         children: [
                           Expanded(
                             child: _WidgetQuoteTile(
-                              label: 'Mua vào',
-                              price: buy,
-                              change: buyChange,
-                              trend: buyTrend,
-                              accent: buyColor,
+                              label: leftLabel,
+                              price: leftPrice,
+                              change: leftChange,
+                              trend: leftTrend,
+                              accent: leftHighlight
+                                  ? primaryColor
+                                  : secondaryColor,
+                              highlight: leftHighlight,
                               palette: p,
                             ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: _WidgetQuoteTile(
-                              label: 'Bán ra',
-                              price: sell,
-                              change: sellChange,
-                              trend: sellTrend,
-                              accent: sellColor,
-                              highlight: true,
+                              label: rightLabel,
+                              price: rightPrice,
+                              change: rightChange,
+                              trend: rightTrend,
+                              accent: rightHighlight
+                                  ? primaryColor
+                                  : secondaryColor,
+                              highlight: rightHighlight,
                               palette: p,
                             ),
                           ),
@@ -384,13 +460,14 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                                 color: p.line.withValues(alpha: 0.65),
                               ),
                             ),
-                            child: sparkSell.length >= 2
+                            child: sparkPrimary.length >= 2
                                 ? CustomPaint(
                                     painter: _WidgetSparklinePainter(
-                                      sellValues: sparkSell,
-                                      buyValues: sparkBuy,
-                                      sellColor: sellColor,
-                                      buyColor: buyColor,
+                                      sellValues: sparkPrimary,
+                                      buyValues: sparkSecondary,
+                                      sellColor: primaryColor,
+                                      buyColor: secondaryColor,
+                                      minPad: isFuel ? 150 : 10000,
                                     ),
                                     child: const SizedBox.expand(),
                                   )
@@ -412,31 +489,33 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                   ),
                 ),
               const SizedBox(height: 7),
-              // Footer strip: Spread + status/time + refresh
+              // Footer strip: Spread/Adj + period pill + status/time + refresh
               Row(
                 children: [
-                  Flexible(
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Chênh ',
-                            style: TextStyle(fontSize: 11, color: p.textMuted),
-                          ),
-                          Text(
-                            spread == '—' ? '—' : '$spread tr',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: p.textPrimary,
-                            ),
-                          ),
-                        ],
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        footerLabel,
+                        style: TextStyle(fontSize: 11, color: p.textMuted),
                       ),
-                    ),
+                      Text(
+                        footerValue,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 6),
+                  _WidgetPeriodChip(
+                    key: const Key('gold-widget-period'),
+                    label: periodLabel,
+                    onTap: onSwitchPeriod,
+                    palette: p,
+                    accent: primaryColor,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -467,7 +546,7 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 5),
                             ],
                             Text(
                               updatedAt,
@@ -481,7 +560,7 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   if (loading)
                     Padding(
                       padding: const EdgeInsets.all(4),
@@ -489,7 +568,7 @@ class GoldDesktopWidgetCard extends StatelessWidget {
                         dimension: 12,
                         child: CircularProgressIndicator(
                           strokeWidth: 1.6,
-                          color: sellColor,
+                          color: primaryColor,
                         ),
                       ),
                     )
@@ -551,8 +630,12 @@ class _WidgetQuoteTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: highlight
-              ? accent.withValues(alpha: palette.isDark ? 0.42 : 0.35)
-              : palette.line.withValues(alpha: 0.8),
+              ? accent.withValues(
+                  alpha: palette.isDark
+                      ? (palette.hasGlow ? 0.72 : 0.48)
+                      : 0.42,
+                )
+              : palette.line.withValues(alpha: palette.hasGlow ? 0.45 : 0.8),
         ),
       ),
       child: Column(
@@ -719,18 +802,71 @@ class _WidgetIconAction extends StatelessWidget {
   }
 }
 
+class _WidgetPeriodChip extends StatelessWidget {
+  const _WidgetPeriodChip({
+    super.key,
+    required this.label,
+    required this.onTap,
+    required this.palette,
+    required this.accent,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+  final AppPalette palette;
+  final Color accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(5),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+          decoration: BoxDecoration(
+            color: palette.base.withValues(alpha: palette.isDark ? 0.65 : 0.9),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.3),
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: palette.textMuted,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (Overlay.maybeOf(context) == null) {
+      return Semantics(label: 'Đổi kỳ xem ($label)', child: child);
+    }
+    return Tooltip(
+      message: 'Đổi kỳ xem (Ngày / Tuần / Tháng / Năm)',
+      child: child,
+    );
+  }
+}
+
 class _WidgetSparklinePainter extends CustomPainter {
   const _WidgetSparklinePainter({
     required this.sellValues,
     required this.buyValues,
     required this.sellColor,
     required this.buyColor,
+    this.minPad = 10000,
   });
 
   final List<int> sellValues;
   final List<int> buyValues;
   final Color sellColor;
   final Color buyColor;
+  final int minPad;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -742,7 +878,7 @@ class _WidgetSparklinePainter extends CustomPainter {
       minVal = math.min(minVal, buyValues.reduce(math.min));
       maxVal = math.max(maxVal, buyValues.reduce(math.max));
     }
-    final pad = math.max(10000, ((maxVal - minVal) * 0.12).round());
+    final pad = math.max(minPad, ((maxVal - minVal) * 0.12).round());
     final low = minVal - pad;
     final high = maxVal + pad;
     final rect = Rect.fromLTWH(2, 3, size.width - 6, size.height - 6);
@@ -843,7 +979,8 @@ class _WidgetSparklinePainter extends CustomPainter {
       !listEquals(oldDelegate.sellValues, sellValues) ||
       !listEquals(oldDelegate.buyValues, buyValues) ||
       oldDelegate.sellColor != sellColor ||
-      oldDelegate.buyColor != buyColor;
+      oldDelegate.buyColor != buyColor ||
+      oldDelegate.minPad != minPad;
 }
 
 bool listEquals<T>(List<T> a, List<T> b) {
@@ -872,9 +1009,9 @@ class _GoldWidgetFallbackOverlayState extends State<GoldWidgetFallbackOverlay> {
   GoldWidgetService? _resolveService() {
     if (widget.service != null) return widget.service;
     return GoldWidgetService.ensureRegistered(
-      onOpenDialog: () {
+      onOpenAssetDialog: (asset) {
         final ctx = Get.key.currentContext;
-        if (ctx != null) unawaited(showGoldPrices(ctx));
+        if (ctx != null) unawaited(showGoldPrices(ctx, initialAsset: asset));
       },
     );
   }
@@ -903,7 +1040,11 @@ class _DraggableFallbackCardState extends State<_DraggableFallbackCard> {
     if (service == null) return const SizedBox.shrink();
 
     return ListenableBuilder(
-      listenable: Listenable.merge([service, service.repository]),
+      listenable: Listenable.merge([
+        service,
+        service.repository,
+        if (service.fuelRepository != null) service.fuelRepository!,
+      ]),
       builder: (context, _) {
         if (!service.enabled || !service.inAppFallback) {
           return const SizedBox.shrink();
@@ -942,13 +1083,18 @@ class _DraggableFallbackCardState extends State<_DraggableFallbackCard> {
                       type: MaterialType.transparency,
                       child: GoldDesktopWidgetCard(
                         snapshot: snapshot,
+                        onSwitchAsset: () => unawaited(service.switchAsset()),
                         onSwitchProduct: () =>
                             unawaited(service.switchProduct()),
+                        onSwitchPeriod: () =>
+                            unawaited(service.switchPeriod()),
                         onToggleTopmost: () =>
                             unawaited(service.setTopmost(!service.topmost)),
                         onOpenDialog: () {
                           final ctx = Get.key.currentContext ?? context;
-                          unawaited(showGoldPrices(ctx));
+                          unawaited(
+                            showGoldPrices(ctx, initialAsset: service.asset),
+                          );
                         },
                         onRefresh: () => unawaited(service.refresh()),
                         onClose: () => unawaited(service.setEnabled(false)),

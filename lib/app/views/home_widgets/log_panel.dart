@@ -64,6 +64,17 @@ class _LogPanelState extends State<_LogPanel> {
                   );
                 }),
                 const Spacer(),
+                if (Platform.isMacOS &&
+                    Get.isRegistered<RemoteControlService>())
+                  IconButton(
+                    tooltip: 'Log AMC Remote',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.phone_iphone, size: 17),
+                    onPressed: () => _showArfLogs(
+                      context,
+                      Get.find<RemoteControlService>().arf,
+                    ),
+                  ),
                 Obx(() {
                   final code = controller.runner.exitCode.value;
                   if (code == null) return const SizedBox.shrink();

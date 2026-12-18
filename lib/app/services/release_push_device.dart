@@ -33,6 +33,9 @@ class ReleasePushDevice {
   Future<String> token() async =>
       await _channel.invokeMethod<String>('token') ?? '';
 
+  Future<void> setArfRecipient(String id) =>
+      _channel.invokeMethod<void>('setArfRecipient', {'id': id});
+
   Future<void> deleteToken() => _channel.invokeMethod<void>('deleteToken');
 
   /// Shows a local notification on the outcome's channel: the real sound and

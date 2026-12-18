@@ -438,7 +438,7 @@ void FlutterWindow::SetUpGoldWidgetHost() {
         widget_project.set_dart_entrypoint_arguments({"--gold-widget-window"});
         gold_widget_popup_ = std::make_unique<FlutterWindow>(
             widget_project, this, false, false, true);
-        if (!gold_widget_popup_->Create(L"AMC \u00b7 Gi\u00e1 v\u00e0ng SJC",
+        if (!gold_widget_popup_->Create(L"AMC \u00b7 Gi\u00e1 v\u00e0ng & x\u0103ng",
                                         Point(120, 120), Size(318, 192))) {
           gold_widget_popup_.reset();
           result->Error("window", "Cannot create the Gold Price widget window");

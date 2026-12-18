@@ -107,6 +107,27 @@ void main() {
     );
   });
 
+  test(
+    'ARF pairing registers progress separately and clears it locally',
+    () async {
+      await store.saveMobileControlSettings(
+        const MobileControlSettings(
+          endpointBaseUrl: 'https://relay.test/api',
+          deviceId: 'phone-1',
+          arfDesktopId: 'mac',
+        ),
+      );
+      final remote = await phone();
+      await remote.setReleasePushEnabled(true);
+      expect(relay.routes.single, endsWith('/mobile/arf-push-token'));
+      expect(device.arfRecipient, 'phone-1');
+      await remote.setReleasePushEnabled(false);
+      expect(relay.tokens, ['fcm-1', '']);
+      expect(device.arfRecipient, isEmpty);
+      expect(device.deleted, 0);
+    },
+  );
+
   test('the test buttons play the real channel locally', () async {
     final remote = await phone();
     await remote.testReleasePush(ReleasePushOutcome.failed);
@@ -123,6 +144,13 @@ class _Device extends ReleasePushDevice {
   String currentToken = 'fcm-1';
   int permissionRequests = 0;
   int deleted = 0;
+  String arfRecipient = '';
+
+  @override
+  Future<void> setArfRecipient(String id) async {
+    arfRecipient = id;
+  }
+
   final tests = <ReleasePushOutcome>[];
 
   @override
@@ -150,6 +178,7 @@ class _Device extends ReleasePushDevice {
 
 class _Relay extends ReleaseCenterConnect {
   final tokens = <String>[];
+  final routes = <String?>[];
   final headers = <Map<String, String>>[];
 
   @override
@@ -162,7 +191,14 @@ class _Relay extends ReleaseCenterConnect {
     Decoder<T>? decoder,
     Progress? uploadProgress,
   }) async {
-    expect(url, 'https://relay.test/api/mobile/push-token');
+    expect(
+      url,
+      anyOf(
+        'https://relay.test/api/mobile/push-token',
+        'https://relay.test/api/mobile/arf-push-token',
+      ),
+    );
+    routes.add(url);
     tokens.add((body as Map)['token'] as String);
     this.headers.add(headers ?? const {});
     return Response<T>(

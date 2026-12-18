@@ -953,8 +953,8 @@ class _AutomationMenuButton extends GetView<HomeController> {
               value: _AutomationMenuAction.goldPrice,
               child: _ExtendedMenuItem(
                 icon: Icons.monetization_on_outlined,
-                title: 'Giá vàng',
-                subtitle: 'Vàng miếng và nhẫn SJC.',
+                title: 'Giá vàng & xăng',
+                subtitle: 'Vàng SJC và giá xăng dầu Petrolimex.',
               ),
             ),
           const PopupMenuItem(

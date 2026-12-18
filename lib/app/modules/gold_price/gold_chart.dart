@@ -190,7 +190,7 @@ class _GoldChartState extends State<GoldChart> {
             (narrow ? 186.0 : 200.0) + (textSize - 12).clamp(0, 10) * 3;
         final layout = _Plot(
           points,
-          daily,
+          widget.period,
           widget.side,
           p,
           Size(canvasWidth, height),
@@ -470,7 +470,7 @@ class _Detail extends StatelessWidget {
 class _Plot {
   _Plot(
     this.points,
-    this.daily,
+    this.period,
     this.side,
     this.palette,
     this.size,
@@ -505,7 +505,8 @@ class _Plot {
     );
   }
   final List<GoldPoint> points;
-  final bool daily;
+  final GoldPeriod period;
+  bool get daily => period != GoldPeriod.day;
   final GoldSide? side;
   final AppPalette palette;
   final Size size;
@@ -515,7 +516,11 @@ class _Plot {
   List<GoldSide> get visible =>
       side == null ? const [GoldSide.sell, GoldSide.buy] : [side!];
   GoldSide get primarySide => side ?? GoldSide.sell;
-  String stamp(DateTime at) => daily ? goldDate(at) : goldClock(at);
+  String stamp(DateTime at) => switch (period) {
+    GoldPeriod.day => goldClock(at),
+    GoldPeriod.year => goldMonthYear(at),
+    GoldPeriod.week || GoldPeriod.month => goldDate(at),
+  };
   String axis(int price) =>
       goldMillions(price).replaceFirst(RegExp(r'(?<=,\d)0$'), '');
   int get duration => points.last.at.difference(points.first.at).inMilliseconds;

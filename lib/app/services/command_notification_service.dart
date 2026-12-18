@@ -133,7 +133,11 @@ class CommandNotificationService extends GetxService
           if (desktopId.isNotEmpty) 'desktopId': desktopId,
         }, headers: await _headers());
     _ensureOk(response, 'create pairing');
-    return NotificationPairingSession.fromJson(_bodyMap(response.body));
+    final body = _bodyMap(response.body);
+    if (scopes.contains('arf') && body['arfVersion'] != 1) {
+      throw StateError('Cập nhật relay hỗ trợ AMC Remote v1 trước khi ghép.');
+    }
+    return NotificationPairingSession.fromJson(body);
   }
 
   Future<NotificationPairingPollResult> pollPairing(String pairingId) async {

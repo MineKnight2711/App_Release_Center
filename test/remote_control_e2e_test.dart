@@ -25,6 +25,8 @@ import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:app_management_center/app/modules/arf/catalog.dart';
+import 'package:app_management_center/app/modules/arf/host.dart';
 import 'relay_process.dart';
 
 /// Drives the desktop agent and the phone against a real relay process.
@@ -56,6 +58,69 @@ void main() {
   final skipReason = relayAvailable
       ? null
       : 'Wrangler not installed: run npm install in serverless/notifications.';
+
+  test(
+    'release-only pairing routes catalog, preview and batch to the paired Mac',
+    () async {
+      final harness = await _Harness.create(relay!, scopes: ['arf']);
+      await harness.desktop.setEnabled(true);
+      await harness.waitForDesktopOnline();
+      final send = harness.phone.arfControl;
+      final apps = await send({'action': 'catalog'});
+      final app = (apps['apps'] as List).single;
+      expect(app['path'], isNull);
+      final store = await send({
+        'action': 'storeStatus',
+        'appId': app['id'],
+        'platform': 'android',
+      });
+      expect((store['tracks'] as List).single['track'], 'production');
+      await harness.desktop.configureArf(gitApps: [app['id'] as String]);
+      final review = await send({'action': 'gitInspect', 'appId': app['id']});
+      expect(review['branch'], 'feature/demo');
+      expect(review.containsKey('fingerprint'), false);
+      final result = await send({
+        'action': 'gitApply',
+        'operation': 'prSwitch',
+        'previewId': review['previewId'],
+        'files': [0],
+        'confirmGit': true,
+        'stash': false,
+      });
+      expect(result['prUrl'], 'https://github.com/org/demo/pull/1');
+      final preview = await send({
+        'action': 'preview',
+        'appId': app['id'],
+        'platform': 'both',
+      });
+      expect(preview['next'], '1.0.1+2');
+      final request = {
+        'action': 'enqueue',
+        'batchId': 'trial',
+        'previews': [preview['id']],
+        'uploadOnly': [preview['id']],
+        'mode': 'test',
+        'parallel': 1,
+      };
+      await send(request);
+      await send(request);
+      await harness.desktop.arf.drain();
+      final history = await send({'action': 'history'});
+      final job = (history['jobs'] as List).single;
+      expect(job['status'], 'done');
+      expect(job['version'], '1.0.1+2');
+      expect(job['uploadOnly'], true);
+      expect(job.containsKey('path'), false);
+      await expectLater(
+        harness.phone.enqueueShellCommand(
+          command: 'echo no',
+          workingDirectory: '/tmp',
+        ),
+        throwsA(isA<RemoteControlException>()),
+      );
+    },
+    skip: skipReason,
+  );
 
   test('a phone shuts down a desktop end to end', () async {
     final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
@@ -146,31 +211,27 @@ void main() {
     );
   }, skip: skipReason);
 
-  test(
-    'the desktop refuses power commands while the gate is closed',
-    () async {
-      final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
+  test('the desktop refuses power commands while the gate is closed', () async {
+    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
 
-      // Note the gate is left off here; the relay still lets it through because
-      // the device has the scope, and the desktop is the second line of defence.
-      await harness.desktop.setEnabled(true);
-      await harness.waitForDesktopOnline();
+    // Note the gate is left off here; the relay still lets it through because
+    // the device has the scope, and the desktop is the second line of defence.
+    await harness.desktop.setEnabled(true);
+    await harness.waitForDesktopOnline();
 
-      await harness.phone.refreshMobileDesktopState();
-      expect(harness.phone.desktopState.value!.powerControlEnabled, isFalse);
+    await harness.phone.refreshMobileDesktopState();
+    expect(harness.phone.desktopState.value!.powerControlEnabled, isFalse);
 
-      final queued = await harness.phone.enqueuePowerCommand(
-        desktopId: harness.phone.desktopState.value!.desktopId,
-        action: MachinePowerAction.lock,
-      );
+    final queued = await harness.phone.enqueuePowerCommand(
+      desktopId: harness.phone.desktopState.value!.desktopId,
+      action: MachinePowerAction.lock,
+    );
 
-      final finished = await harness.waitForCommand(queued.commandId, 'failed');
+    final finished = await harness.waitForCommand(queued.commandId, 'failed');
 
-      expect('${finished['error']}', contains('chưa bật quyền'));
-      expect(harness.processes.calls, isEmpty);
-    },
-    skip: skipReason,
-  );
+    expect('${finished['error']}', contains('chưa bật quyền'));
+    expect(harness.processes.calls, isEmpty);
+  }, skip: skipReason);
 
   test('a phone without the power scope is stopped at the relay', () async {
     final harness = await _Harness.create(relay!, scopes: ['run']);
@@ -300,7 +361,10 @@ class _Harness {
     // claim each other's commands.
     final desktopId = 'e2e-desktop-${++_sequence}';
     await store.saveRemoteControlSettings(
-      RemoteControlSettings(desktopId: desktopId),
+      RemoteControlSettings(
+        desktopId: desktopId,
+        allowArf: scopes.contains('arf'),
+      ),
     );
     await store.saveNotificationSettings(
       const ReleaseNotificationSettings().copyWith(
@@ -316,7 +380,65 @@ class _Harness {
     final processes = _FakeProcesses();
     final runner = ReleaseRunnerService();
 
+    ArfHost? host;
+    if (scopes.contains('arf')) {
+      final dir = await Directory.systemTemp.createTemp('amc-arf-e2e');
+      addTearDown(() => dir.delete(recursive: true));
+      host = ArfHost(
+        storage: File('${dir.path}/jobs.json'),
+        runner: runner,
+        settings: () => store.remoteControlSettings,
+        catalog: () => [
+          ArfApp(dir.path, 'Demo', package: 'demo.android', bundle: 'demo.ios'),
+        ],
+        execute: (input) async* {
+          if (input['action'] == 'storeStatus') {
+            yield {
+              'store': {
+                'tracks': [
+                  {'track': 'production', 'releases': []},
+                ],
+              },
+            };
+          } else if (input['action'] == 'gitInspect') {
+            yield {
+              'git': {
+                'branch': 'feature/demo',
+                'fingerprint': 'secret',
+                'files': [
+                  {'file': 'example', 'status': 'M', 'selectable': true},
+                ],
+              },
+            };
+          } else if (input['action'] == 'gitApply') {
+            expect(input['fingerprint'], 'secret');
+            expect(input['operation'], 'prSwitch');
+            yield {
+              'steps': ['PR'],
+              'prUrl': 'https://github.com/org/demo/pull/1',
+            };
+          } else if (input['action'] == 'preview') {
+            yield {
+              'preview': {
+                'next': '1.0.1+2',
+                'canUploadOnly': true,
+                'testIssue': 'Chọn nhóm nội bộ.',
+                'local': '1.0.0+1',
+                'locks': ['demo'],
+                'problems': [],
+                'checkedAt': DateTime.now().toIso8601String(),
+              },
+            };
+          } else {
+            for (final job in input['jobs']) {
+              yield {'id': job['id'], 'status': 'done'};
+            }
+          }
+        },
+      );
+    }
     final desktop = await RemoteControlService(
+      arfOverride: host,
       store: store,
       catalog: ScriptCatalogService(),
       runner: runner,
@@ -325,10 +447,8 @@ class _Harness {
       mobileCredentialStore: MobileControlCredentialStoreService(
         secureStore: _MemorySecureKeyValueStore(),
       ),
-      power: MachinePowerService(processRunner: processes.run),
-      wakeDiagnostics: WakeDiagnosticsService(
-        processRunner: processes.runDiagnostics,
-      ),
+      power: _WindowsPower(processRunner: processes.run),
+      wakeDiagnostics: _WindowsWake(processRunner: processes.runDiagnostics),
       autoStart: WindowsAutoStartService(
         startupDirectory: Directory.systemTemp.path,
         executablePath: Platform.resolvedExecutable,
@@ -339,6 +459,7 @@ class _Harness {
     final pairing = await _postJson('${relay.baseUrl}/pairings', {
       'source': 'desktop',
       'scopes': scopes,
+      'desktopId': desktopId,
     }, relay.desktopHeaders);
 
     final phone = await RemoteControlService(
@@ -452,6 +573,19 @@ Future<Map<String, Object?>> _getJson(String url, String token) async {
     );
   }
   return Map<String, Object?>.from(jsonDecode(response.body) as Map);
+}
+
+// Exercise the Windows command contract with fake processes on every host.
+class _WindowsPower extends MachinePowerService {
+  _WindowsPower({required super.processRunner});
+  @override
+  bool get isSupported => true;
+}
+
+class _WindowsWake extends WakeDiagnosticsService {
+  _WindowsWake({required super.processRunner});
+  @override
+  bool get isSupported => true;
 }
 
 class _FakeProcesses {

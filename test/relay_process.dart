@@ -83,6 +83,10 @@ class RelayProcess {
         '--local',
         '--port',
         '$port',
+        // Each parallel test suite starts its own Wrangler process. Let
+        // workerd choose an unused inspector port for each instance.
+        '--inspector-port',
+        '0',
         '--persist-to',
         stateDirectory.path,
         '--var',

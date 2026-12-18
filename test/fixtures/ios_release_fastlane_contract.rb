@@ -24,6 +24,12 @@ class AmcFakeVersion
   def app_store_state; 'PREPARE_FOR_SUBMISSION'; end
   def id; "version-#{version_string}"; end
   def get_build; OpenStruct.new(version: '12'); end
+  def build; OpenStruct.new(id: 'build-12', version: '12'); end
+  def release_type; 'AFTER_APPROVAL'; end
+  def update(attributes:)
+    raise 'Manual submission must leave release manual' unless attributes == {releaseType: 'MANUAL'}
+    $amc_calls << {action: 'manual_release'}
+  end
   def get_app_store_version_localizations
     [AmcFakeLocalization.new('vi'), AmcFakeLocalization.new('fr-FR')]
   end
@@ -40,7 +46,9 @@ class AmcFakeApp
   # Unlike the Spaceship Ruby signature, Apple's endpoint rejects sort.
   def get_app_store_versions(filter: {}, includes: nil, limit: nil, **unsupported)
     raise "Apple appStoreVersions endpoint rejects #{unsupported.keys.join(', ')}" unless unsupported.empty?
-    versions = if ENV['AMC_TEST_VERSIONS'] == 'first-release'
+    versions = if %w[storeStatus appleSubmit].include?(ENV['AMC_TEST_ACTION'])
+      [AmcFakeVersion.new]
+    elsif ENV['AMC_TEST_VERSIONS'] == 'first-release'
       [AmcFakeVersion.new]
     elsif ENV['AMC_TEST_VERSIONS'] == 'many'
       (1..22).map { |index| AmcFakeVersion.new("2.#{index}.0", "2026-10-#{index.to_s.rjust(2, '0')}T00:00:00Z") } +
@@ -52,8 +60,42 @@ class AmcFakeApp
     end
     limit ? versions.first(limit) : versions
   end
+  def get_in_progress_review_submission(**_); nil; end
+  def get_ready_review_submission(**_)
+    AmcFakeReviewSubmission.new if ENV['AMC_TEST_SCENARIO'] == 'other-items'
+  end
+  def create_review_submission(**_)
+    $amc_calls << {action: 'create_submission'}
+    AmcFakeReviewSubmission.new
+  end
   def get_edit_app_store_version(**_); AmcFakeVersion.new; end
   def get_pending_release_app_store_version(**_); AmcFakeVersion.new; end
+end
+class AmcFakeReviewSubmission
+  def id; 'submission'; end
+  def add_app_store_version_to_review_items(app_store_version_id:)
+    $amc_calls << {action: 'add_item', version: app_store_version_id}
+  end
+  def submit_for_review
+    $amc_calls << {action: 'submit_existing'}
+    OpenStruct.new(state: 'WAITING_FOR_REVIEW')
+  end
+end
+class << Spaceship::ConnectAPI
+  def get_builds(**_)
+    OpenStruct.new(to_models: [Spaceship::ConnectAPI::Build.all.first])
+  end
+end
+class << Spaceship::ConnectAPI::AppStoreVersion
+  def get(**_)
+    OpenStruct.new(id: 'version-1.2.3', app_version_state: 'READY_FOR_REVIEW', build: OpenStruct.new(id: 'build-12'))
+  end
+end
+class << Spaceship::ConnectAPI::ReviewSubmissionItem
+  def all(**_)
+    id = ENV['AMC_TEST_SCENARIO'] == 'other-items' ? 'some-other-version' : 'version-1.2.3'
+    [OpenStruct.new(app_store_version: OpenStruct.new(id: id))]
+  end
 end
 class << Spaceship::ConnectAPI::App
   def find(_); AmcFakeApp.new; end
@@ -61,7 +103,11 @@ end
 class << Spaceship::ConnectAPI::Build
   def all(**_)
     return [] if ENV['AMC_TEST_ACTION'] == 'upload'
-    [OpenStruct.new(id: 'build-12', version: '12', app_version: '1.2.3', processing_state: 'VALID', expired: false)]
+    [OpenStruct.new(
+      id: 'build-12', version: '12', app_version: '1.2.3', processing_state: 'VALID',
+      expired: false, pre_release_version: OpenStruct.new(platform: 'IOS'),
+      uses_non_exempt_encryption: ENV['AMC_TEST_SCENARIO'] == 'compliance' ? nil : false
+    )]
   end
 end
 class << Fastlane::Actions::AppStoreConnectApiKeyAction

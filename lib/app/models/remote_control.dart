@@ -11,6 +11,10 @@ class RemoteControlSettings {
     this.allowRemoteUnlock = false,
     this.allowedApps = const [],
     this.allowIosBuild = false,
+    this.allowArf = false,
+    this.productionApps = const [],
+    this.gitApps = const [],
+    this.appIcons = const {},
   });
 
   final bool enabled;
@@ -35,6 +39,10 @@ class RemoteControlSettings {
   /// Lets a paired desktop run iOS releases on this Mac. Only that desktop:
   /// its pairing is bound to this machine, and the relay enforces it.
   final bool allowIosBuild;
+  final bool allowArf;
+  final List<String> productionApps;
+  final List<String> gitApps;
+  final Map<String, String> appIcons;
 
   RemoteControlSettings copyWith({
     bool? enabled,
@@ -45,6 +53,10 @@ class RemoteControlSettings {
     bool? allowRemoteUnlock,
     List<String>? allowedApps,
     bool? allowIosBuild,
+    bool? allowArf,
+    List<String>? productionApps,
+    List<String>? gitApps,
+    Map<String, String>? appIcons,
   }) {
     return RemoteControlSettings(
       enabled: enabled ?? this.enabled,
@@ -55,6 +67,10 @@ class RemoteControlSettings {
       allowRemoteUnlock: allowRemoteUnlock ?? this.allowRemoteUnlock,
       allowedApps: allowedApps ?? this.allowedApps,
       allowIosBuild: allowIosBuild ?? this.allowIosBuild,
+      allowArf: allowArf ?? this.allowArf,
+      productionApps: productionApps ?? this.productionApps,
+      gitApps: gitApps ?? this.gitApps,
+      appIcons: appIcons ?? this.appIcons,
     );
   }
 
@@ -68,6 +84,10 @@ class RemoteControlSettings {
       'allowRemoteUnlock': allowRemoteUnlock,
       'allowedApps': allowedApps,
       'allowIosBuild': allowIosBuild,
+      'allowArf': allowArf,
+      'productionApps': productionApps,
+      'gitApps': gitApps,
+      'appIcons': appIcons,
     };
   }
 
@@ -84,6 +104,10 @@ class RemoteControlSettings {
       allowRemoteUnlock: json['allowRemoteUnlock'] == true,
       allowedApps: _stringList(json['allowedApps']),
       allowIosBuild: json['allowIosBuild'] == true,
+      allowArf: json['allowArf'] == true,
+      productionApps: _stringList(json['productionApps']),
+      gitApps: _stringList(json['gitApps']),
+      appIcons: Map<String, String>.from(json['appIcons'] as Map? ?? {}),
     );
   }
 }
@@ -153,6 +177,7 @@ class MobileControlSettings {
     this.endpointBaseUrl = '',
     this.deviceControlToken = '',
     this.deviceId = '',
+    this.arfDesktopId = '',
     this.releasePushEnabled = false,
     this.releasePushToken = '',
   });
@@ -160,6 +185,7 @@ class MobileControlSettings {
   final String endpointBaseUrl;
   final String deviceControlToken;
   final String deviceId;
+  final String arfDesktopId;
 
   /// The person asked for a buzz when a release finishes or fails.
   final bool releasePushEnabled;
@@ -181,6 +207,7 @@ class MobileControlSettings {
       endpointBaseUrl: endpointBaseUrl ?? this.endpointBaseUrl,
       deviceControlToken: deviceControlToken ?? this.deviceControlToken,
       deviceId: deviceId ?? this.deviceId,
+      arfDesktopId: arfDesktopId,
       releasePushEnabled: releasePushEnabled ?? this.releasePushEnabled,
       releasePushToken: releasePushToken ?? this.releasePushToken,
     );
@@ -196,6 +223,7 @@ class MobileControlSettings {
     return {
       'endpointBaseUrl': endpointBaseUrl,
       'deviceId': deviceId,
+      'arfDesktopId': arfDesktopId,
       'releasePushEnabled': releasePushEnabled,
       'releasePushToken': releasePushToken,
     };
@@ -206,6 +234,7 @@ class MobileControlSettings {
       endpointBaseUrl: _string(json['endpointBaseUrl']),
       deviceControlToken: _string(json['deviceControlToken']),
       deviceId: _string(json['deviceId']),
+      arfDesktopId: _string(json['arfDesktopId']),
       releasePushEnabled: json['releasePushEnabled'] == true,
       releasePushToken: _string(json['releasePushToken']),
     );
@@ -415,6 +444,8 @@ class RemoteCommand {
     this.result = const {},
     this.updatedAt = '',
     this.createdByDeviceId = '',
+    this.targetDesktopId = '',
+    this.createdAt = '',
   });
 
   final String commandId;
@@ -435,6 +466,7 @@ class RemoteCommand {
 
   /// The phone that queued it, as the relay authenticated it.
   final String createdByDeviceId;
+  final String targetDesktopId, createdAt;
 
   bool get isActive =>
       status == 'queued' || status == 'claimed' || status == 'running';
@@ -458,6 +490,8 @@ class RemoteCommand {
           : const {},
       updatedAt: _string(json['updatedAt']),
       createdByDeviceId: _string(json['createdByDeviceId']),
+      targetDesktopId: _string(json['targetDesktopId']),
+      createdAt: _string(json['createdAt']),
     );
   }
 }

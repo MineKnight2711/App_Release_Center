@@ -3,6 +3,7 @@ import { analyticsAccess, analyticsFeatures, cleanupAnalytics, ingestAnalytics }
 import { deleteApiToolCollection, loadApiTools, replaceApiTools } from './apiTools';
 import { type AuthContext, authenticate, login, logout, me, register } from './auth';
 import { ApiError, errorResponse, json } from './http';
+import { collectFuel, readFuel } from './fuel';
 import { collectGold, readGold } from './gold';
 import { desktopDispatch } from './desktop';
 export { DesktopRoom } from './desktop';
@@ -51,6 +52,7 @@ function route(method: string, path: string, handler: { public?: PublicHandler; 
 
 const routes: Route[] = [
   route('GET', '/v1/gold', { session: (request, env) => readGold(request, env) }),
+  route('GET', '/v1/fuel', { session: (request, env) => readFuel(request, env) }),
   route('GET', '/v1/analytics/access', { session: (_, env, auth) => analyticsAccess(env, auth) }),
   route('POST', '/v1/analytics/events', { session: (request, env, auth) => ingestAnalytics(request, env, auth) }),
   route('GET', '/v1/analytics/features', { session: (request, env, auth) => analyticsFeatures(request, env, auth) }),
@@ -170,7 +172,9 @@ async function dispatch(request: Request, env: Env): Promise<Response> {
 export default {
   async scheduled(event, env): Promise<void> {
     if (event.cron === '17 * * * *') await cleanupAnalytics(env);
-    if (event.cron === '*/5 * * * *') await collectGold(env);
+    if (event.cron === '*/5 * * * *') {
+      await Promise.allSettled([collectGold(env), collectFuel(env)]);
+    }
   },
   async fetch(request, env): Promise<Response> {
     try {

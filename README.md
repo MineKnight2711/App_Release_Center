@@ -1,6 +1,6 @@
 # App Management Center
 
-Desktop release automation console with an Android remote-control surface.
+Desktop release automation console with remote control on Android and iPhone.
 
 ## Thống kê sử dụng
 
@@ -404,6 +404,112 @@ flutter test (Get-ChildItem test\qa_desk_*_test.dart)
 Set `QA_DESK_SCREENSHOTS` to an output folder to capture every section and
 sheet in each theme.
 
+## AMC Remote trên điện thoại
+
+Mac mini chạy AMC và App Release Flow (ARF). Điện thoại chỉ cần kết nối
+HTTPS đến cùng relay. Mac giữ checkout, khóa ký và thông tin đăng nhập store.
+
+1. Cập nhật ba thành phần cùng nhau. Worker ở `serverless/notifications` là
+   repo riêng. Bản hỗ trợ ARF trả `arfVersion: 1` khi tạo mã ghép và yêu cầu
+   `DESKTOP_API_TOKEN`. Các bước triển khai relay nằm ở phần tiếp theo.
+   Trong thư mục App Release Flow, biên dịch `dart compile exe bin/arf.dart -o arf`
+   và kiểm tra lệnh dưới đây trong đúng tài khoản macOS sẽ chạy AMC.
+
+   ```sh
+   echo '{"v":1,"action":"doctor"}' | /opt/homebrew/bin/arf remote
+   ```
+
+2. Cài AMC vào Applications. Trong **Thông báo** đặt endpoint và token
+   desktop. Trong **Điều khiển từ xa** bật **Trung chuyển lệnh từ điện thoại**
+   và **AMC Remote · ARF**. Mac giữ phiên đăng nhập, chống ngủ khi rảnh và
+   chạy từ thanh menu khi đóng cửa sổ. Có thể bật **Tự mở AMC khi đăng nhập Mac**.
+3. Dùng **Ghép AMC Remote** trên Mac rồi nhập mã trên điện thoại. Mã này
+   chỉ cấp quyền ARF cho Mac đã tạo mã. Điện thoại đang dùng chế độ điều
+   khiển chung cần bỏ liên kết rồi ghép bằng mã mới. Mỗi điện thoại xem
+   lịch sử lô của chính nó.
+4. Chạm một app hoặc **Chọn nhiều**, chọn CH Play, App Store hoặc cả hai
+   cho từng app. Chọn chạy lần lượt hoặc song song tối đa hai app độc lập.
+   Các app dùng chung repo, nhánh cùng origin hoặc định danh store chạy lần lượt.
+   Các bài kiểm thử emulator Android cũng chạy lần lượt.
+5. Nhấn **Kiểm tra phiên bản**. Kiểm tra nhánh, số file đang sửa, số commit
+   sẽ pull/push và bản dự kiến. Bản xem trước hết hạn sau 15 phút hoặc khi
+   AMC khởi động lại. Mac kiểm tra lại code trước khi bắt đầu.
+
+| Chế độ | Thao tác của ARF |
+| --- | --- |
+| Chỉ build | Dùng version và code hiện tại, lưu AAB hoặc IPA trên Mac. Không pull, upload, commit hay push. |
+| Thử nghiệm | Gửi CH Play Internal hoặc nhóm TestFlight nội bộ đã cấu hình trong AMC. Chọn **Chỉ upload TestFlight** để bỏ bước phân phối nhóm của ARF. |
+| Production | Gửi CH Play Production 100% hoặc gửi Apple duyệt và tự phát hành sau khi được duyệt. |
+
+Hai chế độ upload đồng bộ nhánh hiện tại, push cả commit local đang chờ,
+tạo ghi chú, cập nhật version, rồi commit và push file release sau upload.
+Code build bao gồm thay đổi chưa commit. Android chạy smoke test sau bước
+upload theo thứ tự của ARF. Lỗi ở bước sau không thu hồi bản đã gửi.
+Mac mặc định khóa Production cho từng app. Dùng **Icon và quyền Git, Production**
+để mở quyền hoặc đổi icon. Điện thoại luôn yêu cầu xác nhận Production.
+
+**Lịch sử** cho phép hủy tác vụ đang chờ và thử lại bước lỗi.
+ARF giữ checkpoint, log và file build trong `runs/mobile/<jobId>/` ở thư mục
+App Release Flow. Nếu chưa xác định Apple đã nhận bản upload hay chưa,
+kiểm tra trên App Store Connect trước khi tạo lô khác. Khi Apple đang xử lý
+hoặc duyệt, AMC tiếp tục kiểm tra trong nền và nhường lượt cho app tiếp theo.
+
+### Phạm vi phase hiện tại và việc còn lại
+
+Màn hình tạo release trên điện thoại có ba chế độ **Chỉ build**,
+**Thử nghiệm** và **Production**. Khi Mac đã nhận lô, ARF tiếp tục chạy
+khi người dùng rời app hoặc khóa màn hình. Android có thanh tiến trình
+trong thông báo. Bản iPhone của phase này xem tiến trình trong **Lịch sử**.
+
+- [ ] **Tiến trình ngoài app trên iPhone.** Bổ sung Live Activities cho lô release.
+
+### Trạng thái duyệt và gửi build đã upload
+
+Mở **Trạng thái trên store** trong màn hình tạo release hoặc từ **Lịch sử**.
+
+- **CH Play** hiển thị trạng thái vòng đời do Google trả về theo track và
+  version code. Một phiên bản có thể có nhiều build ở các trạng thái khác nhau.
+  Cần Fastlane có hỗ trợ API liệt kê trạng thái release theo track.
+- **App Store** hiển thị trạng thái phiên bản, build đã gắn và danh sách
+  build iOS đã upload. Có thể nhập version cụ thể để tra cứu bản cũ.
+- **Gửi Apple duyệt** xuất hiện cho build có thể gửi duyệt khi app được
+  cấp quyền Production trên Mac. ARF kiểm tra lại đúng build, Export
+  Compliance và hồ sơ duyệt trước khi gửi. Apple có thể yêu cầu bổ sung
+  metadata trong App Store Connect. Build đã gửi theo cách này chờ phát hành
+  thủ công sau khi được duyệt.
+
+### Thao tác Git trước khi release
+
+Trong **Điều khiển từ xa → Icon và quyền Git, Production** trên Mac, bật
+**Quản lý Git** cho từng app cần thao tác từ điện thoại. Quyền này độc lập
+với quyền phát hành Production. Dùng phiên bản Worker, AMC và ARF hỗ trợ
+`gitInspect` và `gitApply`. Không cần ghép lại điện thoại đã dùng chế độ ARF.
+
+1. Chạm **Git** trong thẻ của app trên màn hình tạo bản release. ARF kiểm tra
+   nhánh, số commit chưa có trên main và danh sách file thay đổi. Có thể
+   release trên nhánh hiện tại khi nhánh này đã có trên origin.
+2. Mở **Tự commit**, chọn từng file cần đưa vào commit. ARF tạo một commit
+   có thông điệp tự động trên nhánh hiện tại. Nút push có thể tạo nhánh
+   mới trên origin. Mỗi file đã chọn được commit theo nội dung hiện tại
+   trên Mac. Các file nhạy cảm phổ biến và file đang stage một phần bị khóa.
+3. Chọn thao tác rồi đọc lại danh sách file, nhánh và đích push trước khi
+   xác nhận. Nếu muốn đổi nhánh khi còn file chưa chọn, bật **Cất file còn lại**
+   để lưu cả file chưa theo dõi vào Git stash trên Mac. Stash được giữ ở
+   repo gốc với nhãn `AMC Remote <nhánh> <commit>` và không tự áp lại trên main.
+
+| Thao tác | Kết quả |
+| --- | --- |
+| Tạo PR nháp | Push nhánh hiện tại và tạo hoặc mở lại PR đang mở tới main. Cần GitHub CLI đã đăng nhập trên Mac. |
+| Về main sau khi tạo PR | Chuyển checkout trên Mac về main. PR vẫn chờ merge. |
+| Chuyển sang main | Chuyển sang main và cập nhật bằng fast-forward. Các commit riêng ở nhánh cũ vẫn ở nhánh đó. |
+| Merge trực tiếp và push main | Gộp commit của nhánh hiện tại vào main và push thông thường. Dừng nếu có xung đột hoặc Git server từ chối. Sau khi push thành công, chuyển checkout về main. |
+
+Bản xem Git chỉ dùng một lần, có hiệu lực 10 phút trên điện thoại đã yêu cầu.
+Nếu checkout hoặc nhánh đích thay đổi, tải lại để xem trạng thái mới. Thao tác
+gồm nhiều bước, các bước đã hoàn tất như commit, push hoặc tạo PR vẫn được giữ
+khi bước sau lỗi. Quay lại màn release sẽ kiểm tra lại phiên bản sau khi gửi lệnh.
+Không tự chạy release khi chuyển nhánh.
+
 ## Remote Control Flow
 
 The relay runs on Cloudflare Workers at
@@ -432,7 +538,7 @@ The desktop attaches scopes to the pairing it creates and the relay copies them
 onto the device; scopes a phone asks for are ignored, and a command outside its
 scopes is rejected with 403.
 
-Every phone gets `run` (scripts, Fastlane lanes, shell in allowed roots). The
+A general control pairing grants `run` (scripts, Fastlane lanes, shell in allowed roots). The
 machine-level scopes come from Options > Điều khiển and are off by default:
 
 - **Cho phép tắt, khởi động lại, ngủ, khóa máy** adds the `power` scope.

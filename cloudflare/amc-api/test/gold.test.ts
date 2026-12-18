@@ -102,4 +102,31 @@ describe('gold price collection', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ source: 'vang.today', product: bar, unit: 'VND/luong' });
   });
+
+  it('requests and retains up to 365 days of daily history for the year chart', async () => {
+    const requestedUrls: string[] = [];
+    const fullYearHistory = (code: string) =>
+      Array.from({ length: 365 }, (_, i) => {
+        const d = new Date((start + 7 * 3600 - (i + 1) * 86400) * 1000).toISOString().slice(0, 10);
+        return { date: d, prices: { [code]: { buy: 120000000 + i * 10000, sell: 124000000 + i * 10000 } } };
+      });
+    await collectGold(env, start, async (url) => {
+      requestedUrls.push(url);
+      const code = new URL(url).searchParams.get('type');
+      if (!code) {
+        return Response.json({
+          success: true,
+          timestamp: start,
+          prices: { [bar]: quote, [ring]: { ...quote, buy: 131800000 } },
+        });
+      }
+      return Response.json({ success: true, type: code, history: fullYearHistory(code) });
+    });
+    expect(requestedUrls).toContain(`https://www.vang.today/api/prices?type=${bar}&days=365`);
+    expect(requestedUrls).toContain(`https://www.vang.today/api/prices?type=${ring}&days=365`);
+    const result = await read(bar, start + 1000);
+    expect(result.daily).toHaveLength(365);
+    expect(result.daily[0].origin).toBe('history');
+    expect(result.daily.at(-1).origin).toBe('observed');
+  });
 });

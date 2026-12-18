@@ -1,18 +1,26 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:app_management_center/app/data/amc_api_client.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'gold_prices.dart';
 
 class GoldRepository extends ChangeNotifier {
-  GoldRepository(this._api, this._preferences);
+  GoldRepository(
+    this._api,
+    this._preferences, {
+    http.Client? directFallbackClient,
+  }) : _directFallbackClient = directFallbackClient;
   final AmcApiClient _api;
   final SharedPreferences _preferences;
+  final http.Client? _directFallbackClient;
   final _cache = <GoldProduct, GoldPrices>{};
   final _pending = <GoldProduct, Future<GoldPrices>>{};
+  final _yearSupplement = <GoldProduct, List<GoldPoint>>{};
 
   GoldProduct get product => GoldProduct.values.firstWhere(
     (p) => p.code == _preferences.getString('gold_product'),
@@ -25,6 +33,8 @@ class GoldRepository extends ChangeNotifier {
   bool get widgetEnabled =>
       _preferences.getBool('gold_widget_enabled') ?? false;
   bool get widgetTopmost => _preferences.getBool('gold_widget_topmost') ?? true;
+  String get widgetAsset =>
+      _preferences.getString('gold_widget_asset') ?? 'gold';
 
   Future<void> saveProduct(GoldProduct p) async {
     await _preferences.setString('gold_product', p.code);
@@ -46,6 +56,11 @@ class GoldRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> saveWidgetAsset(String asset) async {
+    await _preferences.setString('gold_widget_asset', asset);
+    notifyListeners();
+  }
+
   GoldPrices? cached(GoldProduct product) => _cache[product];
 
   Future<GoldPrices> fetch(GoldProduct product) =>
@@ -55,7 +70,13 @@ class GoldRepository extends ChangeNotifier {
 
   Future<GoldPrices> _load(GoldProduct product) async {
     final json = await _api.get('/gold?product=${product.code}');
-    final prices = GoldPrices.fromJson(product, json);
+    var prices = GoldPrices.fromJson(product, json);
+    if (prices.daily.length <= 35 && _directFallbackClient != null) {
+      final extra = await _loadYearSupplement(product);
+      if (extra.isNotEmpty) {
+        prices = prices.mergeDaily(extra);
+      }
+    }
     final previous = _cache[product];
     if (previous != null &&
         (prices.checkedAt.isBefore(previous.checkedAt) ||
@@ -65,6 +86,57 @@ class GoldRepository extends ChangeNotifier {
     _cache[product] = prices;
     notifyListeners();
     return prices;
+  }
+
+  /// Supplements older daily points directly from vang.today only when the
+  /// deployed Worker has not yet been updated beyond 30-day history.
+  Future<List<GoldPoint>> _loadYearSupplement(GoldProduct product) async {
+    final existing = _yearSupplement[product];
+    if (existing != null) return existing;
+    final client = _directFallbackClient;
+    if (client == null) return const [];
+    try {
+      final response = await client
+          .get(
+            Uri.https('www.vang.today', '/api/prices', {
+              'type': product.code,
+              'days': '365',
+            }),
+            headers: const {'Accept': 'application/json'},
+          )
+          .timeout(const Duration(seconds: 7));
+      if (response.statusCode != 200) return const [];
+      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      if (decoded is! Map ||
+          decoded['success'] != true ||
+          decoded['history'] is! List) {
+        return const [];
+      }
+      final points = <DateTime, GoldPoint>{};
+      for (final item in (decoded['history'] as List).whereType<Map>()) {
+        final dateStr = item['date'];
+        if (dateStr is! String || !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(dateStr)) {
+          continue;
+        }
+        final priceMap = item['prices'];
+        if (priceMap is! Map || priceMap[product.code] is! Map) continue;
+        try {
+          final at = DateTime.parse('${dateStr}T00:00:00Z');
+          if (dateStr != at.toIso8601String().substring(0, 10)) continue;
+          points[at] = GoldPoint.parse(at, priceMap[product.code] as Map);
+        } on FormatException {
+          continue;
+        }
+      }
+      final sorted = points.values.toList()
+        ..sort((a, b) => a.at.compareTo(b.at));
+      if (sorted.isNotEmpty) {
+        _yearSupplement[product] = sorted;
+      }
+      return sorted;
+    } catch (_) {
+      return const [];
+    }
   }
 }
 

@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'package:app_management_center/app/modules/analytics/analytics_transport.dart';
 import 'package:app_management_center/app/modules/analytics/feature_analytics_service.dart';
+import 'package:app_management_center/app/modules/gold_price/fuel_controller.dart';
 import 'package:app_management_center/app/modules/gold_price/gold_controller.dart';
 import 'package:app_management_center/app/modules/gold_price/gold_dialog.dart';
 import 'package:app_management_center/app/modules/gold_price/gold_widget_service.dart';
+import 'package:http/http.dart' as http;
 import 'package:app_management_center/app/services/app_background_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -105,19 +107,28 @@ class AppBinding extends Bindings {
     );
     api?.onUnauthorized = () => unawaited(auth.handleSessionRejected());
     if (api != null && (Platform.isWindows || Platform.isMacOS)) {
+      final prefs = await SharedPreferences.getInstance();
+      final fallbackHttp = http.Client();
       final goldRepository = Get.put<GoldRepository>(
-        GoldRepository(api, await SharedPreferences.getInstance()),
+        GoldRepository(api, prefs, directFallbackClient: fallbackHttp),
+        permanent: true,
+      );
+      final fuelRepository = Get.put<FuelRepository>(
+        FuelRepository(api, prefs, directFallbackClient: fallbackHttp),
         permanent: true,
       );
       Get.put<GoldWidgetService>(
         GoldWidgetService(
           repository: goldRepository,
+          fuelRepository: fuelRepository,
           background: AppBackgroundService.shared,
           theme: Get.find<ThemeService>(),
           auth: auth,
-          onOpenDialog: () {
+          onOpenAssetDialog: (asset) {
             final context = Get.key.currentContext;
-            if (context != null) unawaited(showGoldPrices(context));
+            if (context != null) {
+              unawaited(showGoldPrices(context, initialAsset: asset));
+            }
           },
         ),
         permanent: true,
