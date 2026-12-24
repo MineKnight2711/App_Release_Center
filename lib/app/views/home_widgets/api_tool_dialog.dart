@@ -25,6 +25,10 @@ double _apiToolWorkspaceRatio = 6 / 11;
 double _apiToolStackedRatio = 0.5;
 
 Future<void> showApiToolDialog(BuildContext context) async {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('apiTool');
+    return;
+  }
   if (_apiToolDialogVisible) return;
   _apiToolDialogVisible = true;
   try {
@@ -59,7 +63,10 @@ Future<void> showApiToolDialog(BuildContext context) async {
 }
 
 class _ApiToolDialog extends StatefulWidget {
-  const _ApiToolDialog();
+  const _ApiToolDialog({this.embedded = false, this.onClose});
+
+  final bool embedded;
+  final VoidCallback? onClose;
 
   @override
   State<_ApiToolDialog> createState() => _ApiToolDialogState();
@@ -292,57 +299,68 @@ class _ApiToolDialogState extends State<_ApiToolDialog>
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    final core = CallbackShortcuts(
+      bindings: _apiToolShortcutBindings(),
+      child: Focus(
+        autofocus: !widget.embedded,
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            key: const Key('api-tool-dialog'),
+            decoration: widget.embedded
+                ? BoxDecoration(
+                    color: AppCyberTheme.panelBackgroundStrong.withValues(
+                      alpha: 0.96,
+                    ),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: palette.cardBorder),
+                  )
+                : BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        AppCyberTheme.panelBackgroundStrong,
+                        AppCyberTheme.panelBackgroundStrong.withValues(
+                          alpha: 0.94,
+                        ),
+                        AppCyberTheme.panelBackgroundStrong,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: palette.dialogBorder),
+                    boxShadow: [
+                      BoxShadow(
+                        color: palette.dialogGlowColor,
+                        blurRadius: 38,
+                        spreadRadius: -8,
+                      ),
+                    ],
+                  ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                _buildHeader(context),
+                Expanded(child: _buildBody(context)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    if (widget.embedded) {
+      return Padding(padding: const EdgeInsets.all(10), child: core);
+    }
+
     final size = MediaQuery.sizeOf(context);
     final width = size.width < 760 ? size.width * 0.98 : size.width * 0.96;
     final height = size.height < 640 ? size.height * 0.98 : size.height * 0.94;
 
     return SafeArea(
       child: Center(
-        child: CallbackShortcuts(
-          bindings: _apiToolShortcutBindings(),
-          child: Focus(
-            autofocus: true,
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                key: const Key('api-tool-dialog'),
-                width: width,
-                height: height,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppCyberTheme.panelBackgroundStrong,
-                      AppCyberTheme.panelBackgroundStrong.withValues(
-                        alpha: 0.94,
-                      ),
-                      AppCyberTheme.panelBackgroundStrong,
-                    ],
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
-                    color: AppCyberTheme.palette.dialogBorder,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppCyberTheme.palette.dialogGlowColor,
-                      blurRadius: 38,
-                      spreadRadius: -8,
-                    ),
-                  ],
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  children: [
-                    _buildHeader(context),
-                    Expanded(child: _buildBody(context)),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+        child: SizedBox(width: width, height: height, child: core),
       ),
     );
   }

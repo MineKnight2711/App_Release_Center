@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:get/get.dart';
 import '../../analytics/feature_analytics_service.dart';
 import 'package:file_selector/file_selector.dart';
@@ -31,22 +33,35 @@ Future<void> showPlanStudio(
   BuildContext context, {
   String? projectPath,
   String? initialItemId,
-}) => Navigator.of(context).push<void>(
-  MaterialPageRoute(
-    builder: (_) => PlanStudioView(
-      initialProjectPath: projectPath,
-      initialItemId: initialItemId,
+}) {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool(
+      'planStudio',
+      planProject: projectPath,
+      planItemId: initialItemId,
+    );
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) => PlanStudioView(
+        initialProjectPath: projectPath,
+        initialItemId: initialItemId,
+      ),
     ),
-  ),
-);
+  );
+}
 
 enum BoardSort {
-  manual('Thủ công'),
-  due('Theo hạn'),
-  priority('Theo ưu tiên');
+  manual,
+  due,
+  priority;
 
-  const BoardSort(this.label);
-  final String label;
+  String get label => switch (this) {
+    BoardSort.manual => trBi('Thủ công', 'Manual'),
+    BoardSort.due => trBi('Theo hạn', 'By due'),
+    BoardSort.priority => trBi('Theo ưu tiên', 'By priority'),
+  };
 }
 
 class PlanStudioView extends StatefulWidget {
@@ -55,10 +70,14 @@ class PlanStudioView extends StatefulWidget {
     this.initialProjectPath,
     this.repository,
     this.initialItemId,
+    this.embedded = false,
+    this.onClose,
   });
   final String? initialItemId;
   final String? initialProjectPath;
   final PlanRepository? repository;
+  final bool embedded;
+  final VoidCallback? onClose;
   @override
   State<PlanStudioView> createState() => _PlanStudioViewState();
 }
@@ -81,6 +100,8 @@ class _PlanStudioViewState extends State<PlanStudioView> {
   Timer? ticker, clockTicker;
   StreamSubscription<void>? changes;
   PlanStudioRuntime? runtime;
+  Worker? _shellOpenWorker;
+
   @override
   void initState() {
     super.initState();
@@ -95,6 +116,26 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       if (mounted) setState(() {});
     });
     dragPosition.addListener(_dragChanged);
+    if (widget.embedded && Get.isRegistered<AppShellController>()) {
+      final shell = Get.find<AppShellController>();
+      _shellOpenWorker = ever<int>(shell.planOpenNonce, (_) {
+        unawaited(_applyShellOpenRequest(shell));
+      });
+    }
+  }
+
+  Future<void> _applyShellOpenRequest(AppShellController shell) async {
+    final controller = board;
+    if (controller == null || !mounted) return;
+    final itemId = shell.planInitialItemId.value;
+    if (itemId != null && itemId.isNotEmpty) {
+      final item = controller.items.where((i) => i.id == itemId).firstOrNull;
+      if (item != null) {
+        setState(() => projectId = item.projectId);
+        await _open(item);
+      }
+      shell.planInitialItemId.value = null;
+    }
   }
 
   Future<void> _init() async {
@@ -189,6 +230,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
 
   @override
   void dispose() {
+    _shellOpenWorker?.dispose();
     ticker?.cancel();
     dragPosition.removeListener(_dragChanged);
     dragPosition.dispose();
@@ -1237,9 +1279,9 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       'Plan Studio',
       style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
     );
-    final back = Navigator.of(context).canPop()
+    final back = !widget.embedded && Navigator.of(context).canPop()
         ? const BackButton()
-        : const SizedBox(width: 8);
+        : const SizedBox(width: 12);
     return Container(
       decoration: BoxDecoration(
         color: theme.appBarTheme.backgroundColor ?? scheme.surface,

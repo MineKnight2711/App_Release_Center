@@ -3,6 +3,10 @@ part of '../home_view.dart';
 bool _flowFinDialogVisible = false;
 
 Future<void> showFlowFinDialog(BuildContext context) async {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('flowFin');
+    return;
+  }
   if (_flowFinDialogVisible) return;
   _flowFinDialogVisible = true;
   try {
@@ -37,7 +41,10 @@ Future<void> showFlowFinDialog(BuildContext context) async {
 }
 
 class _FlowFinDialog extends StatefulWidget {
-  const _FlowFinDialog();
+  const _FlowFinDialog({this.embedded = false, this.onClose});
+
+  final bool embedded;
+  final VoidCallback? onClose;
 
   @override
   State<_FlowFinDialog> createState() => _FlowFinDialogState();
@@ -57,6 +64,27 @@ class _FlowFinDialogState extends State<_FlowFinDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final panel = _Panel(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _FlowFinHeader(onClose: widget.onClose),
+          const SizedBox(height: 12),
+          Expanded(
+            child: Obx(() {
+              if (!controller.isSignedIn) return const _FlowFinSignIn();
+              return const _FlowFinWorkspace();
+            }),
+          ),
+        ],
+      ),
+    );
+
+    if (widget.embedded) {
+      return Padding(padding: const EdgeInsets.all(10), child: panel);
+    }
+
     final media = MediaQuery.of(context);
     final width = (media.size.width * 0.94).clamp(360.0, 1280.0).toDouble();
     final height = (media.size.height * 0.9).clamp(420.0, 900.0).toDouble();
@@ -64,26 +92,7 @@ class _FlowFinDialogState extends State<_FlowFinDialog> {
     return Center(
       child: Material(
         color: Colors.transparent,
-        child: SizedBox(
-          width: width,
-          height: height,
-          child: _Panel(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const _FlowFinHeader(),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: Obx(() {
-                    if (!controller.isSignedIn) return const _FlowFinSignIn();
-                    return const _FlowFinWorkspace();
-                  }),
-                ),
-              ],
-            ),
-          ),
-        ),
+        child: SizedBox(width: width, height: height, child: panel),
       ),
     );
   }
@@ -116,14 +125,14 @@ extension _FlowFinTabMeta on _FlowFinTab {
 
   String get label {
     return switch (this) {
-      _FlowFinTab.overview => 'Tổng quan',
-      _FlowFinTab.transactions => 'Giao dịch',
-      _FlowFinTab.accounts => 'Ví & danh mục',
-      _FlowFinTab.budgets => 'Ngân sách',
-      _FlowFinTab.statistics => 'Thống kê',
-      _FlowFinTab.reconcile => 'Đối soát',
-      _FlowFinTab.imports => 'Nhập liệu',
-      _FlowFinTab.settings => 'Cài đặt',
+      _FlowFinTab.overview => trBi('Tổng quan', 'Overview'),
+      _FlowFinTab.transactions => trBi('Giao dịch', 'Transactions'),
+      _FlowFinTab.accounts => trBi('Ví & danh mục', 'Wallets & categories'),
+      _FlowFinTab.budgets => trBi('Ngân sách', 'Budgets'),
+      _FlowFinTab.statistics => trBi('Thống kê', 'Statistics'),
+      _FlowFinTab.reconcile => trBi('Đối soát', 'Reconcile'),
+      _FlowFinTab.imports => trBi('Nhập liệu', 'Imports'),
+      _FlowFinTab.settings => tr('common.settings'),
     };
   }
 }
@@ -228,7 +237,9 @@ class _FlowFinWorkspaceState extends State<_FlowFinWorkspace>
 }
 
 class _FlowFinHeader extends StatelessWidget {
-  const _FlowFinHeader();
+  const _FlowFinHeader({this.onClose});
+
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -282,7 +293,13 @@ class _FlowFinHeader extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: 'Đóng',
-                  onPressed: () => Navigator.of(context).maybePop(),
+                  onPressed: () {
+                    if (onClose != null) {
+                      onClose!();
+                    } else {
+                      Navigator.of(context).maybePop();
+                    }
+                  },
                   icon: const Icon(Icons.close),
                 ),
               ],

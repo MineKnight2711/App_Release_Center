@@ -1,50 +1,119 @@
+import 'dart:io';
+
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
+import '../../mobile_cleaner/controllers/mobile_cleaner_controller.dart';
+import '../../mobile_cleaner/views/mobile_cleaner_pane.dart';
 import '../../shared/module_widgets.dart';
 import '../controllers/disk_cleaner_controller.dart';
 import '../models/cleaner_item.dart';
 
-/// Opens the disk cleaner as a full page over the shell.
-Future<void> showDiskCleaner(BuildContext context) => Navigator.of(
-  context,
-).push<void>(MaterialPageRoute(builder: (_) => const DiskCleanerView()));
+/// Which top-level tab [DiskCleanerView] opens on.
+enum DiskCleanerTab { computer, mobile }
 
-/// Scans a developer's Mac for rebuildable build output and caches, and
-/// deletes what the user ticks after one confirmation.
+/// Opens the unified disk & mobile storage cleaner as a full page over the shell.
+Future<void> showDiskCleaner(
+  BuildContext context, {
+  DiskCleanerTab? initialTab,
+}) {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool(
+      'diskCleaner',
+      diskCleanerTab: initialTab?.index,
+    );
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(builder: (_) => DiskCleanerView(initialTab: initialTab)),
+  );
+}
+
+/// Scans a developer's Mac for rebuildable build output and caches, and cleans
+/// connected Android (v1) / iOS (v2) devices in a second unified tab.
 class DiskCleanerView extends StatefulWidget {
-  const DiskCleanerView({super.key, this.controller});
+  const DiskCleanerView({
+    super.key,
+    this.controller,
+    this.mobileController,
+    this.initialTab,
+    this.embedded = false,
+  });
 
   /// Injected by the tests; left null the page builds its own.
   final DiskCleanerController? controller;
+
+  /// Optional mobile cleaner controller injected by tests.
+  final MobileCleanerController? mobileController;
+
+  /// Which tab to focus initially. Defaults to [DiskCleanerTab.computer] on
+  /// macOS (or when a computer [controller] is injected), and
+  /// [DiskCleanerTab.mobile] on Windows/Linux.
+  final DiskCleanerTab? initialTab;
+
+  /// True when hosted directly inside the desktop workspace frame.
+  final bool embedded;
 
   @override
   State<DiskCleanerView> createState() => _DiskCleanerViewState();
 }
 
-class _DiskCleanerViewState extends State<DiskCleanerView> {
+class _DiskCleanerViewState extends State<DiskCleanerView>
+    with SingleTickerProviderStateMixin {
   late final DiskCleanerController _controller =
       widget.controller ?? DiskCleanerController();
   late final bool _ownsController = widget.controller == null;
+  late final MobileCleanerController _mobileController =
+      widget.mobileController ?? MobileCleanerController();
+  late final bool _ownsMobileController = widget.mobileController == null;
+  late final TabController _tabController;
   final _rootsField = TextEditingController();
   final Set<CleanerGroup> _collapsed = {
     for (final g in CleanerGroup.values)
       if (g.collapsedByDefault) g,
   };
   bool _showLog = false;
+  Worker? _shellTabWorker;
+
+  bool get _computerSupported => widget.controller != null || Platform.isMacOS;
 
   @override
   void initState() {
     super.initState();
-    _controller.load().then((_) {
-      if (mounted) _rootsField.text = _controller.rootsText;
-    });
+    final startTab =
+        widget.initialTab ??
+        (_computerSupported ? DiskCleanerTab.computer : DiskCleanerTab.mobile);
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: startTab.index,
+    );
+    if (widget.embedded && Get.isRegistered<AppShellController>()) {
+      final shell = Get.find<AppShellController>();
+      _shellTabWorker = ever<int>(shell.diskCleanerOpenNonce, (_) {
+        final idx = shell.diskCleanerInitialTab.value.clamp(0, 1);
+        if (mounted && _tabController.index != idx) {
+          _tabController.animateTo(idx);
+        }
+      });
+    }
+    if (_computerSupported) {
+      _controller.load().then((_) {
+        if (mounted) _rootsField.text = _controller.rootsText;
+      });
+    }
   }
 
   @override
   void dispose() {
+    _shellTabWorker?.dispose();
+    _tabController.dispose();
     _rootsField.dispose();
     if (_ownsController) _controller.dispose();
+    if (_ownsMobileController) _mobileController.dispose();
     super.dispose();
   }
 
@@ -87,11 +156,12 @@ class _DiskCleanerViewState extends State<DiskCleanerView> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _controller,
+      listenable: Listenable.merge([_controller, _mobileController]),
       builder: (context, _) {
         final c = _controller;
+        final anyBusy = c.running || _mobileController.busy;
         return PopScope(
-          canPop: !c.running,
+          canPop: !anyBusy,
           onPopInvokedWithResult: (didPop, _) async {
             if (didPop || !mounted) return;
             final navigator = Navigator.of(context);
@@ -99,7 +169,47 @@ class _DiskCleanerViewState extends State<DiskCleanerView> {
           },
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('Dọn ổ cứng'),
+              automaticallyImplyLeading: !widget.embedded,
+              title: Text(tr('tools.disk_cleaner_title')),
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(44),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SizedBox(
+                      height: 36,
+                      child: TabBar(
+                        controller: _tabController,
+                        isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        tabs: [
+                          Tab(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.computer_outlined, size: 16),
+                                const SizedBox(width: 6),
+                                Text(trBi('Máy tính', 'Computer')),
+                              ],
+                            ),
+                          ),
+                          Tab(
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.smartphone_outlined, size: 16),
+                                const SizedBox(width: 6),
+                                Text(trBi('Thiết bị di động', 'Mobile Device')),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               actions: [
                 TextButton.icon(
                   onPressed: () => setState(() => _showLog = !_showLog),
@@ -109,16 +219,35 @@ class _DiskCleanerViewState extends State<DiskCleanerView> {
                         : Icons.terminal_rounded,
                     size: 18,
                   ),
-                  label: const Text('Nhật ký'),
+                  label: Text(trBi('Nhật ký', 'Log')),
                 ),
                 const SizedBox(width: 12),
               ],
             ),
-            body: Column(
+            body: TabBarView(
+              controller: _tabController,
+              physics: const NeverScrollableScrollPhysics(),
               children: [
-                Expanded(child: _buildList(context)),
-                if (_showLog) _LogPanel(lines: c.logLines),
-                _ActionBar(controller: c, onClean: _confirmClean),
+                _computerSupported
+                    ? Column(
+                        children: [
+                          Expanded(child: _buildList(context)),
+                          if (_showLog) _LogPanel(lines: c.logLines),
+                          _ActionBar(controller: c, onClean: _confirmClean),
+                        ],
+                      )
+                    : _ComputerUnsupportedPane(
+                        onSwitchToMobile: () => _tabController.animateTo(
+                          DiskCleanerTab.mobile.index,
+                        ),
+                      ),
+                MobileCleanerPane(
+                  controller: _mobileController,
+                  showLog: _showLog,
+                  onRequestShowLog: () {
+                    if (!_showLog && mounted) setState(() => _showLog = true);
+                  },
+                ),
               ],
             ),
           ),
@@ -148,8 +277,11 @@ class _DiskCleanerViewState extends State<DiskCleanerView> {
           child: Center(
             child: Text(
               c.running
-                  ? 'Đang quét…'
-                  : 'Chưa có kết quả. Bấm "Quét" để bắt đầu.',
+                  ? trBi('Đang quét…', 'Scanning…')
+                  : trBi(
+                      'Chưa có kết quả. Bấm "Quét" để bắt đầu.',
+                      'No results yet. Click "Scan" to start.',
+                    ),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -873,6 +1005,57 @@ class _ConfirmCleanDialog extends StatelessWidget {
           child: const Text('Xoá vĩnh viễn'),
         ),
       ],
+    );
+  }
+}
+
+class _ComputerUnsupportedPane extends StatelessWidget {
+  const _ComputerUnsupportedPane({required this.onSwitchToMobile});
+
+  final VoidCallback onSwitchToMobile;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ModuleCard(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.computer_outlined,
+                  size: 40,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Dọn ổ cứng cục bộ hiện hỗ trợ macOS',
+                  style: theme.textTheme.titleMedium,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Trên Windows, bạn có thể dùng ngay tab "Thiết bị di động" '
+                  'để dọn bộ nhớ điện thoại Android qua USB hoặc ADB Wi-Fi.',
+                  style: theme.textTheme.bodySmall,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: onSwitchToMobile,
+                  icon: const Icon(Icons.smartphone_outlined, size: 18),
+                  label: const Text('Chuyển sang Thiết bị di động'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

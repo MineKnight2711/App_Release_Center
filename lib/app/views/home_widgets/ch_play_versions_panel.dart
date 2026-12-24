@@ -65,12 +65,15 @@ class _StoreVersionsPanel extends GetView<HomeController> {
                   );
                 }
 
+                final isClay = AppCyberTheme.palette.isClay;
                 return ListView(
-                  padding: EdgeInsets.zero,
+                  padding: isClay
+                      ? const EdgeInsets.fromLTRB(3, 3, 3, 6)
+                      : EdgeInsets.zero,
                   children: [
                     for (final card in cards) ...[
                       card,
-                      const SizedBox(height: 8),
+                      SizedBox(height: isClay ? 10 : 8),
                     ],
                   ],
                 );
@@ -281,7 +284,7 @@ class _StoreVersionsSetupPrompt extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'Dùng trình thiết lập dự án để thêm CH Play hoặc App Store rồi kiểm tra phiên bản.',
+            tr('store.no_stores_hint'),
             style: AppCyberTheme.uiTextStyle(
               size: 11.2,
               color: AppCyberTheme.textMuted,
@@ -368,85 +371,200 @@ Future<void> _showStoreProjectError(
   );
 }
 
-class _StoreVersionMetric extends StatelessWidget {
-  const _StoreVersionMetric({
-    required this.icon,
+class _StoreVersionCell {
+  const _StoreVersionCell({
     required this.label,
     required this.value,
-    this.highlighted = false,
+    this.valueColor,
   });
 
-  final IconData icon;
   final String label;
   final String value;
-  final bool highlighted;
+  final Color? valueColor;
+}
+
+/// Content-hugging version comparison strip replacing oversized Expanded boxes.
+class _StoreVersionStrip extends StatelessWidget {
+  const _StoreVersionStrip({required this.cells});
+
+  final List<_StoreVersionCell> cells;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
-    final borderColor = highlighted
-        ? (palette.hasGlow
-              ? palette.accent.withValues(alpha: 0.75)
-              : palette.accentBorder)
-        : (palette.hasGlow
-              ? palette.accent.withValues(alpha: 0.25)
-              : palette.line);
-    final backgroundColor = highlighted
-        ? (palette.hasGlow
-              ? palette.accent.withValues(alpha: 0.12)
-              : palette.accentSoft)
-        : (palette.hasGlow
-              ? palette.panelStrong.withValues(alpha: 0.62)
-              : (palette.isDark
-                    ? palette.panelStrong
-                    : palette.panelStrong.withValues(alpha: 0.62)));
-    final iconColor = highlighted
-        ? (palette.hasGlow ? palette.accentAlt : palette.accentBorder)
-        : palette.textMuted;
-
     return Container(
-      constraints: const BoxConstraints(minHeight: 44),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: borderColor),
+        color: palette.isClay
+            ? palette.clayWell
+            : (palette.isGlass
+                ? AppCyberTheme.glassWellFill(palette)
+                : palette.panelStrong.withValues(
+                    alpha: palette.isDark ? 0.85 : 0.72,
+                  )),
+        borderRadius: BorderRadius.circular(
+          palette.isClay ? 13 : (palette.isGlass ? 11 : 8),
+        ),
+        border: palette.isClay
+            ? null
+            : Border.all(
+                color: palette.isGlass
+                    ? palette.glassRimTop.withValues(
+                        alpha: palette.isDark ? 0.22 : 0.75,
+                      )
+                    : palette.line,
+              ),
       ),
-      child: Row(
-        children: [
-          Icon(icon, size: 14, color: iconColor),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppCyberTheme.dataTextStyle(
-                    size: 9.8,
-                    color: AppCyberTheme.textMuted,
-                    weight: FontWeight.w700,
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: IntrinsicHeight(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < cells.length; i++) ...[
+                if (i > 0)
+                  Container(
+                    width: 1,
+                    margin: const EdgeInsets.symmetric(horizontal: 10),
+                    color: palette.line.withValues(alpha: 0.75),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppCyberTheme.dataTextStyle(
-                    size: 11.5,
-                    color: AppCyberTheme.textPrimary,
-                    weight: FontWeight.w900,
-                  ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      cells[i].label,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 10.2,
+                        color: AppCyberTheme.textMuted,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      cells[i].value,
+                      style: AppCyberTheme.dataTextStyle(
+                        size: 12.6,
+                        color:
+                            cells[i].valueColor ??
+                            (cells[i].value == '-'
+                                ? AppCyberTheme.textMuted
+                                : AppCyberTheme.textPrimary),
+                        weight: FontWeight.w800,
+                      ).copyWith(
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StoreStatusBadge extends StatelessWidget {
+  const _StoreStatusBadge({
+    required this.icon,
+    required this.label,
+    required this.tone,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: tone.withValues(alpha: palette.isClay ? 0.16 : 0.14),
+        borderRadius: BorderRadius.circular(999),
+        border: palette.isClay
+            ? null
+            : Border.all(color: tone.withValues(alpha: 0.45)),
+        boxShadow: palette.isClay
+            ? [
+                BoxShadow(
+                  color: tone.withValues(alpha: palette.isDark ? 0.24 : 0.16),
+                  blurRadius: 10,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : const [],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: tone),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppCyberTheme.uiTextStyle(
+                size: 11.2,
+                color: tone,
+                weight: FontWeight.w700,
+              ),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class _StoreDangerDeleteButton extends StatelessWidget {
+  const _StoreDangerDeleteButton({
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 1,
+          height: 22,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: palette.line.withValues(alpha: 0.7),
+        ),
+        Tooltip(
+          message: tooltip,
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: OutlinedButton(
+              onPressed: onPressed,
+              style: OutlinedButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(36, 36),
+                foregroundColor: palette.danger,
+                side: BorderSide(
+                  color: onPressed == null
+                      ? palette.line.withValues(alpha: 0.5)
+                      : palette.danger.withValues(alpha: 0.42),
+                ),
+              ),
+              child: const Icon(Icons.delete_outline, size: 17),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -503,9 +621,22 @@ class _ChPlayProjectCard extends GetView<HomeController> {
   final ChPlayProject project;
   final bool compact;
 
+  Color _statusTone(ChPlayComparisonStatus status, AppPalette palette) {
+    return switch (status) {
+      ChPlayComparisonStatus.upToDate => palette.success,
+      ChPlayComparisonStatus.localAhead ||
+      ChPlayComparisonStatus.localBehind => palette.warning,
+      ChPlayComparisonStatus.failed ||
+      ChPlayComparisonStatus.missingCredentials ||
+      ChPlayComparisonStatus.missingLocalVersion => palette.danger,
+      ChPlayComparisonStatus.notChecked => palette.textMuted,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     return Obx(() {
+      AppLocaleService.currentLanguage;
       final currentSnapshot =
           controller.chPlaySnapshots[project.id] ??
           const ChPlayVersionSnapshot();
@@ -515,137 +646,275 @@ class _ChPlayProjectCard extends GetView<HomeController> {
         return _buildCompact(context, currentSnapshot, isRefreshing);
       }
 
+      final palette = AppCyberTheme.palette;
+      final tone = _statusTone(currentSnapshot.status, palette);
+      final localColor = switch (currentSnapshot.status) {
+        ChPlayComparisonStatus.upToDate => palette.success,
+        ChPlayComparisonStatus.localAhead => palette.warning,
+        _ => null,
+      };
+      final appIdText = project.applicationId.isEmpty
+          ? trBi('Chưa có app ID', 'No app ID')
+          : project.applicationId;
+      final footerParts = <String>[
+        project.hasSavedGooglePlayJson
+            ? tr('store.json_saved')
+            : trBi('Chưa lưu JSON', 'No JSON saved'),
+        if (project.hasSavedSigningCredentials) tr('store.signing_key'),
+        _formatCheckedAt(currentSnapshot.lastCheckedAt),
+      ];
+
       return KeyedSubtree(
         key: Key('store-version-chplay-${project.id}'),
         child: _HudCardShell(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
           active: isRefreshing,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final headerLeft = Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: AppCyberTheme.palette.successSoft,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: AppCyberTheme.palette.successBorder,
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: palette.isClay
+                        ? BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color.alphaBlend(
+                                  Colors.white.withValues(alpha: 0.12),
+                                  palette.success,
+                                ),
+                                palette.success,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            boxShadow: [
+                              BoxShadow(
+                                color: palette.success.withValues(
+                                  alpha: palette.isDark ? 0.28 : 0.24,
+                                ),
+                                blurRadius: 8,
+                                spreadRadius: -2,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                          )
+                        : (palette.isGlass
+                            ? BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    palette.success.withValues(
+                                      alpha: palette.isDark ? 0.34 : 0.24,
+                                    ),
+                                    palette.success.withValues(
+                                      alpha: palette.isDark ? 0.16 : 0.10,
+                                    ),
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: palette.success.withValues(
+                                    alpha: palette.isDark ? 0.55 : 0.45,
+                                  ),
+                                ),
+                              )
+                            : BoxDecoration(
+                                color: palette.successSoft,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: palette.successBorder,
+                                ),
+                              )),
+                    child: CustomPaint(
+                      foregroundPainter: palette.isClay
+                          ? ClayInnerRimPainter(
+                              radius: 10,
+                              highlightColor: Colors.white.withValues(
+                                alpha: 0.32,
+                              ),
+                              shadowColor: Colors.black.withValues(alpha: 0.18),
+                              depth: 0.38,
+                            )
+                          : null,
+                      child: Center(
+                        child: Icon(
+                          Icons.android_rounded,
+                          size: 19,
+                          color: palette.isClay
+                              ? Colors.white
+                              : palette.success,
+                        ),
                       ),
                     ),
-                    child: Icon(
-                      Icons.android_outlined,
-                      size: 17,
-                      color: AppCyberTheme.palette.hasGlow
-                          ? AppCyberTheme.palette.success
-                          : AppCyberTheme.palette.textMuted,
-                    ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
+                  const SizedBox(width: 10),
+                  Flexible(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           project.name == p.basename(project.path)
                               ? 'CH Play'
-                              : 'CH Play - ${project.name}',
+                              : 'CH Play · ${project.name}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 12,
+                          style: AppCyberTheme.uiTextStyle(
+                            size: 13,
                             color: AppCyberTheme.textPrimary,
                             weight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          project.applicationId.isEmpty
-                              ? 'Chưa có app ID'
-                              : project.applicationId,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 10.5,
-                            color: AppCyberTheme.textMuted,
-                          ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                appIdText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.dataTextStyle(
+                                  size: 10.8,
+                                  color: AppCyberTheme.textMuted,
+                                ),
+                              ),
+                            ),
+                            Flexible(
+                              child: Text(
+                                ' · ${project.track}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.dataTextStyle(
+                                  size: 10.6,
+                                  color: AppCyberTheme.textMuted.withValues(
+                                    alpha: 0.78,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _ChPlayProjectActions(project: project),
                 ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _StoreVersionMetric(
-                      icon: Icons.sell_outlined,
-                      label: 'Ở máy',
-                      value: currentSnapshot.localDisplay,
-                      highlighted: true,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: _StoreVersionMetric(
-                      icon: Icons.storefront_outlined,
-                      label: 'Trên store',
-                      value: currentSnapshot.storeDisplay,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 7),
-              Wrap(
-                spacing: 6,
+              );
+
+              final versionAndStatus = Wrap(
+                spacing: 8,
                 runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _MetaChip(icon: Icons.flag_outlined, label: project.track),
-                  _MetaChip(
+                  _StoreVersionStrip(
+                    cells: [
+                      _StoreVersionCell(
+                        label: tr('store.local_version'),
+                        value: currentSnapshot.localDisplay,
+                        valueColor: localColor,
+                      ),
+                      _StoreVersionCell(
+                        label: tr('store.on_store'),
+                        value: currentSnapshot.storeDisplay,
+                      ),
+                    ],
+                  ),
+                  _StoreStatusBadge(
                     icon: _chPlayStatusIcon(currentSnapshot.status),
                     label: _chPlayStatusLabel(currentSnapshot.status),
-                    highlighted:
-                        currentSnapshot.status ==
-                        ChPlayComparisonStatus.upToDate,
+                    tone: tone,
                   ),
-                  _MetaChip(
-                    icon: Icons.schedule_outlined,
-                    label: _formatCheckedAt(currentSnapshot.lastCheckedAt),
-                  ),
-                  _MetaChip(
-                    icon: project.hasSavedGooglePlayJson
-                        ? Icons.lock_outlined
-                        : Icons.lock_open_outlined,
-                    label: project.hasSavedGooglePlayJson
-                        ? 'JSON đã lưu an toàn'
-                        : 'Chưa lưu JSON',
-                  ),
-                  if (project.hasSavedSigningCredentials)
-                    const _MetaChip(
-                      icon: Icons.vpn_key_outlined,
-                      label: 'Key ký',
-                    ),
                 ],
-              ),
-              if (currentSnapshot.message.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  currentSnapshot.message,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppCyberTheme.dataTextStyle(
-                    size: 10.8,
-                    color: AppCyberTheme.textMuted,
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: headerLeft,
+                        ),
+                        versionAndStatus,
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ],
+                  if (currentSnapshot.message.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      currentSnapshot.message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 11.2,
+                        color: AppCyberTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Divider(
+                    height: 1,
+                    color: palette.line.withValues(
+                      alpha: palette.isClay ? 0.32 : 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 9),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              project.hasSavedGooglePlayJson
+                                  ? Icons.lock_outlined
+                                  : Icons.lock_open_outlined,
+                              size: 13.5,
+                              color: project.hasSavedGooglePlayJson
+                                  ? palette.success
+                                  : AppCyberTheme.textMuted,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                footerParts.join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.uiTextStyle(
+                                  size: 11.2,
+                                  color: AppCyberTheme.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        _ChPlayProjectActions(project: project),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       );
@@ -675,9 +944,7 @@ class _ChPlayProjectCard extends GetView<HomeController> {
               child: Icon(
                 Icons.android_outlined,
                 size: 16,
-                color: AppCyberTheme.palette.hasGlow
-                    ? AppCyberTheme.palette.success
-                    : AppCyberTheme.palette.textMuted,
+                color: AppCyberTheme.palette.success,
               ),
             ),
             const SizedBox(width: 7),
@@ -745,7 +1012,7 @@ class _ChPlayProjectActions extends GetView<HomeController> {
             IconButton(
               tooltip: 'Làm mới',
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               padding: EdgeInsets.zero,
               onPressed: isRunning || isRefreshing
                   ? null
@@ -758,19 +1025,21 @@ class _ChPlayProjectActions extends GetView<HomeController> {
                     )
                   : const Icon(Icons.refresh_outlined, size: 18),
             ),
+            const SizedBox(width: 4),
             IconButton(
               tooltip: 'Thông tin đăng nhập',
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               padding: EdgeInsets.zero,
               onPressed: () => _showChPlayCredentialsDialog(context, project),
               icon: const Icon(Icons.vpn_key_outlined, size: 18),
             ),
+            const SizedBox(width: 4),
             PopupMenuButton<String>(
               tooltip: 'Thêm',
               icon: const Icon(Icons.more_horiz, size: 18),
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               onSelected: (value) {
                 if (value == 'edit') {
                   unawaited(_editChPlayProject(context, project));
@@ -790,50 +1059,58 @@ class _ChPlayProjectActions extends GetView<HomeController> {
           ],
         );
       }
-      return Row(
-        mainAxisSize: MainAxisSize.min,
+
+      final buttonStyle = OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+        visualDensity: VisualDensity.standard,
+      );
+
+      return Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          IconButton(
-            tooltip: 'Làm mới',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: isRunning || isRefreshing
-                ? null
-                : () => controller.refreshChPlayProject(project),
-            icon: isRefreshing
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh_outlined),
+          Tooltip(
+            message: 'Làm mới',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: isRunning || isRefreshing
+                  ? null
+                  : () => controller.refreshChPlayProject(project),
+              icon: isRefreshing
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh_outlined, size: 16),
+              label: const Text('Làm mới'),
+            ),
           ),
-          IconButton(
-            tooltip: 'Sửa dự án',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: () => _editChPlayProject(context, project),
-            icon: const Icon(Icons.edit_outlined),
+          Tooltip(
+            message: 'Thông tin đăng nhập',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: () => _showChPlayCredentialsDialog(context, project),
+              icon: const Icon(Icons.vpn_key_outlined, size: 16),
+              label: const Text('Key'),
+            ),
           ),
-          IconButton(
-            tooltip: 'Thông tin đăng nhập',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: () => _showChPlayCredentialsDialog(context, project),
-            icon: const Icon(Icons.vpn_key_outlined),
+          Tooltip(
+            message: 'Sửa dự án',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: () => _editChPlayProject(context, project),
+              icon: const Icon(Icons.edit_outlined, size: 16),
+              label: const Text('Sửa'),
+            ),
           ),
-          IconButton(
+          _StoreDangerDeleteButton(
             tooltip: 'Xoá dự án',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
             onPressed: isRunning
                 ? null
                 : () => _confirmDeleteChPlayProject(context, project),
-            icon: const Icon(Icons.delete_outline),
           ),
         ],
       );
@@ -889,6 +1166,19 @@ class _AppStoreProjectCard extends GetView<HomeController> {
   final AppStoreProject project;
   final bool compact;
 
+  Color _statusTone(AppStoreComparisonStatus status, AppPalette palette) {
+    return switch (status) {
+      AppStoreComparisonStatus.upToDate => palette.success,
+      AppStoreComparisonStatus.localAhead ||
+      AppStoreComparisonStatus.localBehind => palette.warning,
+      AppStoreComparisonStatus.failed ||
+      AppStoreComparisonStatus.missingCredentials ||
+      AppStoreComparisonStatus.missingBundleId ||
+      AppStoreComparisonStatus.missingLocalVersion => palette.danger,
+      AppStoreComparisonStatus.notChecked => palette.textMuted,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     return Obx(() {
@@ -901,158 +1191,280 @@ class _AppStoreProjectCard extends GetView<HomeController> {
         return _buildCompact(context, currentSnapshot, isRefreshing);
       }
 
+      final palette = AppCyberTheme.palette;
+      final tone = _statusTone(currentSnapshot.status, palette);
+      final localColor = switch (currentSnapshot.status) {
+        AppStoreComparisonStatus.upToDate => palette.success,
+        AppStoreComparisonStatus.localAhead => palette.warning,
+        _ => null,
+      };
+      final bundleIdText = project.bundleId.isEmpty
+          ? 'Chưa có bundle ID'
+          : project.bundleId;
+      final extraTags = <String>[
+        project.platform,
+        if (project.hasSavedTeamId) 'Team ID',
+        if (project.inHouse) 'In-house',
+      ];
+      final footerParts = <String>[
+        project.hasSavedRequiredCredentials ? 'API key đã lưu' : 'Chưa lưu key',
+        if (currentSnapshot.appStoreState != null)
+          currentSnapshot.appStoreState!,
+        _formatCheckedAt(currentSnapshot.lastCheckedAt),
+      ];
+
       return KeyedSubtree(
         key: Key('store-version-appstore-${project.id}'),
         child: _HudCardShell(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
           active: isRefreshing,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final headerLeft = Row(
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 30,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: AppCyberTheme.palette.infoSoft,
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: AppCyberTheme.palette.infoBorder,
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: palette.isClay
+                        ? BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color.alphaBlend(
+                                  Colors.white.withValues(alpha: 0.12),
+                                  palette.info,
+                                ),
+                                palette.info,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            boxShadow: [
+                              BoxShadow(
+                                color: palette.info.withValues(
+                                  alpha: palette.isDark ? 0.3 : 0.24,
+                                ),
+                                blurRadius: 8,
+                                spreadRadius: -2,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                          )
+                        : (palette.isGlass
+                            ? BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    palette.info.withValues(
+                                      alpha: palette.isDark ? 0.36 : 0.24,
+                                    ),
+                                    palette.info.withValues(
+                                      alpha: palette.isDark ? 0.16 : 0.10,
+                                    ),
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: palette.info.withValues(
+                                    alpha: palette.isDark ? 0.55 : 0.45,
+                                  ),
+                                ),
+                              )
+                            : BoxDecoration(
+                                color: palette.infoSoft,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: palette.infoBorder),
+                              )),
+                    child: CustomPaint(
+                      foregroundPainter: palette.isClay
+                          ? ClayInnerRimPainter(
+                              radius: 10,
+                              highlightColor: Colors.white.withValues(
+                                alpha: 0.32,
+                              ),
+                              shadowColor: Colors.black.withValues(alpha: 0.18),
+                              depth: 0.38,
+                            )
+                          : null,
+                      child: Center(
+                        child: Icon(
+                          Icons.phone_iphone_rounded,
+                          size: 19,
+                          color: palette.isClay ? Colors.white : palette.info,
+                        ),
                       ),
                     ),
-                    child: Icon(
-                      Icons.phone_iphone_outlined,
-                      size: 17,
-                      color: AppCyberTheme.palette.hasGlow
-                          ? AppCyberTheme.palette.info
-                          : AppCyberTheme.palette.textMuted,
-                    ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
+                  const SizedBox(width: 10),
+                  Flexible(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
                           project.name == p.basename(project.path)
                               ? 'App Store'
-                              : 'App Store - ${project.name}',
+                              : 'App Store · ${project.name}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 12,
+                          style: AppCyberTheme.uiTextStyle(
+                            size: 13,
                             color: AppCyberTheme.textPrimary,
                             weight: FontWeight.w800,
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          project.bundleId.isEmpty
-                              ? 'Chưa có bundle ID'
-                              : project.bundleId,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 10.5,
-                            color: AppCyberTheme.textMuted,
-                          ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                bundleIdText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.dataTextStyle(
+                                  size: 10.8,
+                                  color: AppCyberTheme.textMuted,
+                                ),
+                              ),
+                            ),
+                            if (extraTags.isNotEmpty)
+                              Flexible(
+                                child: Text(
+                                  ' · ${extraTags.join(' · ')}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: AppCyberTheme.dataTextStyle(
+                                    size: 10.6,
+                                    color: AppCyberTheme.textMuted.withValues(
+                                      alpha: 0.78,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _AppStoreProjectActions(project: project),
                 ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: _StoreVersionMetric(
-                      icon: Icons.sell_outlined,
-                      label: 'Ở máy',
-                      value: currentSnapshot.localDisplay,
-                      highlighted: true,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: _StoreVersionMetric(
-                      icon: Icons.flight_takeoff_outlined,
-                      label: 'TestFlight',
-                      value: currentSnapshot.testFlightDisplay,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: _StoreVersionMetric(
-                      icon: Icons.storefront_outlined,
-                      label: 'App Store',
-                      value: currentSnapshot.liveVersion ?? '-',
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 7),
-              Wrap(
-                spacing: 6,
+              );
+
+              final versionAndStatus = Wrap(
+                spacing: 8,
                 runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _MetaChip(
-                    icon: Icons.phone_iphone_outlined,
-                    label: project.platform,
+                  _StoreVersionStrip(
+                    cells: [
+                      _StoreVersionCell(
+                        label: tr('store.local_version'),
+                        value: currentSnapshot.localDisplay,
+                        valueColor: localColor,
+                      ),
+                      _StoreVersionCell(
+                        label: 'TestFlight',
+                        value: currentSnapshot.testFlightDisplay,
+                      ),
+                      _StoreVersionCell(
+                        label: 'App Store',
+                        value: currentSnapshot.liveVersion ?? '-',
+                      ),
+                    ],
                   ),
-                  _MetaChip(
+                  _StoreStatusBadge(
                     icon: _appStoreStatusIcon(currentSnapshot.status),
                     label: _appStoreStatusLabel(currentSnapshot.status),
-                    highlighted:
-                        currentSnapshot.status ==
-                        AppStoreComparisonStatus.upToDate,
+                    tone: tone,
                   ),
-                  _MetaChip(
-                    icon: Icons.schedule_outlined,
-                    label: _formatCheckedAt(currentSnapshot.lastCheckedAt),
-                  ),
-                  _MetaChip(
-                    icon: project.hasSavedRequiredCredentials
-                        ? Icons.lock_outlined
-                        : Icons.lock_open_outlined,
-                    label: project.hasSavedRequiredCredentials
-                        ? 'API key đã lưu an toàn'
-                        : 'Chưa lưu key',
-                  ),
-                  if (project.hasSavedTeamId)
-                    const _MetaChip(
-                      icon: Icons.groups_2_outlined,
-                      label: 'Team ID',
-                    ),
-                  if (project.inHouse)
-                    const _MetaChip(
-                      icon: Icons.business_outlined,
-                      label: 'In-house',
-                    ),
-                  if (currentSnapshot.appStoreState != null)
-                    _MetaChip(
-                      icon: Icons.rate_review_outlined,
-                      label: currentSnapshot.appStoreState!,
-                    ),
                 ],
-              ),
-              if (currentSnapshot.message.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  currentSnapshot.message,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppCyberTheme.dataTextStyle(
-                    size: 10.8,
-                    color: AppCyberTheme.textMuted,
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: headerLeft,
+                        ),
+                        versionAndStatus,
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ],
+                  if (currentSnapshot.message.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      currentSnapshot.message,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 11.2,
+                        color: AppCyberTheme.textMuted,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Divider(
+                    height: 1,
+                    color: palette.line.withValues(
+                      alpha: palette.isClay ? 0.32 : 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 9),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              project.hasSavedRequiredCredentials
+                                  ? Icons.lock_outlined
+                                  : Icons.lock_open_outlined,
+                              size: 13.5,
+                              color: project.hasSavedRequiredCredentials
+                                  ? palette.info
+                                  : AppCyberTheme.textMuted,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                footerParts.join(' · '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.uiTextStyle(
+                                  size: 11.2,
+                                  color: AppCyberTheme.textMuted,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        _AppStoreProjectActions(project: project),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ),
       );
@@ -1082,9 +1494,7 @@ class _AppStoreProjectCard extends GetView<HomeController> {
               child: Icon(
                 Icons.phone_iphone_outlined,
                 size: 16,
-                color: AppCyberTheme.palette.hasGlow
-                    ? AppCyberTheme.palette.info
-                    : AppCyberTheme.palette.textMuted,
+                color: AppCyberTheme.palette.info,
               ),
             ),
             const SizedBox(width: 7),
@@ -1152,17 +1562,18 @@ class _AppStoreProjectActions extends GetView<HomeController> {
             IconButton(
               tooltip: 'Release TestFlight / App Store',
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               padding: EdgeInsets.zero,
               onPressed: isRunning
                   ? null
                   : () => showIosReleaseDialog(context, controller, project),
               icon: const Icon(Icons.rocket_launch_outlined, size: 18),
             ),
+            const SizedBox(width: 4),
             IconButton(
               tooltip: 'Làm mới',
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               padding: EdgeInsets.zero,
               onPressed: isRunning || isRefreshing
                   ? null
@@ -1175,19 +1586,21 @@ class _AppStoreProjectActions extends GetView<HomeController> {
                     )
                   : const Icon(Icons.refresh_outlined, size: 18),
             ),
+            const SizedBox(width: 4),
             IconButton(
               tooltip: 'Thông tin đăng nhập',
               visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               padding: EdgeInsets.zero,
               onPressed: () => _showAppStoreCredentialsDialog(context, project),
               icon: const Icon(Icons.vpn_key_outlined, size: 18),
             ),
+            const SizedBox(width: 4),
             PopupMenuButton<String>(
               tooltip: 'Thêm',
               icon: const Icon(Icons.more_horiz, size: 18),
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
               onSelected: (value) {
                 if (value == 'edit') {
                   unawaited(_editAppStoreProject(context, project));
@@ -1207,60 +1620,72 @@ class _AppStoreProjectActions extends GetView<HomeController> {
           ],
         );
       }
-      return Row(
-        mainAxisSize: MainAxisSize.min,
+
+      final buttonStyle = OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 36),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+        visualDensity: VisualDensity.standard,
+      );
+
+      return Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          IconButton(
-            tooltip: 'Release TestFlight / App Store',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: isRunning
-                ? null
-                : () => showIosReleaseDialog(context, controller, project),
-            icon: const Icon(Icons.rocket_launch_outlined),
+          Tooltip(
+            message: 'Release TestFlight / App Store',
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 0),
+              ),
+              onPressed: isRunning
+                  ? null
+                  : () => showIosReleaseDialog(context, controller, project),
+              icon: const Icon(Icons.rocket_launch_outlined, size: 16),
+              label: const Text('Release'),
+            ),
           ),
-          IconButton(
-            tooltip: 'Làm mới',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: isRunning || isRefreshing
-                ? null
-                : () => controller.refreshAppStoreProject(project),
-            icon: isRefreshing
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh_outlined),
+          Tooltip(
+            message: 'Làm mới',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: isRunning || isRefreshing
+                  ? null
+                  : () => controller.refreshAppStoreProject(project),
+              icon: isRefreshing
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh_outlined, size: 16),
+              label: const Text('Làm mới'),
+            ),
           ),
-          IconButton(
-            tooltip: 'Sửa dự án',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: () => _editAppStoreProject(context, project),
-            icon: const Icon(Icons.edit_outlined),
+          Tooltip(
+            message: 'Thông tin đăng nhập',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: () => _showAppStoreCredentialsDialog(context, project),
+              icon: const Icon(Icons.vpn_key_outlined, size: 16),
+              label: const Text('Key'),
+            ),
           ),
-          IconButton(
-            tooltip: 'Thông tin đăng nhập',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
-            onPressed: () => _showAppStoreCredentialsDialog(context, project),
-            icon: const Icon(Icons.vpn_key_outlined),
+          Tooltip(
+            message: 'Sửa dự án',
+            child: OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: () => _editAppStoreProject(context, project),
+              icon: const Icon(Icons.edit_outlined, size: 16),
+              label: const Text('Sửa'),
+            ),
           ),
-          IconButton(
+          _StoreDangerDeleteButton(
             tooltip: 'Xoá dự án',
-            visualDensity: VisualDensity.compact,
-            constraints: const BoxConstraints.tightFor(width: 32, height: 32),
-            padding: EdgeInsets.zero,
             onPressed: isRunning
                 ? null
                 : () => _confirmDeleteAppStoreProject(context, project),
-            icon: const Icon(Icons.delete_outline),
           ),
         ],
       );

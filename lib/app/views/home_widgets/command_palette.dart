@@ -181,26 +181,7 @@ List<_PaletteCommand> _buildPaletteCommands({
 
   String projectGate() => !hasProject ? noProject : (isBusy ? busy : '');
 
-  // Only known once QA Desk has been opened this session; before that there
-  // is nothing running.
-  final qaRunning = QaDeskRuntime.current?.controller.isRunning ?? false;
-
   final commands = <_PaletteCommand>[
-    _PaletteCommand(
-      id: 'tool.swiftDesk',
-      group: 'Công cụ',
-      icon: Icons.connected_tv_outlined,
-      title: 'SwiftDesk · Điều khiển máy tính',
-      subtitle: 'Ghép bằng mã máy · P2P IPv6/IPv4 · Không cần tài khoản',
-      keywords: const [
-        'remote',
-        'desktop',
-        'swiftdesk',
-        'dieu khien',
-        'man hinh',
-      ],
-      run: showSwiftDesk,
-    ),
     _PaletteCommand(
       id: 'tool.planStudio',
       group: 'Công cụ',
@@ -371,27 +352,55 @@ List<_PaletteCommand> _buildPaletteCommands({
       keywords: const ['mail', 'email', 'imap', 'quota', 'rac', 'gmail'],
       run: (context) => showMailCleaner(context),
     ),
-    if (Platform.isMacOS)
-      _PaletteCommand(
-        id: 'tool.diskCleaner',
-        group: 'Công cụ',
-        icon: Icons.cleaning_services_outlined,
-        title: 'Dọn ổ cứng',
-        subtitle: 'Xoá build, DerivedData, cache Gradle/pub, worktree cũ',
-        keywords: const [
-          'disk',
-          'o cung',
-          'dung luong',
-          'cache',
-          'deriveddata',
-          'xcode',
-          'gradle',
-          'worktree',
-          'mac cleaner',
-          'don dep',
-        ],
-        run: (context) => showDiskCleaner(context),
-      ),
+    _PaletteCommand(
+      id: 'tool.diskCleaner',
+      group: 'Công cụ',
+      icon: Icons.cleaning_services_outlined,
+      title: 'Dọn ổ cứng & thiết bị',
+      subtitle: 'Dọn máy tính (macOS) & bộ nhớ Android / iOS',
+      keywords: const [
+        'disk',
+        'o cung',
+        'dung luong',
+        'cache',
+        'deriveddata',
+        'xcode',
+        'gradle',
+        'worktree',
+        'mac cleaner',
+        'don dep',
+        'android',
+        'ios',
+        'dien thoai',
+        'bo nho',
+      ],
+      run: (context) => showDiskCleaner(context),
+    ),
+    _PaletteCommand(
+      id: 'tool.mobileCleaner',
+      group: 'Công cụ',
+      icon: Icons.smartphone_outlined,
+      title: 'Dọn bộ nhớ Android / iOS',
+      subtitle: 'Dọn rác tự động, gỡ app hệ thống, quản lý ảnh/video/file lớn qua ADB',
+      keywords: const [
+        'android',
+        'ios',
+        'mobile',
+        'dien thoai',
+        'adb',
+        'wifi',
+        'bloatware',
+        'app he thong',
+        'go ung dung',
+        'anh',
+        'video',
+        'file lon',
+        'bo nho',
+        'don dep',
+      ],
+      run: (context) =>
+          showDiskCleaner(context, initialTab: DiskCleanerTab.mobile),
+    ),
     _PaletteCommand(
       id: 'tool.bundleCheck',
       group: 'Công cụ',
@@ -408,67 +417,6 @@ List<_PaletteCommand> _buildPaletteCommands({
         'kiem tra',
       ],
       run: (context) => showBundleCheck(context),
-    ),
-    _PaletteCommand(
-      id: 'tool.qaDesk',
-      group: 'Công cụ',
-      icon: Icons.science_outlined,
-      title: 'QA Desk · Kiểm thử',
-      subtitle: 'Chạy suite test của nhiều dự án, xem kết quả và báo cáo',
-      keywords: const [
-        'qa',
-        'test',
-        'suite',
-        'kiem thu',
-        'appium',
-        'playwright',
-        'mang yeu',
-      ],
-      run: (context) =>
-          showQaDesk(context, projectPath: controller.project.value?.path),
-    ),
-    _PaletteCommand(
-      id: 'qa.run',
-      group: 'QA Desk',
-      icon: Icons.play_circle_outline,
-      title: 'QA: chạy các suite đã chọn',
-      subtitle: 'Mở QA Desk và chạy lựa chọn đã lưu',
-      keywords: const ['qa', 'test', 'chay', 'suite'],
-      enabled: !qaRunning,
-      disabledReason: 'QA Desk đang có lượt chạy',
-      run: (context) => showQaDesk(
-        context,
-        projectPath: controller.project.value?.path,
-        intent: QaDeskIntent.run,
-      ),
-    ),
-    _PaletteCommand(
-      id: 'qa.rerunFailed',
-      group: 'QA Desk',
-      icon: Icons.replay,
-      title: 'QA: chạy lại suite lỗi của lượt gần nhất',
-      subtitle: 'Chỉ các suite lỗi; lựa chọn đã lưu giữ nguyên',
-      keywords: const ['qa', 'test', 'chay lai', 'loi', 'rerun', 'failed'],
-      enabled: !qaRunning,
-      disabledReason: 'QA Desk đang có lượt chạy',
-      run: (context) => showQaDesk(
-        context,
-        projectPath: controller.project.value?.path,
-        intent: QaDeskIntent.rerunFailed,
-      ),
-    ),
-    _PaletteCommand(
-      id: 'qa.lastReport',
-      group: 'QA Desk',
-      icon: Icons.assignment_outlined,
-      title: 'QA: báo cáo issue của lượt gần nhất',
-      subtitle: 'Mỗi suite lỗi thành một task để copy',
-      keywords: const ['qa', 'bao cao', 'issue', 'task', 'report'],
-      run: (context) => showQaDesk(
-        context,
-        projectPath: controller.project.value?.path,
-        intent: QaDeskIntent.lastReport,
-      ),
     ),
     _PaletteCommand(
       id: 'tool.safe',
@@ -605,20 +553,77 @@ List<_PaletteCommand> _buildPaletteCommands({
   );
 
   for (final choice in AppThemeChoice.values) {
+    final unlocked = isThemeUnlockedForCurrentUser(choice);
     commands.add(
       _PaletteCommand(
         id: 'theme.${choice.name}',
         group: 'Giao diện',
         icon: choice.icon,
-        title: 'Giao diện: ${choice.label}',
-        subtitle: 'Đổi sang giao diện ${choice.label}',
+        title: choice.isPro
+            ? 'Giao diện: ${choice.label} · PRO'
+            : 'Giao diện: ${choice.label}',
+        subtitle: unlocked
+            ? 'Đổi sang giao diện ${choice.label}'
+            : 'Giao diện AMC Pro · Bấm để xem thử hoặc nâng cấp',
         keywords: [
           'theme',
           'giao dien',
           choice.name,
           choice.label.toLowerCase(),
+          if (choice.isPro) 'pro',
         ],
-        run: (_) async => Get.find<ThemeService>().setChoice(choice),
+        run: (context) async {
+          if (!isThemeUnlockedForCurrentUser(choice)) {
+            await showProPaywallDialog(context, requestedTheme: choice);
+            return;
+          }
+          await Get.find<ThemeService>().setChoice(choice);
+        },
+      ),
+    );
+  }
+
+  if (Get.isRegistered<AppLocaleService>()) {
+    final localeSvc = Get.find<AppLocaleService>();
+    final nextLang = localeSvc.isEnglish ? AppLanguage.vi : AppLanguage.en;
+    commands.add(
+      _PaletteCommand(
+        id: 'app.language',
+        group: trBi('Giao diện', 'Appearance'),
+        icon: Icons.translate_rounded,
+        title: trBi(
+          'Đổi ngôn ngữ → ${nextLang.nativeLabel}',
+          'Switch language → ${nextLang.nativeLabel}',
+        ),
+        subtitle: trBi(
+          'Chuyển nhanh giao diện Tiếng Việt / English',
+          'Toggle Vietnamese / English UI immediately',
+        ),
+        keywords: const [
+          'language',
+          'ngon ngu',
+          'english',
+          'tieng viet',
+          'vietnamese',
+          'locale',
+          'i18n',
+        ],
+        run: (_) => localeSvc.setLanguage(nextLang),
+      ),
+    );
+  }
+
+  if (Get.isRegistered<ProSubscriptionService>()) {
+    commands.add(
+      _PaletteCommand(
+        id: 'app.proBilling',
+        group: trBi('Giao diện', 'Appearance'),
+        icon: Icons.workspace_premium_outlined,
+        title: tr('shell.pro_billing_menu'),
+        subtitle: tr('settings.section_billing_sub'),
+        keywords: const ['pro', 'billing', 'thanh toan', 'vietqr', 'key'],
+        run: (context) =>
+            showAppSettings(context, section: ShellSettingsSection.billing),
       ),
     );
   }
@@ -733,6 +738,35 @@ List<_PaletteCommand> _buildPaletteCommands({
 
   commands.addAll([
     _PaletteCommand(
+      id: 'goto.workspace:tools',
+      group: 'Đi tới',
+      icon: Icons.grid_view_rounded,
+      title: 'Mở Trung tâm công cụ',
+      subtitle: 'Xem toàn bộ module độc lập theo nhóm và ghim lên thanh trái',
+      keywords: const ['tools', 'hub', 'module', 'cong cu'],
+      run: (_) async => shell.showWorkspace(ShellWorkspace.tools),
+    ),
+    _PaletteCommand(
+      id: 'view.toggleProjectPanel',
+      group: 'Hiển thị',
+      icon: Icons.view_sidebar_outlined,
+      title: shell.isProjectPanelVisible.value
+          ? 'Thu gọn cột Dự án'
+          : 'Hiện cột Dự án',
+      keywords: const ['sidebar', 'du an', 'thu gon', 'panel'],
+      run: (_) async => shell.toggleProjectPanel(),
+    ),
+    _PaletteCommand(
+      id: 'view.toggleOptionsPanel',
+      group: 'Hiển thị',
+      icon: Icons.tune_outlined,
+      title: shell.isOptionsPanelVisible.value
+          ? 'Thu gọn cột Tuỳ chọn'
+          : 'Hiện cột Tuỳ chọn',
+      keywords: const ['sidebar', 'tuy chon', 'options', 'thu gon', 'panel'],
+      run: (_) async => shell.toggleOptionsPanel(),
+    ),
+    _PaletteCommand(
       id: 'run.stop',
       group: 'Điều khiển',
       icon: Icons.stop_circle_outlined,
@@ -759,6 +793,7 @@ extension _ShellFlowTabPaletteMeta on ShellFlowTab {
       ShellFlowTab.storeVersions => Icons.shop_two_outlined,
       ShellFlowTab.fastlaneFlow => Icons.schema_outlined,
       ShellFlowTab.fastlaneCommand => Icons.alt_route_outlined,
+      ShellFlowTab.projectTasks => Icons.handyman_outlined,
     };
   }
 
@@ -767,6 +802,7 @@ extension _ShellFlowTabPaletteMeta on ShellFlowTab {
       ShellFlowTab.storeVersions => 'Bản trên store',
       ShellFlowTab.fastlaneFlow => 'Luồng Fastlane',
       ShellFlowTab.fastlaneCommand => 'Lệnh Fastlane',
+      ShellFlowTab.projectTasks => 'Tác vụ & Git',
     };
   }
 }
@@ -1154,7 +1190,7 @@ class _CommandPaletteBar extends StatelessWidget {
         color: Colors.transparent,
         child: InkWell(
           key: const Key('open-command-palette'),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(palette.controlRadius),
           onTap: shell.openPalette,
           child: Container(
             height: 36,
@@ -1164,11 +1200,23 @@ class _CommandPaletteBar extends StatelessWidget {
                 ? EdgeInsets.zero
                 : const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(8),
-              border: border,
-              color: AppCyberTheme.panelBackgroundStrong.withValues(
-                alpha: palette.panelAlphaMuted,
-              ),
+              borderRadius: BorderRadius.circular(palette.controlRadius),
+              border: palette.isClay
+                  ? null
+                  : (palette.isGlass
+                      ? Border.all(
+                          color: palette.glassRimTop.withValues(
+                            alpha: palette.isDark ? 0.22 : 0.78,
+                          ),
+                        )
+                      : border),
+              color: palette.isClay
+                  ? palette.clayWell
+                  : (palette.isGlass
+                      ? AppCyberTheme.glassWellFill(palette)
+                      : AppCyberTheme.panelBackgroundStrong.withValues(
+                          alpha: palette.panelAlphaMuted,
+                        )),
             ),
             child: compact
                 ? Icon(
@@ -1176,51 +1224,68 @@ class _CommandPaletteBar extends StatelessWidget {
                     size: 18,
                     color: AppCyberTheme.textMuted,
                   )
-                : Row(
-                    children: [
-                      Icon(
-                        Icons.search_outlined,
-                        size: 17,
-                        color: palette.accent,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Tìm lệnh, dự án, lane\u2026',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppCyberTheme.uiTextStyle(
-                            size: 12,
-                            color: AppCyberTheme.textMuted,
-                            weight: FontWeight.w500,
+                : LayoutBuilder(
+                    builder: (context, box) {
+                      final showKeycap = box.maxWidth >= 145;
+                      final showHint = box.maxWidth >= 70;
+                      return Row(
+                        mainAxisAlignment: showHint
+                            ? MainAxisAlignment.start
+                            : MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            Icons.search_outlined,
+                            size: 17,
+                            color: palette.accent,
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.surfaceHighest.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(5),
-                          border: Border.all(
-                            color: palette.lineStrong.withValues(alpha: 0.8),
-                          ),
-                        ),
-                        child: Text(
-                          'Ctrl+K',
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 10.2,
-                            color: AppCyberTheme.textPrimary.withValues(
-                              alpha: 0.88,
+                          if (showHint) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                tr('shell.search_placeholder'),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppCyberTheme.uiTextStyle(
+                                  size: 12,
+                                  color: AppCyberTheme.textMuted,
+                                  weight: FontWeight.w500,
+                                ),
+                              ),
                             ),
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ],
+                          ],
+                          if (showKeycap) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.surfaceHighest.withValues(
+                                  alpha: 0.75,
+                                ),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: palette.lineStrong.withValues(
+                                    alpha: 0.8,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                'Ctrl+K',
+                                style: AppCyberTheme.dataTextStyle(
+                                  size: 10.2,
+                                  color: AppCyberTheme.textPrimary.withValues(
+                                    alpha: 0.88,
+                                  ),
+                                  weight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
           ),
         ),

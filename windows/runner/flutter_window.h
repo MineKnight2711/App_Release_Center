@@ -6,6 +6,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/encodable_value.h>
 
+#include <cstdint>
 #include <memory>
 
 #include "win32_window.h"
@@ -38,6 +39,7 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> reminders_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> windows_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> background_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_chrome_;
   std::unique_ptr<FlutterWindow> popup_;
   // App Guard: the password prompt for a frozen app. On the main window,
   // guard_ is the channel Dart drives; on the prompt window it is the
@@ -63,12 +65,20 @@ class FlutterWindow : public Win32Window {
   flutter::EncodableValue snapshot_;
   bool popup_ready_ = false;
   bool background_ = false;
-  bool remote_background_ = false;
   bool quitting_ = false;
   bool quit_requested_ = false;
   bool tray_added_ = false;
   bool session_locked_ = false;
   bool topmost_ = true;
+  bool custom_chrome_ = false;
+  bool last_chrome_maximized_ = false;
+  bool last_chrome_focused_ = true;
+  bool chrome_state_emitted_ = false;
+  bool chrome_is_dark_ = true;
+  uint32_t chrome_bg_color_ = 0xFF0C101C;
+  uint32_t chrome_caption_color_ = 0xFF141B2D;
+  uint32_t chrome_border_color_ = 0xFF23304A;
+  uint32_t chrome_text_color_ = 0xFFF1F5F9;
   void ShowReminder();
   void ShowGuardPrompt();
   void HideGuardPrompt();
@@ -83,6 +93,9 @@ class FlutterWindow : public Win32Window {
                          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   bool SetTray(bool enabled);
   void RestoreMain();
+  void SetUpWindowChrome();
+  void ApplyWindowChromeTheme();
+  void EmitWindowChromeState(bool force = false);
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

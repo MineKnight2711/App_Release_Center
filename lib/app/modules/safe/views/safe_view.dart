@@ -1,7 +1,10 @@
 import 'dart:async';
 
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 
 import '../controllers/safe_controller.dart';
 import '../services/safe_sounds.dart';
@@ -10,11 +13,17 @@ import 'safe_dialogs.dart';
 import 'safe_door.dart';
 import 'safe_interior.dart';
 
-/// Opens the safe as a full page over the shell.
-Future<void> showSafe(BuildContext context, {SafeController? controller}) =>
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => SafeView(controller: controller)),
-    );
+/// Opens the safe inside the desktop workspace host (or pushes a route in
+/// standalone/test contexts).
+Future<void> showSafe(BuildContext context, {SafeController? controller}) {
+  if (controller == null && Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('safe');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(builder: (_) => SafeView(controller: controller)),
+  );
+}
 
 /// The safe's page: the door while it is shut, the inside once it opens.
 ///
@@ -22,13 +31,21 @@ Future<void> showSafe(BuildContext context, {SafeController? controller}) =>
 /// inside) forwards when the safe opens and backwards when it locks, so
 /// locking from anywhere, including the idle timer, plays the door shut.
 class SafeView extends StatefulWidget {
-  const SafeView({super.key, this.controller, this.sounds});
+  const SafeView({
+    super.key,
+    this.controller,
+    this.sounds,
+    this.embedded = false,
+  });
 
   /// Injected by the tests; left null the page uses the app-wide safe.
   final SafeController? controller;
 
   /// Injected by the tests; left null the page uses the app-wide sounds.
   final SafeSounds? sounds;
+
+  /// True when hosted directly inside the desktop workspace frame.
+  final bool embedded;
 
   @override
   State<SafeView> createState() => _SafeViewState();
@@ -135,6 +152,7 @@ class _SafeViewState extends State<SafeView>
 
     return Scaffold(
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.embedded,
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -186,7 +204,7 @@ class _SafeViewState extends State<SafeView>
             if (narrow)
               IconButton.filledTonal(
                 key: const Key('safe-lock'),
-                tooltip: 'Khoá két',
+                tooltip: trBi('Khoá két', 'Lock vault'),
                 onPressed: () => _safe.lock(),
                 icon: const Icon(Icons.lock_rounded, size: 18),
               )
@@ -195,7 +213,7 @@ class _SafeViewState extends State<SafeView>
                 key: const Key('safe-lock'),
                 onPressed: () => _safe.lock(),
                 icon: const Icon(Icons.lock_rounded, size: 18),
-                label: const Text('Khoá két'),
+                label: Text(trBi('Khoá két', 'Lock vault')),
               ),
           ] else
             const Tooltip(

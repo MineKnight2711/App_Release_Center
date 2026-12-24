@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
 import 'package:app_management_center/app/theme/app_palette.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +25,13 @@ Future<void> showGoldPrices(
   BuildContext context, {
   MarketAsset? initialAsset,
 }) async {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool(
+      'goldPrice',
+      marketAsset: initialAsset?.name,
+    );
+    return;
+  }
   if (_goldDialogVisible) return;
   _goldDialogVisible = true;
   try {
@@ -77,12 +85,16 @@ class GoldDialog extends StatefulWidget {
     this.fuelController,
     this.initialAsset,
     this.widgetService,
+    this.embedded = false,
+    this.onClose,
   });
 
   final GoldController controller;
   final FuelController? fuelController;
   final MarketAsset? initialAsset;
   final GoldWidgetService? widgetService;
+  final bool embedded;
+  final VoidCallback? onClose;
 
   @override
   State<GoldDialog> createState() => _GoldDialogState();
@@ -93,6 +105,7 @@ class _GoldDialogState extends State<GoldDialog> {
   late final String _fuelControllerTag = UniqueKey().toString();
   GoldWidgetService? _localWidgetService;
   late MarketAsset _asset;
+  Worker? _shellMarketWorker;
 
   bool get _hasFuel => widget.fuelController != null;
 
@@ -104,6 +117,17 @@ class _GoldDialogState extends State<GoldDialog> {
         : (widget.initialAsset ??
               widget.widgetService?.asset ??
               MarketAsset.gold);
+    if (widget.embedded && Get.isRegistered<AppShellController>()) {
+      final shell = Get.find<AppShellController>();
+      _shellMarketWorker = ever<int>(shell.marketOpenNonce, (_) {
+        final requested = shell.marketInitialAsset.value;
+        if (requested == MarketAsset.fuel.name) {
+          _selectAsset(MarketAsset.fuel);
+        } else if (requested == MarketAsset.gold.name) {
+          _selectAsset(MarketAsset.gold);
+        }
+      });
+    }
   }
 
   GoldWidgetService get _effectiveWidgetService {
@@ -131,6 +155,7 @@ class _GoldDialogState extends State<GoldDialog> {
 
   @override
   void dispose() {
+    _shellMarketWorker?.dispose();
     _goldDialogVisible = false;
     _localWidgetService?.dispose();
     super.dispose();
@@ -144,6 +169,172 @@ class _GoldDialogState extends State<GoldDialog> {
         : goldLineColor(GoldSide.sell, p);
     final narrow = MediaQuery.sizeOf(context).width < 580;
     final widgetService = _effectiveWidgetService;
+    final radius = widget.embedded ? 12.0 : 20.0;
+
+    final card = DecoratedBox(
+      key: widget.embedded ? const Key('gold-dialog') : null,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: p.isDark
+              ? [
+                  Color.lerp(
+                    p.panelStrong,
+                    activeAccent,
+                    p.hasGlow ? 0.065 : 0.04,
+                  )!,
+                  p.panel,
+                  p.base,
+                ]
+              : [
+                  Colors.white,
+                  Color.lerp(Colors.white, activeAccent, 0.025)!,
+                  p.base,
+                ],
+          stops: const [0.0, 0.45, 1.0],
+        ),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: p.hasGlow
+              ? activeAccent.withValues(alpha: 0.46)
+              : (widget.embedded ? p.cardBorder : p.dialogBorder),
+          width: 1.1,
+        ),
+        boxShadow: widget.embedded
+            ? const []
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: p.isDark ? 0.46 : 0.14),
+                  blurRadius: 32,
+                  offset: const Offset(0, 14),
+                ),
+                if (p.hasGlow)
+                  BoxShadow(
+                    color: activeAccent.withValues(alpha: 0.14),
+                    blurRadius: 28,
+                    spreadRadius: -4,
+                  ),
+              ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(radius),
+        child: Stack(
+          children: [
+            if (p.hasScanlines)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _GoldScanlinePainter(
+                      color: p.accent.withValues(alpha: 0.055),
+                    ),
+                  ),
+                ),
+              ),
+            if (p.hasCornerBrackets)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _GoldCornerBracketPainter(
+                      color: activeAccent.withValues(alpha: 0.6),
+                    ),
+                  ),
+                ),
+              ),
+            DefaultTextStyle(
+              style: TextStyle(
+                fontFamily: 'Segoe UI Variable',
+                fontFamilyFallback: const ['Segoe UI', 'Roboto'],
+                fontSize: 14,
+                color: p.textPrimary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+              child: GetBuilder<GoldController>(
+                init: widget.controller,
+                tag: _controllerTag,
+                builder: (goldCtrl) {
+                  Widget buildContent(FuelController? fuelCtrl) {
+                    final isFuel =
+                        _asset == MarketAsset.fuel && fuelCtrl != null;
+                    final padding = narrow ? 14.0 : 24.0;
+                    return SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              padding,
+                              narrow ? 12 : 14,
+                              padding,
+                              narrow ? 11 : 13,
+                            ),
+                            child: _Header(
+                              controller: goldCtrl,
+                              fuelController: fuelCtrl,
+                              asset: isFuel
+                                  ? MarketAsset.fuel
+                                  : MarketAsset.gold,
+                              onSelectAsset: _hasFuel ? _selectAsset : null,
+                              widgetService: widgetService,
+                              onClose: widget.onClose,
+                            ),
+                          ),
+                          Divider(
+                            color: p.hasGlow
+                                ? activeAccent.withValues(alpha: 0.2)
+                                : p.line,
+                            height: 1,
+                          ),
+                          if (_hasFuel)
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                padding,
+                                narrow ? 10 : 12,
+                                padding,
+                                0,
+                              ),
+                              child: isFuel
+                                  ? _FuelProductBar(controller: fuelCtrl)
+                                  : _GoldProductBar(controller: goldCtrl),
+                            ),
+                          if (isFuel)
+                            _buildFuelBody(fuelCtrl, p, narrow, padding)
+                          else
+                            _buildGoldBody(goldCtrl, p, narrow, padding),
+                        ],
+                      ),
+                    );
+                  }
+
+                  if (widget.fuelController == null) {
+                    return buildContent(null);
+                  }
+                  return GetBuilder<FuelController>(
+                    init: widget.fuelController,
+                    tag: _fuelControllerTag,
+                    builder: buildContent,
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (widget.embedded) {
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1080),
+            child: card,
+          ),
+        ),
+      );
+    }
 
     return Dialog(
       key: const Key('gold-dialog'),
@@ -152,153 +343,7 @@ class _GoldDialogState extends State<GoldDialog> {
       elevation: 0,
       insetPadding: EdgeInsets.all(narrow ? 10 : 26),
       constraints: const BoxConstraints(maxWidth: 820),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: p.isDark
-                ? [
-                    Color.lerp(
-                      p.panelStrong,
-                      activeAccent,
-                      p.hasGlow ? 0.065 : 0.04,
-                    )!,
-                    p.panel,
-                    p.base,
-                  ]
-                : [
-                    Colors.white,
-                    Color.lerp(Colors.white, activeAccent, 0.025)!,
-                    p.base,
-                  ],
-            stops: const [0.0, 0.45, 1.0],
-          ),
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: p.hasGlow
-                ? activeAccent.withValues(alpha: 0.46)
-                : p.dialogBorder,
-            width: 1.1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: p.isDark ? 0.46 : 0.14),
-              blurRadius: 32,
-              offset: const Offset(0, 14),
-            ),
-            if (p.hasGlow)
-              BoxShadow(
-                color: activeAccent.withValues(alpha: 0.14),
-                blurRadius: 28,
-                spreadRadius: -4,
-              ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(20),
-          child: Stack(
-            children: [
-              if (p.hasScanlines)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: _GoldScanlinePainter(
-                        color: p.accent.withValues(alpha: 0.055),
-                      ),
-                    ),
-                  ),
-                ),
-              if (p.hasCornerBrackets)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: _GoldCornerBracketPainter(
-                        color: activeAccent.withValues(alpha: 0.6),
-                      ),
-                    ),
-                  ),
-                ),
-              DefaultTextStyle(
-                style: TextStyle(
-                  fontFamily: 'Segoe UI Variable',
-                  fontFamilyFallback: const ['Segoe UI', 'Roboto'],
-                  fontSize: 14,
-                  color: p.textPrimary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-                child: GetBuilder<GoldController>(
-                  init: widget.controller,
-                  tag: _controllerTag,
-                  builder: (goldCtrl) {
-                    Widget buildContent(FuelController? fuelCtrl) {
-                      final isFuel =
-                          _asset == MarketAsset.fuel && fuelCtrl != null;
-                      final padding = narrow ? 14.0 : 24.0;
-                      return SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Padding(
-                              padding: EdgeInsets.fromLTRB(
-                                padding,
-                                narrow ? 12 : 14,
-                                padding,
-                                narrow ? 11 : 13,
-                              ),
-                              child: _Header(
-                                controller: goldCtrl,
-                                fuelController: fuelCtrl,
-                                asset: isFuel
-                                    ? MarketAsset.fuel
-                                    : MarketAsset.gold,
-                                onSelectAsset: _hasFuel ? _selectAsset : null,
-                                widgetService: widgetService,
-                              ),
-                            ),
-                            Divider(
-                              color: p.hasGlow
-                                  ? activeAccent.withValues(alpha: 0.2)
-                                  : p.line,
-                              height: 1,
-                            ),
-                            if (_hasFuel)
-                              Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  padding,
-                                  narrow ? 10 : 12,
-                                  padding,
-                                  0,
-                                ),
-                                child: isFuel
-                                    ? _FuelProductBar(controller: fuelCtrl)
-                                    : _GoldProductBar(controller: goldCtrl),
-                              ),
-                            if (isFuel)
-                              _buildFuelBody(fuelCtrl, p, narrow, padding)
-                            else
-                              _buildGoldBody(goldCtrl, p, narrow, padding),
-                          ],
-                        ),
-                      );
-                    }
-
-                    if (widget.fuelController == null) {
-                      return buildContent(null);
-                    }
-                    return GetBuilder<FuelController>(
-                      init: widget.fuelController,
-                      tag: _fuelControllerTag,
-                      builder: buildContent,
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      child: card,
     );
   }
 
@@ -496,12 +541,14 @@ class _Header extends StatelessWidget {
     this.fuelController,
     this.asset = MarketAsset.gold,
     this.onSelectAsset,
+    this.onClose,
   });
   final GoldController controller;
   final FuelController? fuelController;
   final MarketAsset asset;
   final ValueChanged<MarketAsset>? onSelectAsset;
   final GoldWidgetService widgetService;
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) {
@@ -587,7 +634,13 @@ class _Header extends StatelessWidget {
         ? _WidgetToggleButton(service: widgetService, activeAsset: asset)
         : null;
     final close = IconButton(
-      onPressed: () => Navigator.of(context).pop(),
+      onPressed: () {
+        if (onClose != null) {
+          onClose!();
+        } else {
+          Navigator.of(context).pop();
+        }
+      },
       tooltip: 'Đóng',
       color: p.textMuted,
       icon: const Icon(Icons.close_rounded, size: 19),

@@ -1,30 +1,125 @@
 import 'dart:async';
+import '../controllers/app_shell_controller.dart';
 import '../modules/analytics/feature_analytics_service.dart';
 import '../modules/analytics/analytics_view.dart';
 
+import 'package:app_management_center/app/l10n/app_l10n.dart';
+import 'package:app_management_center/app/services/app_locale_service.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
+import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/windows_auto_start_service.dart';
+import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
+import 'package:app_management_center/app/theme/glass_painter.dart';
+import 'package:app_management_center/app/views/pro_badge.dart';
+import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-Future<void> showAppSettings(BuildContext context) => showDialog<void>(
-  context: context,
-  builder: (_) => const AppSettingsDialog(),
-);
+Future<void> showAppSettings(
+  BuildContext context, {
+  ShellSettingsSection? section,
+}) {
+  if (Get.isRegistered<AppShellController>()) {
+    final shell = Get.find<AppShellController>();
+    if (shell.workspace.value == ShellWorkspace.settings && section == null) {
+      shell.returnToPreviousWorkspace();
+    } else {
+      shell.openSettings(section: section);
+    }
+    return Future.value();
+  }
+  return showDialog<void>(
+    context: context,
+    builder: (_) => const AppSettingsDialog(),
+  );
+}
 
 class AppSettingsButton extends StatelessWidget {
   const AppSettingsButton({super.key});
 
   @override
-  Widget build(BuildContext context) => IconButton(
-    key: const Key('open-app-settings'),
-    tooltip: 'Cài đặt',
-    onPressed: () => unawaited(showAppSettings(context)),
-    icon: const Icon(Icons.settings_outlined),
-  );
+  Widget build(BuildContext context) {
+    if (!Get.isRegistered<AppShellController>()) {
+      return IconButton(
+        key: const Key('open-app-settings'),
+        tooltip: 'Cài đặt',
+        onPressed: () => unawaited(showAppSettings(context)),
+        icon: const Icon(Icons.settings_outlined),
+      );
+    }
+    final shell = Get.find<AppShellController>();
+    return Obx(() {
+      final active = shell.workspace.value == ShellWorkspace.settings;
+      final palette = AppCyberTheme.palette;
+      return Tooltip(
+        message: active ? 'Đóng Cài đặt' : 'Cài đặt',
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const Key('open-app-settings'),
+            borderRadius: BorderRadius.circular(palette.controlRadius),
+            onTap: () => unawaited(showAppSettings(context)),
+            child: Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: (palette.isClay || palette.isGlass)
+                    ? (active
+                        ? Color.alphaBlend(
+                            palette.accent.withValues(
+                              alpha: palette.isDark ? 0.22 : 0.14,
+                            ),
+                            palette.panelStrong,
+                          )
+                        : palette.panelStrong)
+                    : (active
+                        ? palette.accent.withValues(alpha: 0.16)
+                        : Colors.transparent),
+                borderRadius: BorderRadius.circular(palette.controlRadius),
+                border: palette.isClay
+                    ? (active
+                        ? Border.all(
+                            color: palette.accent.withValues(alpha: 0.55),
+                          )
+                        : null)
+                    : Border.all(
+                        color: active
+                            ? palette.accent.withValues(alpha: 0.55)
+                            : (palette.isGlass
+                                ? palette.glassRimTop.withValues(
+                                    alpha: palette.isDark ? 0.26 : 0.82,
+                                  )
+                                : palette.line.withValues(alpha: 0.7)),
+                      ),
+                boxShadow: palette.isClay
+                    ? buildClayBoxShadows(
+                        palette,
+                        active: active,
+                        compact: true,
+                      )
+                    : (palette.isGlass
+                        ? buildGlassBoxShadows(
+                            palette,
+                            active: active,
+                            compact: true,
+                          )
+                        : const []),
+              ),
+              child: Icon(
+                active ? Icons.settings_rounded : Icons.settings_outlined,
+                size: 17,
+                color: active ? palette.accent : AppCyberTheme.textMuted,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
 }
 
 class AppSettingsDialog extends StatelessWidget {
@@ -87,52 +182,171 @@ class AppSettingsDialog extends StatelessWidget {
                         ),
                       Obx(() {
                         final analytics = Get.find<FeatureAnalyticsService>();
+                        final checking = analytics.checkingAccess.value;
+                        final message = analytics.accessMessage.value;
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (analytics.canView.value)
-                              OutlinedButton.icon(
-                                onPressed: () => showFeatureAnalytics(context),
-                                icon: const Icon(Icons.insights_outlined),
-                                label: const Text('Mở thống kê sử dụng'),
-                              ),
-                            TextButton(
-                              onPressed: analytics.refreshAccess,
-                              child: const Text('Kiểm tra quyền dashboard'),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                if (analytics.canView.value)
+                                  FilledButton.tonalIcon(
+                                    onPressed: () {
+                                      final navigator = Navigator.of(context);
+                                      navigator.pop();
+                                      unawaited(
+                                        navigator.push<void>(
+                                          MaterialPageRoute(
+                                            builder: (_) => AnalyticsView(
+                                              service: analytics,
+                                            ),
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.insights_outlined),
+                                    label: const Text('Mở thống kê sử dụng'),
+                                  ),
+                                TextButton.icon(
+                                  onPressed: checking
+                                      ? null
+                                      : () => unawaited(
+                                          analytics.refreshAccess(
+                                            userInitiated: true,
+                                          ),
+                                        ),
+                                  icon: checking
+                                      ? const SizedBox.square(
+                                          dimension: 14,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.verified_user_outlined,
+                                          size: 16,
+                                        ),
+                                  label: Text(
+                                    checking
+                                        ? 'Đang kiểm tra…'
+                                        : 'Kiểm tra quyền dashboard',
+                                  ),
+                                ),
+                              ],
                             ),
-                            if (analytics.status.value.isNotEmpty)
+                            if (message.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                message,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: analytics.canView.value
+                                          ? null
+                                          : Theme.of(context).colorScheme.error,
+                                    ),
+                              ),
+                            ],
+                            if (analytics.status.value.isNotEmpty) ...[
+                              const SizedBox(height: 4),
                               Text(analytics.status.value),
+                            ],
                             if (analytics.dropped.value +
                                     analytics.rejected.value >
-                                0)
+                                0) ...[
+                              const SizedBox(height: 4),
                               Text(
                                 'Sự kiện bỏ qua trên máy: ${analytics.dropped.value}; server từ chối: ${analytics.rejected.value}',
                               ),
+                            ],
                           ],
                         );
                       }),
                       const SizedBox(height: 24),
                     ],
-                    const _SettingsHeading('Giao diện'),
+                    if (Get.isRegistered<AppLocaleService>()) ...[
+                      _SettingsHeading(tr('common.language')),
+                      Obx(() {
+                        final localeSvc = Get.find<AppLocaleService>();
+                        final active = localeSvc.language.value;
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final lang in AppLanguage.values)
+                              ChoiceChip(
+                                key: Key('settings-language-${lang.code}'),
+                                label: Text(lang.nativeLabel),
+                                selected: active == lang,
+                                onSelected: (_) =>
+                                    unawaited(localeSvc.setLanguage(lang)),
+                              ),
+                          ],
+                        );
+                      }),
+                      const SizedBox(height: 20),
+                    ],
+                    _SettingsHeading(trBi('Giao diện', 'Appearance')),
                     const Text('Theme'),
                     const SizedBox(height: 8),
-                    Obx(
-                      () => Wrap(
+                    Obx(() {
+                      final currentChoice = theme.choice.value;
+                      final pro = Get.isRegistered<ProSubscriptionService>()
+                          ? Get.find<ProSubscriptionService>()
+                          : null;
+                      pro?.entitlement.value;
+                      pro?.previewTheme.value;
+                      return Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final choice in AppThemeChoice.values)
-                            ChoiceChip(
-                              key: Key('settings-theme-${choice.name}'),
-                              avatar: Icon(choice.icon, size: 18),
-                              label: Text(choice.label),
-                              selected: theme.choice.value == choice,
-                              onSelected: (_) =>
-                                  unawaited(theme.setChoice(choice)),
-                            ),
+                          for (final choice in AppThemeChoice.values) ...[
+                            () {
+                              final unlocked =
+                                  pro == null || pro.canUseTheme(choice);
+                              return ChoiceChip(
+                                key: Key('settings-theme-${choice.name}'),
+                                avatar: Icon(choice.icon, size: 18),
+                                label: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        choice.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    if (choice.isPro) ...[
+                                      const SizedBox(width: 5),
+                                      ProBadge(
+                                        compact: true,
+                                        locked: !unlocked,
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                                selected: currentChoice == choice,
+                                onSelected: (_) {
+                                  if (!unlocked) {
+                                    unawaited(
+                                      showProPaywallDialog(
+                                        context,
+                                        requestedTheme: choice,
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  unawaited(theme.setChoice(choice));
+                                },
+                              );
+                            }(),
+                          ],
                         ],
-                      ),
-                    ),
+                      );
+                    }),
                     const SizedBox(height: 20),
                     Obx(
                       () => _ScaleControl(
@@ -170,9 +384,7 @@ class AppSettingsDialog extends StatelessWidget {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 8),
-                            const Text(
-                              'App Management Center — chữ và widget thay đổi ngay khi điều chỉnh.',
-                            ),
+                            const Text('App Management Center'),
                             const SizedBox(height: 12),
                             OutlinedButton.icon(
                               onPressed: () {},

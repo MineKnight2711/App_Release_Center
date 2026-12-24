@@ -6,6 +6,7 @@ import 'package:app_management_center/app/controllers/app_shell_controller.dart'
 import 'package:app_management_center/app/controllers/home_controller.dart';
 import 'package:app_management_center/app/data/release_center_connect.dart';
 import 'package:app_management_center/app/models/api_tool.dart';
+import 'package:app_management_center/app/models/auth_models.dart';
 import 'package:app_management_center/app/models/app_store_project.dart';
 import 'package:app_management_center/app/models/ch_play_project.dart';
 import 'package:app_management_center/app/models/cicd_dependency.dart';
@@ -21,6 +22,8 @@ import 'package:app_management_center/app/services/api_tool_service.dart';
 import 'package:app_management_center/app/services/app_store_credential_store_service.dart';
 import 'package:app_management_center/app/services/app_store_project_inspector_service.dart';
 import 'package:app_management_center/app/services/app_store_version_check_service.dart';
+import 'package:app_management_center/app/services/auth_service.dart';
+import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
 import 'package:app_management_center/app/services/remote_ios_release_service.dart';
 import 'package:app_management_center/app/services/ch_play_credential_store_service.dart';
@@ -48,10 +51,14 @@ import 'package:app_management_center/app/services/script_catalog_service.dart';
 import 'package:app_management_center/app/services/telegram_credential_store_service.dart';
 import 'package:app_management_center/app/services/telegram_release_notification_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
+import 'package:app_management_center/app/services/window_chrome_service.dart';
+import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
+import 'package:app_management_center/app/theme/glass_painter.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
 import 'package:app_management_center/app/views/app_display_scale.dart';
 import 'package:app_management_center/app/views/home_view.dart';
+import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -268,7 +275,8 @@ void main() {
     await _pumpHome(tester, harness);
 
     expect(find.text('Gửi cho script'), findsOneWidget);
-    expect(find.text('Xoá log'), findsOneWidget);
+    expect(find.byKey(const Key('clear-home-log')), findsOneWidget);
+    expect(find.byTooltip('Xoá log'), findsOneWidget);
     expect(find.text('Dừng'), findsOneWidget);
   });
 
@@ -609,35 +617,722 @@ void main() {
     expect(find.text('BƯỚC 3/3  |  100%'), findsOneWidget);
   });
 
-  testWidgets('keeps the automation header to search, release and status', (
+  testWidgets('keeps the global top bar to search, release, status and toggles', (
     tester,
   ) async {
     await _pumpHome(tester, harness);
 
     expect(find.text('App Management Center'), findsNothing);
-    // At this window width the panel title collapses to its icon so the search
-    // bar keeps room; the four controls below are what the header is for.
-    expect(find.text('AUTOMATION'), findsNothing);
+    expect(find.byKey(const Key('shell-top-bar')), findsOneWidget);
+    expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
     expect(find.byKey(const Key('open-command-palette')), findsOneWidget);
     expect(find.byKey(const Key('run-release-workflow')), findsOneWidget);
     expect(find.text('Chờ'), findsOneWidget);
-    expect(find.byKey(const Key('automation-menu')), findsOneWidget);
+    expect(find.byKey(const Key('toggle-project-panel')), findsOneWidget);
+    expect(find.byKey(const Key('toggle-options-panel')), findsOneWidget);
+    expect(find.byKey(const Key('automation-menu')), findsNothing);
   });
 
   testWidgets(
-    'keeps tools in the automation menu and settings in its own button',
+    'shows standalone modules in Tools Hub, pins on Activity Rail, and tasks in Tác vụ & Git',
     (tester) async {
       await _pumpHome(tester, harness);
 
-      await tester.tap(find.byKey(const Key('automation-menu')));
+      // Pinned shortcuts live directly on the Activity Rail.
+      expect(find.byKey(const Key('rail-tool-planStudio')), findsOneWidget);
+      expect(find.byKey(const Key('rail-tool-bundleCheck')), findsOneWidget);
+      expect(find.byKey(const Key('rail-tool-apiTool')), findsOneWidget);
+      expect(find.byKey(const Key('open-app-settings')), findsOneWidget);
+
+      // Tools Hub replaces the old overflowing dropdown with categorized cards.
+      await tester.tap(find.byKey(const Key('rail-workspace-tools')));
       await tester.pumpAndSettle();
 
-      expect(find.text('API Tool'), findsOneWidget);
-      expect(find.text('API Monitor'), findsOneWidget);
-      expect(find.text('FlowFin'), findsOneWidget);
+      final toolsHub = find.byKey(const Key('tools-hub-view'));
+      expect(toolsHub, findsOneWidget);
+      expect(
+        find.descendant(of: toolsHub, matching: find.text('API Tool')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: toolsHub, matching: find.text('API Monitor')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: toolsHub, matching: find.text('FlowFin')),
+        findsOneWidget,
+      );
       expect(find.text('Đổi sang giao diện Default'), findsNothing);
-      expect(find.byKey(const Key('open-app-settings')), findsOneWidget);
+
+      // Pinning/unpinning FlowFin updates the Activity Rail immediately.
+      await tester.ensureVisible(find.byKey(const Key('tools-hub-pin-flowFin')));
+      await tester.tap(find.byKey(const Key('tools-hub-pin-flowFin')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rail-tool-flowFin')), findsOneWidget);
+
+      // Back to Projects workspace -> Tác vụ & Git holds all 7 project tasks.
+      await tester.tap(find.byKey(const Key('tools-hub-back')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('flow-tab-projectTasks')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('project-tasks-panel')), findsOneWidget);
       expect(find.text('Tạo Android JKS'), findsOneWidget);
+      expect(find.text('Flutter clean'), findsOneWidget);
+      expect(find.text('Flutter pub get'), findsOneWidget);
+    },
+  );
+
+  testWidgets('toggles project and options sidebars from the global top bar', (
+    tester,
+  ) async {
+    await _pumpHome(tester, harness);
+    final shell = Get.find<AppShellController>();
+
+    expect(shell.isProjectPanelVisible.value, isTrue);
+    expect(shell.isOptionsPanelVisible.value, isTrue);
+
+    await tester.tap(find.byKey(const Key('toggle-project-panel')));
+    await tester.pumpAndSettle();
+    expect(shell.isProjectPanelVisible.value, isFalse);
+    expect(find.text('Chọn thư mục'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('toggle-options-panel')));
+    await tester.pumpAndSettle();
+    expect(shell.isOptionsPanelVisible.value, isFalse);
+    expect(find.byKey(const Key('options-tab-release')), findsNothing);
+
+    // Navigating via showOptionsTab automatically restores the hidden panel.
+    shell.showOptionsTab(ShellOptionsTab.resources);
+    await tester.pumpAndSettle();
+    expect(shell.isOptionsPanelVisible.value, isTrue);
+    expect(find.byKey(const Key('resource-options')), findsOneWidget);
+  });
+
+  testWidgets(
+    'renders Release tab Upload CH Play controls and accordions cleanly',
+    (tester) async {
+      await _pumpHome(tester, harness);
+
+      // SegmentedButton renders single-line choices without mid-word wrapping.
+      expect(find.text('Upload CH Play'), findsOneWidget);
+      expect(find.text('Hỏi'), findsOneWidget);
+      expect(find.text('Upload'), findsOneWidget);
+      expect(find.text('Bỏ qua'), findsOneWidget);
+      expect(
+        find.byKey(const Key('quick-generate-release-notes')),
+        findsOneWidget,
+      );
+
+      // Gemini AI config accordion toggles its API key and prompt fields.
+      expect(
+        find.byKey(const Key('toggle-ai-config-accordion')),
+        findsOneWidget,
+      );
+      expect(find.text('GEMINI AI'), findsOneWidget);
+      expect(find.text('Gemini API key'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const Key('toggle-ai-config-accordion')),
+      );
+      await tester.tap(find.byKey(const Key('toggle-ai-config-accordion')));
+      await tester.pumpAndSettle();
+      expect(find.text('Gemini API key'), findsNothing);
+      await tester.tap(find.byKey(const Key('toggle-ai-config-accordion')));
+      await tester.pumpAndSettle();
+      expect(find.text('Gemini API key'), findsOneWidget);
+
+      // Google Drive OAuth accordion starts collapsed and expands on demand.
+      expect(find.text('Google OAuth Client ID'), findsNothing);
+      await tester.ensureVisible(
+        find.byKey(const Key('toggle-drive-oauth-accordion')),
+      );
+      await tester.tap(find.byKey(const Key('toggle-drive-oauth-accordion')));
+      await tester.pumpAndSettle();
+      expect(find.text('Google OAuth Client ID'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Phase 2 options tabs provide health summary, section filters and smart accordions',
+    (tester) async {
+      await _pumpHome(tester, harness);
+
+      // 1. Setup tab: Doctor health summary + actionable filter + selector toggle
+      await tester.tap(find.byKey(const Key('options-tab-setup')).hitTestable());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('cicd-doctor-check')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('cicd-health-summary')), findsOneWidget);
+      expect(find.byKey(const Key('cicd-filter-actionable')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('cicd-filter-actionable')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('toggle-cicd-selector')));
+      await tester.tap(find.byKey(const Key('toggle-cicd-selector')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('cicd-option-git')), findsNothing);
+
+      // 2. Resources tab: All / Tài nguyên / Mật khẩu filter bar
+      await tester.tap(
+        find.byKey(const Key('options-tab-resources')).hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await harness.controller.upsertResourceCatalogItem(
+          ResourceCatalogItem(
+            id: 'res-p2',
+            kind: ResourceCatalogKind.figma,
+            title: 'Design System',
+            url: 'https://figma.com/file/demo',
+            updatedAt: DateTime.utc(2026, 8, 3),
+          ),
+        );
+        await harness.controller.upsertResourcePasswordEntry(
+          ResourcePasswordEntry(
+            id: 'pwd-p2',
+            secretKey: 'pwd-p2-key',
+            site: 'Console Login',
+            username: 'ops@example.com',
+            updatedAt: DateTime.utc(2026, 8, 3),
+          ),
+          password: 'hidden',
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('resource-view-filter')), findsOneWidget);
+      expect(find.text('Design System'), findsOneWidget);
+      expect(find.text('Console Login'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('resource-filter-resources')),
+      );
+      await tester.tap(find.byKey(const Key('resource-filter-resources')));
+      await tester.pumpAndSettle();
+      expect(find.text('Design System'), findsOneWidget);
+      expect(find.text('Console Login'), findsNothing);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('resource-filter-passwords')),
+      );
+      await tester.tap(find.byKey(const Key('resource-filter-passwords')));
+      await tester.pumpAndSettle();
+      expect(find.text('Design System'), findsNothing);
+      expect(find.text('Console Login'), findsOneWidget);
+
+      // 3. Telegram tab: smart Bot & Chat accordion collapses/expands cleanly
+      await tester.tap(
+        find.byKey(const Key('options-tab-telegram')).hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Telegram bot token'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const Key('toggle-telegram-config-accordion')),
+      );
+      await tester.tap(
+        find.byKey(const Key('toggle-telegram-config-accordion')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Telegram bot token'), findsNothing);
+
+      // 4. Notifications tab: smart Server accordion collapses/expands cleanly
+      await tester.tap(find.byKey(const Key('options-tab-push')).hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.text('Serverless endpoint'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const Key('toggle-notification-server-accordion')),
+      );
+      await tester.tap(
+        find.byKey(const Key('toggle-notification-server-accordion')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Serverless endpoint'), findsNothing);
+
+      // 5. Remote Control tab: grouped cards render cleanly with zero overflow
+      await tester.tap(
+        find.byKey(const Key('options-tab-remote')).hitTestable(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('QUYỀN ĐIỀU KHIỂN'), findsOneWidget);
+      expect(find.text('Ghép app điều khiển'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'embeds sidebar tools inside workspace host while preserving rail, top bar, and project state',
+    (tester) async {
+      await _pumpHome(tester, harness);
+      final shell = Get.find<AppShellController>();
+      final selectedProject = harness.controller.project.value;
+
+      // Pick a non-default flow tab on Projects so we can confirm keep-alive.
+      await tester.tap(find.byKey(const Key('flow-tab-projectTasks')));
+      await tester.pumpAndSettle();
+      expect(shell.flowTab.value, ShellFlowTab.projectTasks);
+
+      // Open API Tool directly from the Activity Rail -> embedded beside rail.
+      await tester.tap(find.byKey(const Key('rail-tool-apiTool')));
+      await tester.pumpAndSettle();
+      expect(shell.workspace.value, ShellWorkspace.tool);
+      expect(shell.activeToolId.value, 'apiTool');
+      expect(shell.mountedToolIds, contains('apiTool'));
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+      expect(find.byKey(const Key('shell-top-bar')), findsOneWidget);
+      expect(find.byKey(const Key('api-tool-dialog')), findsOneWidget);
+
+      // Open API Monitor -> embedded beside rail with editable URL bar.
+      await tester.tap(find.byKey(const Key('rail-tool-apiMonitor')));
+      await tester.pumpAndSettle();
+      expect(shell.activeToolId.value, 'apiMonitor');
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+      expect(find.byKey(const Key('api-monitor-dialog')), findsOneWidget);
+      expect(find.byKey(const Key('api-monitor-url-field')), findsOneWidget);
+
+      // Open Disk Cleaner & AAB Checker -> embedded beside rail.
+      await tester.tap(find.byKey(const Key('rail-tool-diskCleaner')));
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 250)),
+      );
+      await tester.pumpAndSettle();
+      expect(shell.activeToolId.value, 'diskCleaner');
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+
+      await tester.ensureVisible(find.byKey(const Key('rail-tool-bundleCheck')));
+      await tester.tap(find.byKey(const Key('rail-tool-bundleCheck')));
+      await tester.pumpAndSettle();
+      expect(shell.activeToolId.value, 'bundleCheck');
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+
+      // Open Két sắt -> transient (never cached in mountedToolIds).
+      await tester.ensureVisible(find.byKey(const Key('rail-tool-safe')));
+      await tester.tap(find.byKey(const Key('rail-tool-safe')));
+      await tester.pumpAndSettle();
+      expect(shell.activeToolId.value, 'safe');
+      expect(shell.mountedToolIds, isNot(contains('safe')));
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+
+      // Open Settings from the sidebar footer -> embedded full-frame Settings.
+      await tester.tap(find.byKey(const Key('rail-workspace-settings')));
+      await tester.pumpAndSettle();
+      expect(shell.workspace.value, ShellWorkspace.settings);
+      expect(find.byKey(const Key('app-settings-view')), findsOneWidget);
+      expect(find.byKey(const Key('shell-activity-rail')), findsOneWidget);
+
+      // Return to Projects -> selected project and flow tab remain intact.
+      await tester.tap(find.byKey(const Key('rail-workspace-projects')));
+      await tester.pumpAndSettle();
+      expect(shell.workspace.value, ShellWorkspace.projects);
+      expect(harness.controller.project.value, selectedProject);
+      expect(shell.flowTab.value, ShellFlowTab.projectTasks);
+      expect(find.byKey(const Key('project-tasks-panel')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'toggles Activity Rail expanded mode and persists to ProjectStoreService',
+    (tester) async {
+      await _pumpHome(tester, harness);
+      final shell = Get.find<AppShellController>();
+      final store = Get.find<ProjectStoreService>();
+
+      expect(shell.isSidebarExpanded.value, isFalse);
+      expect(store.shellSidebarExpanded, isFalse);
+      expect(
+        tester.getSize(find.byKey(const Key('shell-activity-rail'))).width,
+        closeTo(86, 0.5),
+      );
+
+      await tester.tap(find.byKey(const Key('rail-toggle-expand')));
+      await tester.pumpAndSettle();
+      expect(shell.isSidebarExpanded.value, isTrue);
+      expect(store.shellSidebarExpanded, isTrue);
+      expect(
+        tester.getSize(find.byKey(const Key('shell-activity-rail'))).width,
+        closeTo(216, 0.5),
+      );
+      expect(find.text('KHÔNG GIAN'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('rail-toggle-expand')));
+      await tester.pumpAndSettle();
+      expect(shell.isSidebarExpanded.value, isFalse);
+      expect(store.shellSidebarExpanded, isFalse);
+      expect(
+        tester.getSize(find.byKey(const Key('shell-activity-rail'))).width,
+        closeTo(86, 0.5),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders 2-column Desktop Settings across themes, viewport sizes and 140% scale without overflow',
+    (tester) async {
+      await _pumpHome(tester, harness);
+      final settings = Get.find<AppSettingsService>();
+      final theme = Get.find<ThemeService>();
+
+      await tester.tap(find.byKey(const Key('rail-workspace-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('app-settings-view')), findsOneWidget);
+
+      // Switch across all 4 sections.
+      for (final section in ShellSettingsSection.values) {
+        await tester.tap(find.byKey(Key('settings-section-${section.name}')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      // Return to Appearance and test all themes + 140% scale + 3 viewports.
+      await tester.tap(find.byKey(const Key('settings-section-appearance')));
+      await tester.pumpAndSettle();
+      for (final choice in AppThemeChoice.values) {
+        final themeCard = find.byKey(Key('settings-theme-${choice.name}'));
+        await tester.ensureVisible(themeCard);
+        await tester.tap(themeCard);
+        await tester.pumpAndSettle();
+        expect(theme.choice.value, choice);
+        expect(tester.takeException(), isNull);
+      }
+
+      await tester.runAsync(() async {
+        await settings.setFontScale(1.4);
+        await settings.setInterfaceScale(1.4);
+      });
+      await tester.pumpAndSettle();
+
+      for (final size in const [
+        Size(1600, 900),
+        Size(1280, 720),
+        Size(960, 640),
+      ]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'renders redesigned CH Play and App Store cards with labeled buttons >= 34px across all themes',
+    (tester) async {
+      final path = harness.projectDirectory.path;
+      harness.controller.chPlayProjects.assignAll([
+        ChPlayProject(
+          id: 'play-card-check',
+          path: path,
+          displayName: 'Card Play',
+          applicationId: 'com.example.card.play',
+          track: 'production',
+          hasSavedGooglePlayJson: true,
+        ),
+      ]);
+      harness.controller.appStoreProjects.assignAll([
+        AppStoreProject(
+          id: 'ios-card-check',
+          path: path,
+          displayName: 'Card iOS',
+          bundleId: 'com.example.card.ios',
+          hasSavedP8PrivateKey: true,
+        ),
+      ]);
+
+      await _pumpHome(tester, harness);
+      tester.view.physicalSize = const Size(1440, 960);
+      await tester.pumpAndSettle();
+      final theme = Get.find<ThemeService>();
+
+      for (final choice in AppThemeChoice.values) {
+        await tester.runAsync(() => theme.setChoice(choice));
+        await tester.pumpAndSettle();
+
+        final playCard = find.byKey(
+          const Key('store-version-chplay-play-card-check'),
+        );
+        final iosCard = find.byKey(
+          const Key('store-version-appstore-ios-card-check'),
+        );
+        expect(playCard, findsOneWidget);
+        expect(iosCard, findsOneWidget);
+
+        for (final label in const ['Làm mới', 'Key', 'Sửa']) {
+          final button = find.descendant(
+            of: playCard,
+            matching: find.widgetWithText(OutlinedButton, label),
+          );
+          expect(button, findsOneWidget);
+          expect(tester.getSize(button).height, greaterThanOrEqualTo(34));
+        }
+
+        final releaseButton = find.descendant(
+          of: iosCard,
+          matching: find.widgetWithText(FilledButton, 'Release'),
+        );
+        expect(releaseButton, findsOneWidget);
+        expect(tester.getSize(releaseButton).height, greaterThanOrEqualTo(34));
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets(
+    'renders Clay Sáng and Clay Tối 3D inner rims and preview badges cleanly',
+    (tester) async {
+      await _pumpHome(tester, harness);
+      final theme = Get.find<ThemeService>();
+
+      // Console default should not paint ClayInnerRimPainter.
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is CustomPaint &&
+              (w.painter is ClayInnerRimPainter ||
+                  w.foregroundPainter is ClayInnerRimPainter),
+        ),
+        findsNothing,
+      );
+
+      for (final clayChoice in const [
+        AppThemeChoice.clayLight,
+        AppThemeChoice.clayDark,
+      ]) {
+        await tester.runAsync(() => theme.setChoice(clayChoice));
+        await tester.pumpAndSettle();
+        expect(AppCyberTheme.palette.isClay, isTrue);
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is CustomPaint &&
+                (w.painter is ClayInnerRimPainter ||
+                    w.foregroundPainter is ClayInnerRimPainter),
+          ),
+          findsWidgets,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      // Open Settings and verify both Clay 3D preview cards show the 3D badge.
+      await tester.tap(find.byKey(const Key('rail-workspace-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings-theme-clayLight')), findsOneWidget);
+      expect(find.byKey(const Key('settings-theme-clayDark')), findsOneWidget);
+      expect(find.text('3D'), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders Glass Sáng and Glass Tối frosted BackdropFilter, crystal rims and preview badges cleanly',
+    (tester) async {
+      await _pumpHome(tester, harness);
+      final theme = Get.find<ThemeService>();
+
+      // Console default should not create BackdropFilter or GlassEdgePainter.
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(
+        find.byWidgetPredicate(
+          (w) =>
+              w is CustomPaint &&
+              (w.painter is GlassEdgePainter ||
+                  w.foregroundPainter is GlassEdgePainter),
+        ),
+        findsNothing,
+      );
+
+      for (final glassChoice in const [
+        AppThemeChoice.glassLight,
+        AppThemeChoice.glassDark,
+      ]) {
+        await tester.runAsync(() => theme.setChoice(glassChoice));
+        await tester.pumpAndSettle();
+        expect(AppCyberTheme.palette.isGlass, isTrue);
+        expect(find.byType(BackdropFilter), findsWidgets);
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is CustomPaint &&
+                (w.painter is GlassEdgePainter ||
+                    w.foregroundPainter is GlassEdgePainter),
+          ),
+          findsWidgets,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      // Open Settings and verify both Glass preview cards show the GLASS badge.
+      await tester.tap(find.byKey(const Key('rail-workspace-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('settings-theme-glassLight')), findsOneWidget);
+      expect(find.byKey(const Key('settings-theme-glassDark')), findsOneWidget);
+      expect(find.text('GLASS'), findsNWidgets(2));
+
+      // Tune glass transparency, gloss and blur live via UI controls.
+      final settings = Get.find<AppSettingsService>();
+      final ultraClear = find.byKey(const Key('glass-preset-ultra-clear'));
+      await tester.ensureVisible(ultraClear);
+      await tester.tap(ultraClear);
+      await tester.pumpAndSettle();
+      expect(settings.glassTransparency.value, closeTo(0.78, 0.001));
+      expect(settings.glassGloss.value, closeTo(0.85, 0.001));
+      expect(settings.glassBlur.value, closeTo(12, 0.001));
+      expect(AppCyberTheme.glassPanelAlpha, closeTo(0.22, 0.001));
+
+      // Select a built-in workspace wallpaper and verify it renders behind shell.
+      final auroraPreset = find.byKey(
+        const Key('wallpaper-preset-auroraBoreal'),
+      );
+      await tester.ensureVisible(auroraPreset);
+      await tester.tap(auroraPreset);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('workspace-preset-wallpaper-auroraBoreal')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('wallpaper-dim-slider')), findsOneWidget);
+
+      // Apply a custom local wallpaper PNG file and then clear it.
+      final wallpaperFile = File(
+        '${harness.projectDirectory.path}/custom_bg.png',
+      );
+      // Minimal valid 1x1 PNG bytes
+      wallpaperFile.writeAsBytesSync(const <int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+        0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+      ]);
+      unawaited(settings.setCustomWallpaper(wallpaperFile.path));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('workspace-custom-wallpaper-image')),
+        findsOneWidget,
+      );
+
+      final clearBtn = find.byKey(const Key('clear-wallpaper-image'));
+      await tester.ensureVisible(clearBtn);
+      await tester.tap(clearBtn);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('workspace-custom-wallpaper-image')),
+        findsNothing,
+      );
+      expect(settings.wallpaperPreset.value, WorkspaceWallpaperPreset.none);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders luxury PRO badge on Account HUD for Founder Pro and Upgrade pill + Preview banner for Free accounts',
+    (tester) async {
+      final theme = Get.find<ThemeService>();
+      final auth = Get.put(AuthService(sessionStore: harness.controller.store));
+      auth.profile.value = CurrentUserProfile(
+        uid: 'owner-uid',
+        email: 'dattommy@vipmail.com',
+        displayName: 'Dat',
+        teamId: 'team-1',
+        teamName: 'ÉCO TEAM',
+        role: TeamRole.admin,
+        sessionExpiresAt: DateTime.utc(2030, 1, 1),
+      );
+      final pro = Get.put(
+        await ProSubscriptionService(
+          auth: auth,
+          theme: theme,
+        ).init(),
+      );
+
+      await _pumpHome(tester, harness);
+      expect(find.byKey(const Key('account-hud-pro-badge')), findsOneWidget);
+      expect(find.byKey(const Key('account-hud-upgrade-pro')), findsNothing);
+      expect(find.byKey(const Key('pro-preview-banner')), findsNothing);
+      expect(tester.takeException(), isNull);
+
+      // Switch to a Free user -> shows Upgrade PRO pill and supports 30s live preview banner
+      auth.profile.value = CurrentUserProfile(
+        uid: 'free-uid',
+        email: 'free@test.invalid',
+        displayName: 'Free User',
+        teamId: 'team-1',
+        teamName: 'FREE TEAM',
+        role: TeamRole.dev,
+        sessionExpiresAt: DateTime.utc(2030, 1, 1),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('account-hud-pro-badge')), findsNothing);
+      expect(find.byKey(const Key('account-hud-upgrade-pro')), findsOneWidget);
+
+      unawaited(pro.startPreview(AppThemeChoice.glassDark));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pro-preview-banner')), findsOneWidget);
+      expect(theme.choice.value, AppThemeChoice.glassDark);
+
+      await tester.tap(find.byKey(const Key('pro-preview-stop-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pro-preview-banner')), findsNothing);
+      expect(theme.choice.value, AppThemeChoice.console);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'renders unified themed window chrome on macOS & Windows top bar without overflow',
+    (tester) async {
+      const chromeChannel = WindowChromeService.defaultChannel;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(chromeChannel, (call) async {
+            if (call.method == 'initialize') {
+              return <String, Object?>{
+                'supported': true,
+                'maximized': false,
+                'fullScreen': false,
+                'focused': true,
+              };
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(chromeChannel, null),
+      );
+
+      final theme = Get.find<ThemeService>();
+      // Test Windows custom caption controls inside _ShellTopBar at 1280x720 and narrow 960x640
+      Get.put(
+        await WindowChromeService(
+          theme: theme,
+          platformOverride: WindowChromePlatform.windows,
+        ).init(),
+      );
+      await _pumpHome(tester, harness);
+      expect(find.byKey(const Key('window-drag-area')), findsOneWidget);
+      expect(find.byKey(const Key('windows-caption-buttons')), findsOneWidget);
+      expect(find.byKey(const Key('window-close-btn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(960, 640);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('window-close-btn')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Switch to macOS custom traffic-light inset on Glass Dark theme
+      Get.delete<WindowChromeService>(force: true);
+      Get.put(
+        await WindowChromeService(
+          theme: theme,
+          platformOverride: WindowChromePlatform.macOS,
+        ).init(),
+      );
+      await theme.setChoice(AppThemeChoice.glassDark);
+      await _pumpHome(tester, harness);
+      expect(find.byKey(const Key('windows-caption-buttons')), findsNothing);
+      expect(
+        tester.getSize(find.byKey(const Key('macos-traffic-light-inset'))).width,
+        kMacOsTrafficLightsWidth,
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
@@ -666,7 +1361,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Cỡ chữ · 100%'), findsOneWidget);
     expect(find.text('Kích thước giao diện · 100%'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('interface-scale-increase')));
+    final increaseInterface = find.byKey(const Key('interface-scale-increase'));
+    await tester.ensureVisible(increaseInterface);
+    await tester.tap(increaseInterface);
     await tester.pumpAndSettle();
     final settings = Get.find<AppSettingsService>();
     expect(settings.interfaceScale.value, 1.05);
@@ -737,31 +1434,36 @@ void main() {
     );
   });
 
-  testWidgets('reaches QA Desk from the project panel, menu and palette', (
-    tester,
-  ) async {
-    await _pumpHome(tester, harness);
+  testWidgets(
+    'reaches standalone tools from the activity rail, tools hub and palette',
+    (tester) async {
+      await _pumpHome(tester, harness);
 
-    // Plan Studio and QA Desk sit together as the project's own tools.
-    expect(find.byKey(const Key('project-tool-plan-studio')), findsOneWidget);
-    expect(find.byKey(const Key('project-tool-qa-desk')), findsOneWidget);
+      // Pinned shortcuts sit on the left Activity Rail.
+      expect(find.byKey(const Key('rail-tool-planStudio')), findsOneWidget);
+      expect(find.byKey(const Key('rail-tool-bundleCheck')), findsOneWidget);
 
-    await _pressPaletteShortcut(tester);
-    await tester.enterText(
-      find.byKey(const Key('command-palette-query')),
-      'QA:',
-    );
-    await tester.pumpAndSettle();
-    for (final id in const ['qa.run', 'qa.rerunFailed', 'qa.lastReport']) {
-      expect(find.byKey(Key('command-palette-item-$id')), findsOneWidget);
-    }
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+      await _pressPaletteShortcut(tester);
+      await tester.enterText(
+        find.byKey(const Key('command-palette-query')),
+        'AAB',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('command-palette-item-tool.bundleCheck')),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('automation-menu')));
-    await tester.pumpAndSettle();
-    expect(find.text('Chạy suite test của nhiều dự án.'), findsOneWidget);
-  });
+      await tester.tap(find.byKey(const Key('rail-workspace-tools')));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Soi chữ ký, env & cài thử AAB'),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('lists project-scoped Fastlane lanes as commands', (
     tester,
@@ -3254,13 +3956,42 @@ Future<void> _pressPaletteShortcut(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-/// The header keeps one overflow menu now; tools open through it.
+/// Opens a standalone module through the Tools Hub or a project technical task
+/// through the dedicated "Tác vụ & Git" tab.
 Future<void> _openAutomationMenuItem(WidgetTester tester, String label) async {
-  await tester.ensureVisible(find.byKey(const Key('automation-menu')));
+  const projectTaskLabels = {
+    'Clone Android CI/CD',
+    'Clone Android CI/CD fallback',
+    'Tạo Android JKS',
+    'Pull branch từ remote',
+    'Kiểm tra và cập nhật Fastlane',
+    'Flutter clean',
+    'Flutter pub get',
+  };
+
+  if (projectTaskLabels.contains(label)) {
+    await tester.tap(find.byKey(const Key('flow-tab-projectTasks')));
+    await tester.pumpAndSettle();
+    final target = find.descendant(
+      of: find.byKey(const Key('project-tasks-panel')),
+      matching: find.text(label),
+    );
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    return;
+  }
+
+  await tester.tap(find.byKey(const Key('rail-workspace-tools')));
   await tester.pumpAndSettle();
-  await tester.tap(find.byKey(const Key('automation-menu')));
+  final target = find.descendant(
+    of: find.byKey(const Key('tools-hub-view')),
+    matching: find.text(label),
+  );
+  await tester.ensureVisible(target);
   await tester.pumpAndSettle();
-  await tester.tap(find.text(label));
+  await tester.tap(target);
   await tester.pumpAndSettle();
 }
 

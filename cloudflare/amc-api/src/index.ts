@@ -2,6 +2,15 @@ import { generateReleaseNotes } from './ai';
 import { analyticsAccess, analyticsFeatures, cleanupAnalytics, ingestAnalytics } from './analytics';
 import { deleteApiToolCollection, loadApiTools, replaceApiTools } from './apiTools';
 import { type AuthContext, authenticate, login, logout, me, register } from './auth';
+import {
+  adminGrantPro,
+  billingStatus,
+  createAdminLicenseKey,
+  listAdminLicenseKeys,
+  redeemLicenseKey,
+  revokeAdminLicenseKey,
+  updateAdminPaymentConfig,
+} from './billing';
 import { ApiError, errorResponse, json } from './http';
 import { collectFuel, readFuel } from './fuel';
 import { collectGold, readGold } from './gold';
@@ -56,6 +65,17 @@ const routes: Route[] = [
   route('GET', '/v1/analytics/access', { session: (_, env, auth) => analyticsAccess(env, auth) }),
   route('POST', '/v1/analytics/events', { session: (request, env, auth) => ingestAnalytics(request, env, auth) }),
   route('GET', '/v1/analytics/features', { session: (request, env, auth) => analyticsFeatures(request, env, auth) }),
+  route('GET', '/v1/billing/status', { session: (_, env, auth) => billingStatus(env, auth) }),
+  route('POST', '/v1/billing/redeem', { session: (request, env, auth) => redeemLicenseKey(request, env, auth) }),
+  route('GET', '/v1/billing/admin/keys', { session: (_, env, auth) => listAdminLicenseKeys(env, auth) }),
+  route('POST', '/v1/billing/admin/keys', { session: (request, env, auth) => createAdminLicenseKey(request, env, auth) }),
+  route('DELETE', '/v1/billing/admin/keys/:id', {
+    session: (_, env, auth, p) => revokeAdminLicenseKey(env, auth, p.id),
+  }),
+  route('POST', '/v1/billing/admin/grant', { session: (request, env, auth) => adminGrantPro(request, env, auth) }),
+  route('PUT', '/v1/billing/admin/payment-config', {
+    session: (request, env, auth) => updateAdminPaymentConfig(request, env, auth),
+  }),
   route('GET', '/v1/health', { public: async () => json({ ok: true }) }),
   route('POST', '/v1/auth/register', { public: (request, env) => register(request, env) }),
   route('POST', '/v1/auth/login', { public: (request, env) => login(request, env) }),

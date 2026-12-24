@@ -34,9 +34,47 @@ std::wstring ExecutableDirectory() {
   const size_t separator = executable.find_last_of(L"\\/");
   return separator == std::wstring::npos ? std::wstring() : executable.substr(0, separator);
 }
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
+
+COLORREF ArgbToColorRef(uint32_t argb) {
+  const BYTE r = static_cast<BYTE>((argb >> 16) & 0xFF);
+  const BYTE g = static_cast<BYTE>((argb >> 8) & 0xFF);
+  const BYTE b = static_cast<BYTE>(argb & 0xFF);
+  return RGB(r, g, b);
+}
+
+uint32_t ReadUint32FromMap(const flutter::EncodableMap& map, const char* key, uint32_t fallback) {
+  const auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return fallback;
+  if (const auto* narrow = std::get_if<int32_t>(&it->second)) {
+    return static_cast<uint32_t>(*narrow);
+  }
+  if (const auto* wide = std::get_if<int64_t>(&it->second)) {
+    return static_cast<uint32_t>(*wide);
+  }
+  return fallback;
+}
+
+bool ReadBoolFromMap(const flutter::EncodableMap& map, const char* key, bool fallback) {
+  const auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return fallback;
+  if (const auto* flag = std::get_if<bool>(&it->second)) return *flag;
+  return fallback;
+}
 constexpr wchar_t kGoldWidgetRegKey[] = L"Software\\AMC\\GoldWidget";
 
 bool LoadGoldWidgetOrigin(int* out_x, int* out_y) {
@@ -610,11 +648,9 @@ bool FlutterWindow::OnCreate() {
         const auto* args = call.arguments() ? std::get_if<flutter::EncodableMap>(call.arguments()) : nullptr;
         if (!args) { result->Error("arguments", "Expected configuration"); return; }
         const auto enabled = args->find(Value("enabled"));
-        const auto remote = args->find(Value("remote"));
         const bool requested = enabled != args->end() && std::get<bool>(enabled->second);
         if (!SetTray(requested)) { result->Error("tray", "Cannot create AMC tray"); return; }
         background_ = requested;
-        remote_background_ = remote != args->end() && std::get<bool>(remote->second);
         if (!requested && !IsWindowVisible(GetHandle())) RestoreMain();
         result->Success(); return;
       }
@@ -640,6 +676,7 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       }
     });
+    SetUpWindowChrome();
     SetUpGuardHost();
     SetUpGoldWidgetHost();
     WTSRegisterSessionNotification(GetHandle(), NOTIFY_FOR_THIS_SESSION);
@@ -647,6 +684,149 @@ bool FlutterWindow::OnCreate() {
   }
   flutter_controller_->ForceRedraw();
   return true;
+}
+
+void FlutterWindow::SetUpWindowChrome() {
+  const HWND hwnd = GetHandle();
+  if (!hwnd || !flutter_controller_) return;
+
+  custom_chrome_ = true;
+  SetUseSystemTheme(false);
+
+  // Keep native drop shadow and Windows 11 rounded corners while removing the
+  // default OS caption via WM_NCCALCSIZE.
+  const MARGINS margins{0, 0, 1, 0};
+  DwmExtendFrameIntoClientArea(hwnd, &margins);
+  const DWORD corner_preference = 2;  // DWMWCP_ROUND
+  DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &corner_preference, sizeof(corner_preference));
+  ApplyWindowChromeTheme();
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+
+  window_chrome_ = std::make_unique<flutter::MethodChannel<Value>>(
+      flutter_controller_->engine()->messenger(), "amc/window_chrome",
+      &flutter::StandardMethodCodec::GetInstance());
+  window_chrome_->SetMethodCallHandler([this](const auto& call, auto result) {
+    const HWND window = GetHandle();
+    const auto& method = call.method_name();
+    auto parse_theme = [this](const flutter::EncodableValue* raw_args) {
+      if (!raw_args) return;
+      const auto* map = std::get_if<flutter::EncodableMap>(raw_args);
+      if (!map) return;
+      chrome_is_dark_ = ReadBoolFromMap(*map, "isDark", chrome_is_dark_);
+      chrome_bg_color_ = ReadUint32FromMap(*map, "backgroundColor", chrome_bg_color_);
+      chrome_caption_color_ = ReadUint32FromMap(*map, "captionColor", chrome_caption_color_);
+      chrome_border_color_ = ReadUint32FromMap(*map, "borderColor", chrome_border_color_);
+      chrome_text_color_ = ReadUint32FromMap(*map, "textColor", chrome_text_color_);
+      ApplyWindowChromeTheme();
+    };
+
+    if (method == "initialize") {
+      parse_theme(call.arguments());
+      const bool maximized = window && IsZoomed(window) != FALSE;
+      const bool focused = window && GetForegroundWindow() == window;
+      last_chrome_maximized_ = maximized;
+      last_chrome_focused_ = focused;
+      chrome_state_emitted_ = true;
+      result->Success(Value(flutter::EncodableMap{
+          {Value("supported"), Value(true)},
+          {Value("maximized"), Value(maximized)},
+          {Value("fullScreen"), Value(false)},
+          {Value("focused"), Value(focused)},
+      }));
+      return;
+    }
+    if (method == "applyTheme") {
+      parse_theme(call.arguments());
+      result->Success();
+      return;
+    }
+    if (method == "startDrag") {
+      if (window) {
+        ReleaseCapture();
+        SendMessage(window, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      }
+      result->Success();
+      return;
+    }
+    if (method == "minimize") {
+      if (window) ShowWindow(window, SW_MINIMIZE);
+      result->Success();
+      return;
+    }
+    if (method == "toggleMaximize") {
+      if (window) {
+        ShowWindow(window, IsZoomed(window) ? SW_RESTORE : SW_MAXIMIZE);
+        EmitWindowChromeState(true);
+      }
+      result->Success();
+      return;
+    }
+    if (method == "close") {
+      if (window) PostMessage(window, WM_CLOSE, 0, 0);
+      result->Success();
+      return;
+    }
+    if (method == "showSystemMenu") {
+      if (window) {
+        HMENU menu = GetSystemMenu(window, FALSE);
+        if (menu) {
+          const bool zoomed = IsZoomed(window) != FALSE;
+          EnableMenuItem(menu, SC_RESTORE, MF_BYCOMMAND | (zoomed ? MF_ENABLED : MF_GRAYED));
+          EnableMenuItem(menu, SC_MOVE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+          EnableMenuItem(menu, SC_SIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+          EnableMenuItem(menu, SC_MAXIMIZE, MF_BYCOMMAND | (zoomed ? MF_GRAYED : MF_ENABLED));
+          POINT pt{};
+          GetCursorPos(&pt);
+          const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                          pt.x, pt.y, 0, window, nullptr);
+          if (cmd != 0) {
+            PostMessage(window, WM_SYSCOMMAND, cmd, 0);
+          }
+        }
+      }
+      result->Success();
+      return;
+    }
+    result->NotImplemented();
+  });
+}
+
+void FlutterWindow::ApplyWindowChromeTheme() {
+  const HWND hwnd = GetHandle();
+  if (!hwnd) return;
+  const BOOL dark = chrome_is_dark_ ? TRUE : FALSE;
+  DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
+  const COLORREF border = ArgbToColorRef(chrome_border_color_);
+  const COLORREF caption = ArgbToColorRef(chrome_caption_color_);
+  const COLORREF text = ArgbToColorRef(chrome_text_color_);
+  // Windows 11+ attributes; harmlessly ignored on Windows 10.
+  DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
+  DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+  DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &text, sizeof(text));
+}
+
+void FlutterWindow::EmitWindowChromeState(bool force) {
+  const HWND hwnd = GetHandle();
+  if (!hwnd || !window_chrome_ || !custom_chrome_) return;
+  const bool maximized = IsZoomed(hwnd) != FALSE;
+  const bool focused = GetForegroundWindow() == hwnd;
+  if (!force && chrome_state_emitted_ &&
+      last_chrome_maximized_ == maximized &&
+      last_chrome_focused_ == focused) {
+    return;
+  }
+  chrome_state_emitted_ = true;
+  last_chrome_maximized_ = maximized;
+  last_chrome_focused_ = focused;
+  window_chrome_->InvokeMethod(
+      "stateChanged",
+      std::make_unique<Value>(flutter::EncodableMap{
+          {Value("maximized"), Value(maximized)},
+          {Value("fullScreen"), Value(false)},
+          {Value("focused"), Value(focused)},
+      }));
 }
 
 void FlutterWindow::OnDestroy() {
@@ -658,6 +838,7 @@ void FlutterWindow::OnDestroy() {
   if (gold_widget_) { gold_widget_->SetMethodCallHandler(nullptr); gold_widget_.reset(); }
   if (background_channel_) { background_channel_->SetMethodCallHandler(nullptr); background_channel_.reset(); }
   if (windows_) { windows_->SetMethodCallHandler(nullptr); windows_.reset(); }
+  if (window_chrome_) { window_chrome_->SetMethodCallHandler(nullptr); window_chrome_.reset(); }
   if (reminders_) { reminders_->SetMethodCallHandler(nullptr); reminders_.reset(); }
   flutter_controller_.reset();
   Win32Window::OnDestroy();
@@ -683,6 +864,84 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     std::unique_ptr<ElevatedReply> reply(reinterpret_cast<ElevatedReply*>(lparam));
     reply->result->Success(Value(static_cast<int64_t>(reply->exit_code)));
     return 0;
+  }
+  if (!main_ && custom_chrome_) {
+    if (message == WM_NCCALCSIZE && wparam == TRUE) {
+      auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+      if (IsZoomed(hwnd)) {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfo(monitor, &mi)) {
+          params->rgrc[0] = mi.rcWork;
+          // Preserve 1px hover edge when an auto-hide taskbar occupies the monitor.
+          if (mi.rcWork.left == mi.rcMonitor.left &&
+              mi.rcWork.top == mi.rcMonitor.top &&
+              mi.rcWork.right == mi.rcMonitor.right &&
+              mi.rcWork.bottom == mi.rcMonitor.bottom) {
+            params->rgrc[0].bottom -= 1;
+          }
+        }
+      }
+      return 0;
+    }
+    if (message == WM_NCHITTEST) {
+      if (!IsZoomed(hwnd)) {
+        const int x = static_cast<short>(LOWORD(lparam));
+        const int y = static_cast<short>(HIWORD(lparam));
+        RECT wr{};
+        GetWindowRect(hwnd, &wr);
+        const UINT dpi = FlutterDesktopGetDpiForMonitor(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+        const int border = std::max(6, static_cast<int>(6 * dpi / 96));
+        const bool left = x >= wr.left && x < wr.left + border;
+        const bool right = x < wr.right && x >= wr.right - border;
+        const bool top = y >= wr.top && y < wr.top + border;
+        const bool bottom = y < wr.bottom && y >= wr.bottom - border;
+        if (top && left) return HTTOPLEFT;
+        if (top && right) return HTTOPRIGHT;
+        if (bottom && left) return HTBOTTOMLEFT;
+        if (bottom && right) return HTBOTTOMRIGHT;
+        if (top) return HTTOP;
+        if (bottom) return HTBOTTOM;
+        if (left) return HTLEFT;
+        if (right) return HTRIGHT;
+      }
+      return HTCLIENT;
+    }
+    if (message == WM_ERASEBKGND) {
+      HDC hdc = reinterpret_cast<HDC>(wparam);
+      if (hdc) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH brush = CreateSolidBrush(ArgbToColorRef(chrome_bg_color_));
+        FillRect(hdc, &rc, brush);
+        DeleteObject(brush);
+      }
+      return 1;
+    }
+    if (message == WM_DWMCOLORIZATIONCOLORCHANGED) {
+      ApplyWindowChromeTheme();
+      return 0;
+    }
+    if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
+      EmitWindowChromeState();
+    }
+    if (message == WM_ACTIVATE) {
+      const bool focused = LOWORD(wparam) != WA_INACTIVE;
+      if (window_chrome_ && (!chrome_state_emitted_ || last_chrome_focused_ != focused)) {
+        chrome_state_emitted_ = true;
+        last_chrome_focused_ = focused;
+        last_chrome_maximized_ = IsZoomed(hwnd) != FALSE;
+        window_chrome_->InvokeMethod(
+            "stateChanged",
+            std::make_unique<Value>(flutter::EncodableMap{
+                {Value("maximized"), Value(last_chrome_maximized_)},
+                {Value("fullScreen"), Value(false)},
+                {Value("focused"), Value(focused)},
+            }));
+      }
+    }
   }
   if (message == WM_CLOSE) {
     if (main_ && is_guard_prompt_) {
@@ -739,7 +998,6 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
     if (lparam == WM_RBUTTONUP) {
       HMENU menu = CreatePopupMenu();
       AppendMenu(menu, MF_STRING, 1, L"Mo App Management Center");
-      if (remote_background_) AppendMenu(menu, MF_STRING, 5, L"SwiftDesk - Dieu khien may tinh");
       AppendMenu(menu, MF_STRING, 2, L"Hom nay");
       AppendMenu(menu, MF_STRING, 3, L"Tam ngung / Tiep tuc nhac");
       AppendMenu(menu, MF_SEPARATOR, 0, nullptr);
@@ -750,7 +1008,6 @@ LRESULT FlutterWindow::MessageHandler(HWND hwnd, UINT message, WPARAM wparam, LP
       if (selected == 1) RestoreMain();
       if (selected == 2) { RestoreMain(); reminders_->InvokeMethod("today", nullptr); }
       if (selected == 3) reminders_->InvokeMethod("pause", nullptr);
-      if (selected == 5) { RestoreMain(); background_channel_->InvokeMethod("open", std::make_unique<Value>("remoteHost")); }
       if (selected == 4) {
         restore_background_ = background_;
         background_ = false;

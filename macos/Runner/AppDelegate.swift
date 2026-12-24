@@ -40,7 +40,7 @@ class AppDelegate: FlutterAppDelegate {
             self.statusItem?.button?.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: "App Management Center")
           }
           let menu = NSMenu()
-          for (title, selector) in [("Mở AMC", #selector(self.restoreAMC)), ("Giá vàng & xăng", #selector(self.openGoldWidgetDialog)), ("SwiftDesk", #selector(self.openRemote)), ("Thoát AMC", #selector(self.quitAMC))] {
+          for (title, selector) in [("Mở AMC", #selector(self.restoreAMC)), ("Giá vàng & xăng", #selector(self.openGoldWidgetDialog)), ("Thoát AMC", #selector(self.quitAMC))] {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             item.target = self; menu.addItem(item)
           }
@@ -117,7 +117,6 @@ class AppDelegate: FlutterAppDelegate {
     restoreAMC()
     backgroundChannel?.invokeMethod("open", arguments: "goldWidget")
   }
-  @objc private func openRemote() { restoreAMC(); backgroundChannel?.invokeMethod("open", arguments: "remoteHost") }
   @objc private func quitAMC() { NSApp.terminate(nil) }
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if quitting || backgroundChannel == nil { return .terminateNow }

@@ -21,7 +21,6 @@ import 'package:app_management_center/app/modules/bundle_check/services/bundle_c
 import 'package:app_management_center/app/modules/bundle_check/services/bundle_check_store.dart';
 import 'package:app_management_center/app/modules/bundle_check/telegram/telegram_intake_service.dart';
 import 'package:app_management_center/app/modules/bundle_check/telegram/telegram_intake_store.dart';
-import 'package:app_management_center/app/modules/qa_desk/services/qa_desk_runtime.dart';
 import 'package:app_management_center/app/services/android_cicd_clone_service.dart';
 import 'package:app_management_center/app/services/android_keystore_generation_service.dart';
 import 'package:app_management_center/app/services/api_monitor_service.dart';
@@ -49,6 +48,7 @@ import 'package:app_management_center/app/services/google_drive_release_upload_s
 import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/mobile_control_credential_store_service.dart';
 import 'package:app_management_center/app/services/notification_credential_store_service.dart';
+import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:app_management_center/app/services/release_apk_artifact_service.dart';
 import 'package:app_management_center/app/services/release_installer_artifact_service.dart';
@@ -60,11 +60,12 @@ import 'package:app_management_center/app/services/resource_catalog_excel_servic
 import 'package:app_management_center/app/services/resource_catalog_password_store_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
+import 'package:app_management_center/app/services/app_locale_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
+import 'package:app_management_center/app/services/window_chrome_service.dart';
 import 'package:app_management_center/app/services/telegram_credential_store_service.dart';
 import 'package:app_management_center/app/services/telegram_release_notification_service.dart';
-import 'package:app_management_center/app/services/qa_desk_host_service.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
@@ -80,6 +81,17 @@ class AppBinding extends Bindings {
     );
     await Get.putAsync<AppSettingsService>(
       () => AppSettingsService().init(),
+      permanent: true,
+    );
+    await Get.putAsync<AppLocaleService>(
+      () => AppLocaleService().init(),
+      permanent: true,
+    );
+    await Get.putAsync<WindowChromeService>(
+      () => WindowChromeService(
+        theme: Get.find<ThemeService>(),
+        settings: Get.find<AppSettingsService>(),
+      ).init(),
       permanent: true,
     );
     final tokenStore = Get.put<AuthTokenStoreService>(
@@ -106,6 +118,14 @@ class AppBinding extends Bindings {
       permanent: true,
     );
     api?.onUnauthorized = () => unawaited(auth.handleSessionRejected());
+    await Get.putAsync<ProSubscriptionService>(
+      () => ProSubscriptionService(
+        auth: auth,
+        theme: Get.find<ThemeService>(),
+        dataSource: api == null ? null : AmcProBillingDataSource(api),
+      ).init(),
+      permanent: true,
+    );
     if (api != null && (Platform.isWindows || Platform.isMacOS)) {
       final prefs = await SharedPreferences.getInstance();
       final fallbackHttp = http.Client();
@@ -432,14 +452,6 @@ class AppBinding extends Bindings {
         cicdInstaller: Get.find<CiCdDependencyInstallerService>(),
         machineShutdown: Get.find<MachinePowerService>(),
       ),
-    );
-    QaDeskRuntime.analytics = Get.isRegistered<FeatureAnalyticsService>()
-        ? Get.find<FeatureAnalyticsService>()
-        : null;
-    QaDeskRuntime.host = AmcQaDeskHost(
-      runner: Get.find<ReleaseRunnerService>(),
-      home: () => Get.find<HomeController>(),
-      api: Get.isRegistered<AmcApiClient>() ? Get.find<AmcApiClient>() : null,
     );
   }
 }

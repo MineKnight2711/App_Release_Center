@@ -214,7 +214,9 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_DWMCOLORIZATIONCOLORCHANGED:
-      UpdateTheme(hwnd);
+      if (use_system_theme_) {
+        UpdateTheme(hwnd);
+      }
       return 0;
   }
 
@@ -261,6 +263,10 @@ HWND Win32Window::GetHandle() {
 
 void Win32Window::SetQuitOnClose(bool quit_on_close) {
   quit_on_close_ = quit_on_close;
+}
+
+void Win32Window::SetUseSystemTheme(bool use_system_theme) {
+  use_system_theme_ = use_system_theme;
 }
 
 bool Win32Window::OnCreate() {

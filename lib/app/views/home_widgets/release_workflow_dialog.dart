@@ -305,6 +305,7 @@ class _ReleaseWorkflowButton extends GetView<HomeController> {
   @override
   Widget build(BuildContext context) {
     return Obx(() {
+      AppLocaleService.currentLanguage;
       final workflow = controller.releaseWorkflow;
       final hasRun = workflow.currentRun.value != null;
       final enabled =
@@ -320,7 +321,9 @@ class _ReleaseWorkflowButton extends GetView<HomeController> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : Icon(hasRun ? Icons.monitor_heart_outlined : Icons.rocket_launch);
-      final label = hasRun ? 'Theo dõi release' : 'Chạy release';
+      final label = hasRun
+          ? trBi('Theo dõi release', 'Release status')
+          : tr('shell.run_release');
       final onPressed = enabled
           ? () => _chooseReleaseWorkflow(context, controller)
           : null;

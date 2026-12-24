@@ -15,59 +15,37 @@ class _ProjectPanel extends GetView<HomeController> {
         final header = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const _PanelTitle(icon: Icons.folder_open_outlined, title: 'Dự án'),
-            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _PanelTitle(
+                    icon: Icons.folder_open_outlined,
+                    title: tr('shell.projects'),
+                  ),
+                ),
+                Tooltip(
+                  message: tr('shell.toggle_projects_hide'),
+                  child: IconButton(
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => Get.find<AppShellController>()
+                        .setProjectPanelVisible(false),
+                    icon: const Icon(Icons.chevron_left_rounded, size: 18),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
                 onPressed: () => _chooseProjectAndSetup(context),
                 icon: const Icon(Icons.drive_folder_upload_outlined),
-                label: const Text('Chọn thư mục'),
-              ),
-            ),
-            const SizedBox(height: 16),
-            const _PanelTitle(
-              icon: Icons.handyman_outlined,
-              title: 'Công cụ dự án',
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: const Key('project-tool-plan-studio'),
-                onPressed: () => showPlanStudio(
-                  context,
-                  projectPath: controller.project.value?.path,
-                ),
-                icon: const Icon(Icons.view_kanban_outlined),
-                label: const Text('Plan Studio · Công việc'),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: const Key('project-tool-qa-desk'),
-                onPressed: () => showQaDesk(
-                  context,
-                  projectPath: controller.project.value?.path,
-                ),
-                icon: const Icon(Icons.science_outlined),
-                label: const Text('QA Desk · Kiểm thử'),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                key: const Key('project-tool-swift-desk'),
-                onPressed: () => showSwiftDesk(context),
-                icon: const Icon(Icons.connected_tv_outlined),
-                label: const Text('SwiftDesk · Điều khiển máy tính'),
+                label: Text(tr('project.choose_folder')),
               ),
             ),
             const SizedBox(height: 12),
             Obx(() {
+              AppLocaleService.currentLanguage;
               final project = controller.project.value;
               final error = controller.projectError.value;
 
@@ -77,7 +55,7 @@ class _ProjectPanel extends GetView<HomeController> {
 
               if (project == null) {
                 return Text(
-                  error.isEmpty ? 'Chưa chọn dự án' : error,
+                  error.isEmpty ? tr('project.none_selected') : error,
                   style: TextStyle(
                     color: error.isEmpty
                         ? Theme.of(context).colorScheme.onSurfaceVariant
@@ -91,10 +69,10 @@ class _ProjectPanel extends GetView<HomeController> {
             const SizedBox(height: 16),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: _PanelTitle(
                     icon: Icons.history_outlined,
-                    title: 'Gần đây',
+                    title: tr('project.recent'),
                   ),
                 ),
                 Obx(() {

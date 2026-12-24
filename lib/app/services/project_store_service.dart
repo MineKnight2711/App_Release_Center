@@ -46,6 +46,10 @@ class ProjectStoreService extends GetxService implements AuthSessionStore {
   static const _apiToolHistoryKey = 'api_tool_history';
   static const _apiToolTimeoutSecondsKey = 'api_tool_timeout_seconds';
   static const _recentCommandIdsKey = 'recent_command_ids';
+  static const _shellPinnedToolIdsKey = 'shell_pinned_tool_ids';
+  static const _shellProjectPanelVisibleKey = 'shell_project_panel_visible';
+  static const _shellOptionsPanelVisibleKey = 'shell_options_panel_visible';
+  static const _shellSidebarExpandedKey = 'shell_sidebar_expanded';
   static const _iosBuildHostLinkKey = 'ios_build_host_link';
   static const _iosBuildHostActiveStepKey = 'ios_build_host_active_step';
   static const _apiToolHistoryLimit = 50;
@@ -78,6 +82,19 @@ class ProjectStoreService extends GetxService implements AuthSessionStore {
     if (stored == null) return const [];
     return stored.take(_recentCommandIdsLimit).toList();
   }
+
+  /// Null until the user customizes their pinned Activity Rail tools.
+  List<String>? get shellPinnedToolIds =>
+      _preferences.getStringList(_shellPinnedToolIdsKey);
+
+  bool get shellProjectPanelVisible =>
+      _preferences.getBool(_shellProjectPanelVisibleKey) ?? true;
+
+  bool get shellOptionsPanelVisible =>
+      _preferences.getBool(_shellOptionsPanelVisibleKey) ?? true;
+
+  bool get shellSidebarExpanded =>
+      _preferences.getBool(_shellSidebarExpandedKey) ?? false;
 
   @override
   AuthSessionMetadata? get authSession {
@@ -644,6 +661,22 @@ class ProjectStoreService extends GetxService implements AuthSessionStore {
       _recentCommandIdsKey,
       ids.take(_recentCommandIdsLimit).toList(),
     );
+  }
+
+  Future<void> saveShellPinnedToolIds(List<String> ids) async {
+    await _preferences.setStringList(_shellPinnedToolIdsKey, ids);
+  }
+
+  Future<void> saveShellProjectPanelVisible(bool visible) async {
+    await _preferences.setBool(_shellProjectPanelVisibleKey, visible);
+  }
+
+  Future<void> saveShellOptionsPanelVisible(bool visible) async {
+    await _preferences.setBool(_shellOptionsPanelVisibleKey, visible);
+  }
+
+  Future<void> saveShellSidebarExpanded(bool expanded) async {
+    await _preferences.setBool(_shellSidebarExpandedKey, expanded);
   }
 
   Future<void> saveApiToolTimeoutSeconds(int seconds) async {

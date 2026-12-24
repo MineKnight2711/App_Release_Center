@@ -55,6 +55,30 @@ class AppPalette {
     // Repeated alphas & overlay helpers
     required this.panelAlphaMuted,
     required this.dialogGlowColor,
+
+    // Claymorphism 3D surface capabilities (defaults keep flat/cyber themes unchanged)
+    this.isClay = false,
+    this.panelRadius = 10,
+    this.cardRadius = 9,
+    this.controlRadius = 8,
+    this.clayShadowDark = Colors.transparent,
+    this.clayShadowLight = Colors.transparent,
+    this.clayInnerHighlight = Colors.transparent,
+    this.clayInnerShadow = Colors.transparent,
+    this.claySurfaceTop = Colors.transparent,
+    this.claySurfaceBottom = Colors.transparent,
+    this.clayWell = Colors.transparent,
+
+    // Glassmorphism surface capabilities (defaults keep other themes unchanged)
+    this.isGlass = false,
+    this.glassBlurSigma = 0,
+    this.glassRimTop = Colors.transparent,
+    this.glassRimBottom = Colors.transparent,
+    this.glassSheen = Colors.transparent,
+    this.glassWell = Colors.transparent,
+    this.glassOrbPrimary = Colors.transparent,
+    this.glassOrbSecondary = Colors.transparent,
+    this.glassOrbTertiary = Colors.transparent,
   });
 
   // Surfaces
@@ -108,6 +132,30 @@ class AppPalette {
   // Overlays
   final double panelAlphaMuted;
   final Color dialogGlowColor;
+
+  // Claymorphism 3D surface capabilities
+  final bool isClay;
+  final double panelRadius;
+  final double cardRadius;
+  final double controlRadius;
+  final Color clayShadowDark;
+  final Color clayShadowLight;
+  final Color clayInnerHighlight;
+  final Color clayInnerShadow;
+  final Color claySurfaceTop;
+  final Color claySurfaceBottom;
+  final Color clayWell;
+
+  // Glassmorphism surface capabilities
+  final bool isGlass;
+  final double glassBlurSigma;
+  final Color glassRimTop;
+  final Color glassRimBottom;
+  final Color glassSheen;
+  final Color glassWell;
+  final Color glassOrbPrimary;
+  final Color glassOrbSecondary;
+  final Color glassOrbTertiary;
 
   bool get isDark => brightness == Brightness.dark;
 }

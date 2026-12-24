@@ -52,6 +52,10 @@ class Win32Window {
   // If true, closing this window will quit the application.
   void SetQuitOnClose(bool quit_on_close);
 
+  // When false, WM_DWMCOLORIZATIONCOLORCHANGED leaves theme styling to the
+  // subclass (used by AMC's custom theme-synced window chrome).
+  void SetUseSystemTheme(bool use_system_theme);
+
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
@@ -91,6 +95,7 @@ class Win32Window {
   static void UpdateTheme(HWND const window);
 
   bool quit_on_close_ = false;
+  bool use_system_theme_ = true;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

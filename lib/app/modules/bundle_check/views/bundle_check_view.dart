@@ -1,6 +1,8 @@
 import 'dart:io';
 import '../../analytics/feature_analytics_service.dart';
 
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/modules/shared/module_widgets.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:desktop_drop/desktop_drop.dart';
@@ -19,17 +21,27 @@ import 'device_run_card.dart';
 import 'env_contract_dialog.dart';
 import 'telegram_bot_dialog.dart';
 
-/// Opens the AAB checker as a full page over the shell.
-Future<void> showBundleCheck(BuildContext context) => Navigator.of(
-  context,
-).push<void>(MaterialPageRoute(builder: (_) => const BundleCheckView()));
+/// Opens the AAB checker inside the desktop workspace host (or pushes a route
+/// in standalone/test contexts).
+Future<void> showBundleCheck(BuildContext context) {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('bundleCheck');
+    return Future.value();
+  }
+  return Navigator.of(
+    context,
+  ).push<void>(MaterialPageRoute(builder: (_) => const BundleCheckView()));
+}
 
 /// Drop an AAB, get three answers: built right, env complete, runs.
 class BundleCheckView extends StatefulWidget {
-  const BundleCheckView({super.key, this.controller});
+  const BundleCheckView({super.key, this.controller, this.embedded = false});
 
   /// Injected by the tests; left null the page builds its own.
   final BundleCheckController? controller;
+
+  /// True when hosted directly inside the desktop workspace frame.
+  final bool embedded;
 
   @override
   State<BundleCheckView> createState() => _BundleCheckViewState();
@@ -65,7 +77,8 @@ class _BundleCheckViewState extends State<BundleCheckView> {
       builder: (context, _) {
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Kiểm tra AAB'),
+            automaticallyImplyLeading: !widget.embedded,
+            title: Text(tr('tools.bundle_check_title')),
             actions: [
               if (Get.isRegistered<TelegramIntakeService>())
                 _TelegramBotButton(service: Get.find<TelegramIntakeService>()),
@@ -183,7 +196,7 @@ class _BundletoolStatus extends StatelessWidget {
                 : Icons.error_outline,
             size: 18,
           ),
-          label: const Text('Tải bundletool'),
+          label: Text(trBi('Tải bundletool', 'Download bundletool')),
         ),
       ),
     };
@@ -207,13 +220,13 @@ class _SidePanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const SectionLabel('Lịch sử'),
+              SectionLabel(trBi('Lịch sử', 'History')),
               const SizedBox(height: 8),
               if (controller.history.isEmpty)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
-                    'Chưa kiểm file nào.',
+                    trBi('Chưa kiểm file nào.', 'No files checked yet.'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),

@@ -1,9 +1,9 @@
 import 'dart:async';
 
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
-import 'package:app_management_center/app/modules/swift_desk/views/swift_desk_view.dart';
-import 'package:flutter/foundation.dart';
+import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -61,14 +61,21 @@ class _LoginViewState extends State<LoginView> {
           ),
         ),
         child: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: SingleChildScrollView(child: _buildPanel(context)),
+          child: Column(
+            children: [
+              const StandaloneWindowTitleBar(),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: SingleChildScrollView(child: _buildPanel(context)),
+                    ),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -85,17 +92,35 @@ class _LoginViewState extends State<LoginView> {
         children: [
           Row(
             children: [
-              DecoratedBox(
+              Container(
+                width: 44,
+                height: 44,
                 decoration: BoxDecoration(
-                  color: AppCyberTheme.electricBlue.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(11),
                   border: Border.all(
-                    color: AppCyberTheme.electricBlue.withValues(alpha: 0.44),
+                    color: Colors.white.withValues(alpha: 0.25),
                   ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF3B82F6).withValues(alpha: 0.32),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
                 ),
-                child: const SizedBox.square(
-                  dimension: 42,
-                  child: Icon(Icons.lock_outline),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: Image.asset(
+                    'assets/images/amc_logo.png',
+                    width: 44,
+                    height: 44,
+                    fit: BoxFit.cover,
+                    filterQuality: FilterQuality.high,
+                    errorBuilder: (_, _, _) => const SizedBox.square(
+                      dimension: 44,
+                      child: Icon(Icons.lock_outline),
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -109,7 +134,7 @@ class _LoginViewState extends State<LoginView> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Đăng nhập bằng tài khoản nhóm của bạn.',
+                      tr('auth.login_subtitle'),
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -268,21 +293,6 @@ class _LoginViewState extends State<LoginView> {
               ),
             ),
           ],
-          if (!kIsWeb &&
-              {
-                TargetPlatform.macOS,
-                TargetPlatform.windows,
-                TargetPlatform.linux,
-              }.contains(defaultTargetPlatform)) ...[
-            const SizedBox(height: 16),
-            const Divider(),
-            OutlinedButton.icon(
-              key: const Key('auth-open-swift-desk'),
-              onPressed: () => unawaited(showSwiftDesk(context)),
-              icon: const Icon(Icons.connected_tv_outlined),
-              label: const Text('Mở SwiftDesk · Không cần đăng nhập'),
-            ),
-          ],
         ],
       ),
     );
@@ -370,36 +380,40 @@ class _TeamSetupViewState extends State<TeamSetupView> {
           ),
         ),
         child: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Container(
-                  decoration: AppCyberTheme.panelDecoration(active: true),
-                  padding: const EdgeInsets.all(22),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'Chọn nhóm',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        profile?.email ?? '',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 16),
-                      SegmentedButton<_RegisterTarget>(
-                        segments: const [
-                          ButtonSegment(
-                            value: _RegisterTarget.createTeam,
-                            icon: Icon(Icons.group_add_outlined),
-                            label: Text('Tạo nhóm'),
-                          ),
-                          ButtonSegment(
+          child: Column(
+            children: [
+              const StandaloneWindowTitleBar(),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 460),
+                    child: Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Container(
+                        decoration: AppCyberTheme.panelDecoration(active: true),
+                        padding: const EdgeInsets.all(22),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              tr('auth.choose_team'),
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              profile?.email ?? '',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                            const SizedBox(height: 16),
+                            SegmentedButton<_RegisterTarget>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: _RegisterTarget.createTeam,
+                                  icon: Icon(Icons.group_add_outlined),
+                                  label: Text('Tạo nhóm'),
+                                ),
+                                ButtonSegment(
                             value: _RegisterTarget.joinInvite,
                             icon: Icon(Icons.mark_email_unread_outlined),
                             label: Text('Vào bằng mã mời'),
@@ -477,11 +491,14 @@ class _TeamSetupViewState extends State<TeamSetupView> {
                           ),
                         ],
                       ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
+          ),
+            ],
           ),
         ),
       ),

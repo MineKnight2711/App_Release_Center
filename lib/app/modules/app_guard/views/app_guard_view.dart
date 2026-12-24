@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:amc_app_guard/amc_app_guard.dart';
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -15,11 +17,17 @@ import '../services/app_guard_remote_bridge.dart';
 import '../services/app_guard_service.dart';
 import 'app_guard_remote_sections.dart';
 
-/// Opens App Guard as a full page over the shell.
-Future<void> showAppGuard(BuildContext context, {AppGuardService? service}) =>
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => AppGuardView(service: service)),
-    );
+/// Opens App Guard inside the desktop workspace host (or pushes a route in
+/// standalone/test contexts).
+Future<void> showAppGuard(BuildContext context, {AppGuardService? service}) {
+  if (service == null && Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('appGuard');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(builder: (_) => AppGuardView(service: service)),
+  );
+}
 
 /// Asked before AMC quits while App Guard is on: quitting stops the guard,
 /// so it takes the same password as turning it off.
@@ -67,13 +75,21 @@ Future<bool?> showAppGuardPasswordDialog(
 );
 
 class AppGuardView extends StatefulWidget {
-  const AppGuardView({super.key, this.service, this.bridge});
+  const AppGuardView({
+    super.key,
+    this.service,
+    this.bridge,
+    this.embedded = false,
+  });
 
   /// Injected by the tests; left null the page uses the app-wide service.
   final AppGuardService? service;
 
   /// The relay side (Phase 2C); left null the page uses the app-wide one.
   final AppGuardRemoteBridge? bridge;
+
+  /// True when hosted directly inside the desktop workspace frame.
+  final bool embedded;
 
   @override
   State<AppGuardView> createState() => _AppGuardViewState();
@@ -110,7 +126,8 @@ class _AppGuardViewState extends State<AppGuardView> {
     final service = _service;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Khoá ứng dụng'),
+        automaticallyImplyLeading: !widget.embedded,
+        title: Text(tr('tools.app_guard_title')),
         actions: [
           if (service != null && service.hasPassword && _unlocked)
             IconButton(
@@ -248,16 +265,20 @@ class _PasswordSetupState extends State<_PasswordSetup> {
           const SizedBox(height: 12),
           Text(
             widget.resetting
-                ? 'Đặt mật khẩu mới'
-                : 'Tạo mật khẩu khoá ứng dụng',
+                ? trBi('Đặt mật khẩu mới', 'Set new password')
+                : trBi(
+                    'Tạo mật khẩu khoá ứng dụng',
+                    'Create App Guard password',
+                  ),
             style: theme.textTheme.titleMedium,
             textAlign: TextAlign.center,
           ),
           const SizedBox(height: 8),
           Text(
-            'Mật khẩu này mở các ứng dụng bạn khoá, mở trang này và cho phép '
-            'thoát AMC khi đang khoá. Nó không phải mật khẩu Windows/macOS và '
-            'chỉ được lưu dưới dạng băm Argon2id.',
+            trBi(
+              'Dùng để mở ứng dụng đã khoá và thoát AMC khi đang bật bảo vệ (lưu băm Argon2id).',
+              'Used to unlock guarded apps and quit AMC while protection is active (Argon2id hashed).',
+            ),
             style: theme.textTheme.bodySmall,
             textAlign: TextAlign.center,
           ),

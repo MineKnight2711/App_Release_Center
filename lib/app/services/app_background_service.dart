@@ -47,7 +47,6 @@ class AppBackgroundService extends ChangeNotifier {
             'enabled': enabled,
             'arf': _reasons.containsKey('arf'),
             'reminders': _reasons.containsKey('reminders'),
-            'remote': _reasons.keys.any((v) => v.startsWith('remote')),
           });
         }
         notifyListeners();

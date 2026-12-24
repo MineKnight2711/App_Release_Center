@@ -60,7 +60,15 @@ class _GlobalCommandProgressState extends State<GlobalCommandProgress>
       final percent = '${(progress * 100).round()}%';
       _syncChargeAnimation(isRunning && !reduceMotion);
 
-      return Semantics(
+      final palette = AppCyberTheme.palette;
+      if (palette.isGlass && Get.isRegistered<AppSettingsService>()) {
+        final settings = Get.find<AppSettingsService>();
+        settings.glassTransparency.value;
+        settings.glassGloss.value;
+        settings.glassBlur.value;
+      }
+      final blur = AppCyberTheme.effectiveGlassBlurSigma * 0.85;
+      final bar = Semantics(
         container: true,
         label: runner.overallProgressLabel.value,
         value: percent,
@@ -69,15 +77,21 @@ class _GlobalCommandProgressState extends State<GlobalCommandProgress>
           height: 58,
           padding: const EdgeInsets.fromLTRB(16, 7, 16, 8),
           decoration: BoxDecoration(
-            color: AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.96),
+            color: palette.isGlass
+                ? AppCyberTheme.glassPanelFill(palette)
+                : AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.96),
             border: Border(
               top: BorderSide(
-                color: accentColor.withValues(
-                  alpha: AppCyberTheme.palette.hasGlow ? 0.5 : 0.28,
-                ),
+                color: palette.isGlass && !isRunning
+                    ? palette.glassRimTop.withValues(
+                        alpha: palette.isDark ? 0.28 : 0.82,
+                      )
+                    : accentColor.withValues(
+                        alpha: palette.hasGlow ? 0.5 : 0.28,
+                      ),
               ),
             ),
-            boxShadow: AppCyberTheme.palette.hasGlow && isRunning
+            boxShadow: palette.hasGlow && isRunning
                 ? [
                     BoxShadow(
                       color: accentColor.withValues(alpha: 0.16),
@@ -194,13 +208,16 @@ class _GlobalCommandProgressState extends State<GlobalCommandProgress>
                   ],
                 ),
               ),
-              // A QA run outlives its page; this keeps it in sight from here.
-              const Padding(
-                padding: EdgeInsets.only(left: 12),
-                child: QaShellStatus(),
-              ),
             ],
           ),
+        ),
+      );
+
+      if (!palette.isGlass || blur <= 0.1) return bar;
+      return ClipRect(
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+          child: bar,
         ),
       );
     });
@@ -348,43 +365,128 @@ class _Panel extends StatelessWidget {
     // panels are opaque, yet the blur re-ran over every panel on every frame.
     // On a 240 Hz Windows laptop that kept the GPU near 90%. The boundary
     // stops one panel's repaint from re-recording the other two.
-    return RepaintBoundary(
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: DecoratedBox(
-          decoration: AppCyberTheme.panelDecoration(),
-          child: Stack(
-            children: [
-              if (palette.hasScanlines)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: CustomPaint(
-                        painter: _ScanlinePainter(
-                          color: palette.accent.withValues(
-                            alpha: 0.08,
+    if (palette.isGlass) {
+      Widget buildGlassPanel() {
+        final blur = AppCyberTheme.effectiveGlassBlurSigma;
+        final gloss = AppCyberTheme.glassGloss;
+        final baseFill = AppCyberTheme.glassPanelFill(palette);
+        final topTint = Color.alphaBlend(
+          palette.glassSheen.withValues(
+            alpha: ((palette.isDark ? 0.14 : 0.42) * gloss).clamp(0.0, 0.55),
+          ),
+          baseFill,
+        );
+        final fillBox = DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [topTint, baseFill],
+            ),
+          ),
+        );
+        return RepaintBoundary(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(palette.panelRadius),
+              boxShadow: buildGlassBoxShadows(palette),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(palette.panelRadius),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: blur > 0.1
+                            ? BackdropFilter(
+                                filter: ui.ImageFilter.blur(
+                                  sigmaX: blur,
+                                  sigmaY: blur,
+                                ),
+                                child: fillBox,
+                              )
+                            : fillBox,
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: GlassEdgePainter(
+                            radius: palette.panelRadius,
+                            rimTop: palette.glassRimTop,
+                            rimBottom: palette.glassRimBottom,
+                            sheenColor: palette.glassSheen,
+                            accentTint: palette.accent,
+                            includeSheen: true,
+                            gloss: gloss,
                           ),
-                          spacing: 12,
+                        ),
+                      ),
+                    ),
+                    Padding(padding: padding, child: child),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (Get.isRegistered<AppSettingsService>()) {
+        final settings = Get.find<AppSettingsService>();
+        return Obx(() {
+          // Subscribe to live glass sliders for instant 60 FPS updates.
+          settings.glassTransparency.value;
+          settings.glassGloss.value;
+          settings.glassBlur.value;
+          return buildGlassPanel();
+        });
+      }
+      return buildGlassPanel();
+    }
+
+    return RepaintBoundary(
+      child: DecoratedBox(
+        decoration: AppCyberTheme.panelDecoration(),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(palette.panelRadius),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Stack(
+              children: [
+                if (palette.hasScanlines)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(
+                          palette.panelRadius,
+                        ),
+                        child: CustomPaint(
+                          painter: _ScanlinePainter(
+                            color: palette.accent.withValues(alpha: 0.08),
+                            spacing: 12,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              if (palette.hasCornerBrackets)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: _CornerBracketPainter(
-                        color: palette.accent.withValues(alpha: 0.55),
-                        inset: 5,
-                        bracketLength: 10,
+                if (palette.hasCornerBrackets)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: _CornerBracketPainter(
+                          color: palette.accent.withValues(alpha: 0.55),
+                          inset: 5,
+                          bracketLength: 10,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              Padding(padding: padding, child: child),
-            ],
+                Padding(padding: padding, child: child),
+              ],
+            ),
           ),
         ),
       ),
@@ -413,49 +515,96 @@ class _HudCardShell extends StatelessWidget {
     final reduceMotion =
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     final palette = AppCyberTheme.palette;
-    return _PulseGlow(
-      enabled: active && pulse && palette.pulseOnActive && !reduceMotion,
-      child: AnimatedContainer(
-        duration: reduceMotion
-            ? Duration.zero
-            : const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
-        decoration: AppCyberTheme.gridShellDecoration(active: active),
-        child: Stack(
-          children: [
-            if (palette.hasScanlines)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: CustomPaint(
-                      painter: _ScanlinePainter(
-                        color: palette.accent.withValues(
-                          alpha: 0.1,
+
+    Widget buildCard() {
+      return _PulseGlow(
+        enabled: active && pulse && palette.pulseOnActive && !reduceMotion,
+        child: AnimatedContainer(
+          duration: reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          decoration: AppCyberTheme.gridShellDecoration(active: active),
+          child: Stack(
+            children: [
+              if (palette.hasScanlines)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(palette.cardRadius),
+                      child: CustomPaint(
+                        painter: _ScanlinePainter(
+                          color: palette.accent.withValues(alpha: 0.1),
+                          spacing: 11,
                         ),
-                        spacing: 11,
                       ),
                     ),
                   ),
                 ),
-              ),
-            if (palette.hasCornerBrackets)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomPaint(
-                    painter: _CornerBracketPainter(
-                      color: palette.accent.withValues(alpha: 0.75),
-                      inset: 4,
-                      bracketLength: 8,
+              if (palette.hasCornerBrackets)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: _CornerBracketPainter(
+                        color: palette.accent.withValues(alpha: 0.75),
+                        inset: 4,
+                        bracketLength: 8,
+                      ),
                     ),
                   ),
                 ),
-              ),
-            Padding(padding: padding, child: child),
-          ],
+              if (palette.isClay)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: ClayInnerRimPainter(
+                          radius: palette.cardRadius,
+                          highlightColor: palette.clayInnerHighlight,
+                          shadowColor: palette.clayInnerShadow,
+                          depth: 0.85,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (palette.isGlass)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        painter: GlassEdgePainter(
+                          radius: palette.cardRadius,
+                          rimTop: active
+                              ? palette.accent.withValues(alpha: 0.78)
+                              : palette.glassRimTop,
+                          rimBottom: palette.glassRimBottom,
+                          sheenColor: palette.glassSheen,
+                          accentTint: active ? palette.accent : null,
+                          includeSheen: AppCyberTheme.glassGloss > 0.25,
+                          strokeWidth: 1.0,
+                          gloss: AppCyberTheme.glassGloss * 0.85,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Padding(padding: padding, child: child),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+
+    if (palette.isGlass && Get.isRegistered<AppSettingsService>()) {
+      final settings = Get.find<AppSettingsService>();
+      return Obx(() {
+        settings.glassTransparency.value;
+        settings.glassGloss.value;
+        return buildCard();
+      });
+    }
+    return buildCard();
   }
 }
 
@@ -527,7 +676,13 @@ class _StatusPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: backgroundColor,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: borderColor),
+        border: palette.isClay && !running
+            ? null
+            : Border.all(
+                color: palette.isGlass && !running
+                    ? palette.glassRimTop
+                    : borderColor,
+              ),
         boxShadow: palette.hasGlow
             ? [
                 BoxShadow(
@@ -540,7 +695,19 @@ class _StatusPill extends StatelessWidget {
                   spreadRadius: -4,
                 ),
               ]
-            : const [],
+            : (palette.isClay
+                ? buildClayBoxShadows(
+                    palette,
+                    active: running,
+                    compact: true,
+                  )
+                : (palette.isGlass
+                    ? buildGlassBoxShadows(
+                        palette,
+                        active: running,
+                        compact: true,
+                      )
+                    : const [])),
       ),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -625,9 +792,21 @@ class _MetaChip extends StatelessWidget {
         vertical: highlighted ? 5.5 : 4.5,
       ),
       decoration: BoxDecoration(
-        color: backgroundColor,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: borderColor),
+        color: (palette.isClay || palette.isGlass) && !highlighted
+            ? palette.panelStrong
+            : backgroundColor,
+        borderRadius: BorderRadius.circular(
+          palette.isClay ? 11 : (palette.isGlass ? 9 : 6),
+        ),
+        border: palette.isClay && !highlighted
+            ? null
+            : Border.all(
+                color: palette.isGlass && !highlighted
+                    ? palette.glassRimTop.withValues(
+                        alpha: palette.isDark ? 0.24 : 0.8,
+                      )
+                    : borderColor,
+              ),
         boxShadow: highlighted && palette.hasGlow
             ? [
                 BoxShadow(
@@ -636,7 +815,17 @@ class _MetaChip extends StatelessWidget {
                   spreadRadius: -3,
                 ),
               ]
-            : const [],
+            : (palette.isClay
+                ? [
+                    BoxShadow(
+                      color: palette.clayShadowDark.withValues(
+                        alpha: palette.isDark ? 0.4 : 0.22,
+                      ),
+                      blurRadius: 7,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : const []),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -782,7 +971,9 @@ class _PanelSplitterState extends State<_PanelSplitter> {
         : SystemMouseCursors.resizeRow;
     final palette = AppCyberTheme.palette;
     final barLength = _hovered ? 64.0 : 44.0;
-    final barThickness = _hovered ? 3.0 : 2.0;
+    final barThickness = palette.isClay
+        ? (_hovered ? 5.0 : 4.0)
+        : (_hovered ? 3.0 : 2.0);
 
     return MouseRegion(
       cursor: cursor,
@@ -837,6 +1028,15 @@ class _PanelSplitterState extends State<_PanelSplitter> {
                   : BoxDecoration(
                       color: _hovered ? palette.accent : palette.lineStrong,
                       borderRadius: BorderRadius.circular(999),
+                      boxShadow: palette.isClay
+                          ? [
+                              BoxShadow(
+                                color: palette.clayShadowDark,
+                                blurRadius: 5,
+                                offset: const Offset(0, 2),
+                              ),
+                            ]
+                          : const [],
                     ),
             ),
           ),
@@ -852,7 +1052,132 @@ class _HudBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
+    final defaultBackdrop = _buildThemeBackdrop(palette);
+
+    if (!Get.isRegistered<AppSettingsService>()) {
+      return defaultBackdrop;
+    }
+
+    final settings = Get.find<AppSettingsService>();
+    return Obx(() {
+      final preset = settings.wallpaperPreset.value;
+      final path = settings.wallpaperPath.value;
+      final dim = settings.wallpaperDim.value;
+      final blur = settings.wallpaperBlur.value;
+      final hasActiveWallpaper =
+          preset != WorkspaceWallpaperPreset.none &&
+          (preset != WorkspaceWallpaperPreset.custom ||
+              (path.trim().isNotEmpty && File(path.trim()).existsSync()));
+
+      if (!hasActiveWallpaper) return defaultBackdrop;
+
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          defaultBackdrop,
+          WorkspaceWallpaperLayer(
+            preset: preset,
+            customPath: path,
+            dim: dim,
+            blur: blur,
+            isDark: palette.isDark,
+          ),
+        ],
+      );
+    });
+  }
+
+  Widget _buildThemeBackdrop(AppPalette palette) {
     final gradientColors = palette.backdropGradient;
+
+    if (palette.isGlass) {
+      final primaryAlpha = palette.isDark ? 0.36 : 0.45;
+      final secondaryAlpha = palette.isDark ? 0.34 : 0.40;
+      final tertiaryAlpha = palette.isDark ? 0.26 : 0.32;
+      return Stack(
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: gradientColors,
+              ),
+            ),
+          ),
+          Positioned(
+            left: -120,
+            top: -110,
+            child: _GlowOrb(
+              size: 480,
+              color: palette.glassOrbPrimary.withValues(alpha: primaryAlpha),
+            ),
+          ),
+          Positioned(
+            right: -130,
+            bottom: -140,
+            child: _GlowOrb(
+              size: 520,
+              color: palette.glassOrbSecondary.withValues(
+                alpha: secondaryAlpha,
+              ),
+            ),
+          ),
+          Positioned(
+            right: 120,
+            top: -130,
+            child: _GlowOrb(
+              size: 380,
+              color: palette.glassOrbTertiary.withValues(alpha: tertiaryAlpha),
+            ),
+          ),
+          Positioned(
+            left: 220,
+            bottom: -140,
+            child: _GlowOrb(
+              size: 360,
+              color: palette.glassOrbPrimary.withValues(
+                alpha: primaryAlpha * 0.72,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (palette.isClay) {
+      final skyAlpha = palette.isDark ? 0.08 : 0.13;
+      final lavenderAlpha = palette.isDark ? 0.09 : 0.12;
+      return Stack(
+        children: [
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: gradientColors,
+              ),
+            ),
+          ),
+          Positioned(
+            left: -140,
+            top: -130,
+            child: _GlowOrb(
+              size: 400,
+              color: palette.accent.withValues(alpha: skyAlpha),
+            ),
+          ),
+          Positioned(
+            right: -150,
+            bottom: -160,
+            child: _GlowOrb(
+              size: 440,
+              color: palette.accentAlt.withValues(alpha: lavenderAlpha),
+            ),
+          ),
+        ],
+      );
+    }
 
     if (!palette.hasGlow) {
       if (gradientColors.length > 1 &&

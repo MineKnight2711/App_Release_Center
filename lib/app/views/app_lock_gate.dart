@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
+import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -69,12 +71,16 @@ class _LockScreen extends StatelessWidget {
     final theme = Theme.of(context);
     return Scaffold(
       body: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+        child: Column(
+          children: [
+            const StandaloneWindowTitleBar(),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(28),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                 Icon(
                   Icons.fingerprint,
                   size: 72,
@@ -82,13 +88,13 @@ class _LockScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 18),
                 Text(
-                  'Management Remote đang khóa',
+                  tr('lock.title'),
                   style: theme.textTheme.titleLarge,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Dùng khuôn mặt, vân tay hoặc mã máy để mở.',
+                  tr('lock.subtitle'),
                   style: theme.textTheme.bodyMedium,
                   textAlign: TextAlign.center,
                 ),
@@ -103,19 +109,24 @@ class _LockScreen extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 24),
-                FilledButton.icon(
-                  onPressed: busy ? null : () => unawaited(onUnlock()),
-                  icon: busy
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.lock_open_outlined),
-                  label: const Text('Mở khóa'),
+                      FilledButton.icon(
+                        onPressed: busy ? null : () => unawaited(onUnlock()),
+                        icon: busy
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.lock_open_outlined),
+                        label: Text(tr('lock.unlock')),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

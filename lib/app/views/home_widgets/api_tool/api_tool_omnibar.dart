@@ -77,8 +77,14 @@ mixin _ApiToolOmnibarSection on _ApiToolDialogCore {
         _buildEnvironmentVariablesMenu(_activeEnvironment),
         IconButton(
           key: const Key('close-api-tool'),
-          tooltip: 'Đóng',
-          onPressed: () => Navigator.of(context).pop(),
+          tooltip: tr('common.close'),
+          onPressed: () {
+            if (widget.onClose != null) {
+              widget.onClose!();
+            } else {
+              Navigator.of(context).pop();
+            }
+          },
           icon: const Icon(Icons.close),
         ),
       ],

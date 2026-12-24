@@ -65,7 +65,6 @@ fi
 codesign --verify --deep --strict "$staged_app"
 
 ln -s /Applications "$stage_dir/Applications"
-cp "$project_root/installer/swiftdesk-quickstart.txt" "$stage_dir/SwiftDesk-huong-dan.txt"
 if [[ -n "$notary_profile" ]]; then
   cat > "$stage_dir/Huong-dan-cai-dat.txt" <<'EOF'
 CÀI ĐẶT APP MANAGEMENT CENTER

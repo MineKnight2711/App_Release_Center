@@ -82,9 +82,8 @@ class _FlowPanelState extends State<_FlowPanel>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const _FlowPanelHeader(),
-          const SizedBox(height: 10),
           Obx(() {
+            AppLocaleService.currentLanguage;
             final selected = controller.project.value;
             final storeCount = selected == null
                 ? 0
@@ -118,27 +117,39 @@ class _FlowPanelState extends State<_FlowPanel>
                 controller: _tabs,
                 tabs: [
                   Tab(
+                    key: const Key('flow-tab-storeVersions'),
                     height: 36,
                     child: _FlowTabHeader(
                       icon: Icons.shop_two_outlined,
-                      label: 'Bản trên store',
+                      label: tr('flow.tab_store_versions'),
                       count: storeCount,
                     ),
                   ),
                   Tab(
+                    key: const Key('flow-tab-fastlaneFlow'),
                     height: 36,
                     child: _FlowTabHeader(
                       icon: Icons.schema_outlined,
-                      label: 'Luồng Fastlane',
+                      label: tr('flow.tab_workflows'),
                       count: scriptCount,
                     ),
                   ),
                   Tab(
+                    key: const Key('flow-tab-fastlaneCommand'),
                     height: 36,
                     child: _FlowTabHeader(
                       icon: Icons.alt_route_outlined,
-                      label: 'Lệnh Fastlane',
+                      label: tr('flow.tab_fastlane'),
                       count: laneCount,
+                    ),
+                  ),
+                  Tab(
+                    key: const Key('flow-tab-projectTasks'),
+                    height: 36,
+                    child: _FlowTabHeader(
+                      icon: Icons.handyman_outlined,
+                      label: tr('flow.tab_tasks_git'),
+                      count: 7,
                     ),
                   ),
                 ],
@@ -153,6 +164,7 @@ class _FlowPanelState extends State<_FlowPanel>
                 _StoreVersionsPanel(),
                 _CicdFlowGrid(),
                 _FastlanePanel(),
+                _ProjectTasksPanel(),
               ],
             ),
           ),
@@ -761,359 +773,6 @@ class _AndroidKeystoreGenerationDialogState
   }
 }
 
-class _FlowPanelHeader extends GetView<HomeController> {
-  const _FlowPanelHeader();
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final textScale = MediaQuery.textScalerOf(context).scale(12) / 12;
-        final width = constraints.maxWidth / textScale;
-        // Two thresholds, dropping the least load-bearing things first: the
-        // panel title and the search bar's label (both icons still say what
-        // they are), then the status pill, which the bottom progress dock
-        // repeats anyway, and the release button's label.
-        final compact = width < 700;
-        final tight = width < 470;
-
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            if (compact)
-              const Icon(Icons.account_tree_outlined, size: 17)
-            else
-              const _PanelTitle(
-                icon: Icons.account_tree_outlined,
-                title: 'Tự động hoá',
-              ),
-            const SizedBox(width: 10),
-            Expanded(child: _CommandPaletteBar(compact: compact)),
-            const SizedBox(width: 8),
-            _ReleaseWorkflowButton(compact: tight),
-            const SizedBox(width: 8),
-            if (!tight)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 150),
-                child: Obx(
-                  () => _StatusPill(
-                    label: controller.runner.status.value,
-                    running: controller.runner.isBusy,
-                  ),
-                ),
-              ),
-            const SizedBox(width: 4),
-            const AppSettingsButton(),
-            const SizedBox(width: 4),
-            _AutomationMenuButton(
-              onSelected: (action) => _runAutomationMenuAction(context, action),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-/// Everything the header used to spell out as its own button.
-///
-/// They all stayed one click away, but they no longer each cost a slot in a
-/// header that had run out of room; the palette reaches every one of them by
-/// name.
-enum _AutomationMenuAction {
-  apiTool,
-  apiMonitor,
-  flowFin,
-  goldPrice,
-  safe,
-  appGuard,
-  mailCleaner,
-  diskCleaner,
-  bundleCheck,
-  qaDesk,
-  cloneAndroidCicd,
-  cloneAndroidCicdFallback,
-  generateAndroidJks,
-  pullRemoteBranch,
-  updateFastlaneWithGem,
-  flutterClean,
-  flutterPubGet,
-}
-
-Future<void> _runAutomationMenuAction(
-  BuildContext context,
-  _AutomationMenuAction action,
-) async {
-  switch (action) {
-    case _AutomationMenuAction.apiTool:
-      await showApiToolDialog(context);
-    case _AutomationMenuAction.apiMonitor:
-      await showApiMonitorDialog(context);
-    case _AutomationMenuAction.flowFin:
-      await showFlowFinDialog(context);
-    case _AutomationMenuAction.goldPrice:
-      await showGoldPrices(context);
-    case _AutomationMenuAction.safe:
-      await showSafe(context);
-    case _AutomationMenuAction.appGuard:
-      await showAppGuard(context);
-    case _AutomationMenuAction.mailCleaner:
-      await showMailCleaner(context);
-    case _AutomationMenuAction.diskCleaner:
-      await showDiskCleaner(context);
-    case _AutomationMenuAction.bundleCheck:
-      await showBundleCheck(context);
-    case _AutomationMenuAction.qaDesk:
-      await showQaDesk(
-        context,
-        projectPath: Get.find<HomeController>().project.value?.path,
-      );
-    case _AutomationMenuAction.cloneAndroidCicd:
-      await _runExtendedAction(context, _ExtendedAction.cloneAndroidCicd);
-    case _AutomationMenuAction.cloneAndroidCicdFallback:
-      await _runExtendedAction(
-        context,
-        _ExtendedAction.cloneAndroidCicdFallback,
-      );
-    case _AutomationMenuAction.generateAndroidJks:
-      await _runExtendedAction(context, _ExtendedAction.generateAndroidJks);
-    case _AutomationMenuAction.pullRemoteBranch:
-      await _runExtendedAction(context, _ExtendedAction.pullRemoteBranch);
-    case _AutomationMenuAction.updateFastlaneWithGem:
-      await _runExtendedAction(context, _ExtendedAction.updateFastlaneWithGem);
-    case _AutomationMenuAction.flutterClean:
-      await _runExtendedAction(context, _ExtendedAction.flutterClean);
-    case _AutomationMenuAction.flutterPubGet:
-      await _runExtendedAction(context, _ExtendedAction.flutterPubGet);
-  }
-}
-
-/// The header's single overflow menu: tools and the project actions
-/// that need a project open.
-class _AutomationMenuButton extends GetView<HomeController> {
-  const _AutomationMenuButton({required this.onSelected});
-
-  final ValueChanged<_AutomationMenuAction> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Obx(() {
-      // Project actions run commands in the checked-out repo; the tools above
-      // them do not, so only the lower half is gated.
-      final projectActionsEnabled =
-          controller.project.value != null &&
-          !controller.runner.isBusy &&
-          !controller.isGeneratingAndroidKeystore.value;
-
-      return PopupMenuButton<_AutomationMenuAction>(
-        key: const Key('automation-menu'),
-        tooltip: 'Thêm thao tác',
-        onSelected: onSelected,
-        position: PopupMenuPosition.under,
-        offset: const Offset(0, 8),
-        color: AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.98),
-        surfaceTintColor: Colors.transparent,
-        constraints: const BoxConstraints(minWidth: 296, maxWidth: 368),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: AppCyberTheme.palette.dialogBorder),
-        ),
-        itemBuilder: (context) => [
-          const PopupMenuItem(
-            enabled: false,
-            height: 28,
-            child: _MenuSectionHeader(title: 'CÔNG CỤ & MODULE'),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.apiTool,
-            child: _ExtendedMenuItem(
-              icon: Icons.api_outlined,
-              title: 'API Tool',
-              subtitle: 'Gửi và lưu request HTTP.',
-            ),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.apiMonitor,
-            child: _ExtendedMenuItem(
-              icon: Icons.query_stats_outlined,
-              title: 'API Monitor',
-              subtitle: 'Mở dashboard giám sát.',
-            ),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.flowFin,
-            child: _ExtendedMenuItem(
-              icon: Icons.account_balance_wallet_outlined,
-              title: 'FlowFin',
-              subtitle: 'Ví, ngân sách và giao dịch.',
-            ),
-          ),
-          if (Get.isRegistered<GoldRepository>())
-            const PopupMenuItem(
-              value: _AutomationMenuAction.goldPrice,
-              child: _ExtendedMenuItem(
-                icon: Icons.monetization_on_outlined,
-                title: 'Giá vàng & xăng',
-                subtitle: 'Vàng SJC và giá xăng dầu Petrolimex.',
-              ),
-            ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.safe,
-            child: _ExtendedMenuItem(
-              icon: Icons.lock_outline_rounded,
-              title: 'Két sắt',
-              subtitle: 'Mật khẩu, API key, env, JSON key đã mã hoá.',
-            ),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.appGuard,
-            child: _ExtendedMenuItem(
-              icon: Icons.app_blocking_outlined,
-              title: 'Khoá ứng dụng',
-              subtitle: 'Bắt nhập mật khẩu trước khi mở app đã chọn.',
-            ),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.mailCleaner,
-            child: _ExtendedMenuItem(
-              icon: Icons.mark_email_unread_outlined,
-              title: 'Dọn hộp thư',
-              subtitle: 'Quét IMAP và xoá thư rác theo nhóm tiêu đề.',
-            ),
-          ),
-          // Its collectors know macOS paths and tools (Xcode, simctl, brew);
-          // on Windows the scan would come back all but empty.
-          if (Platform.isMacOS)
-            const PopupMenuItem(
-              value: _AutomationMenuAction.diskCleaner,
-              child: _ExtendedMenuItem(
-                icon: Icons.cleaning_services_outlined,
-                title: 'Dọn ổ cứng',
-                subtitle: 'Build, cache Xcode/Gradle/pub, worktree cũ.',
-              ),
-            ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.bundleCheck,
-            child: _ExtendedMenuItem(
-              icon: Icons.fact_check_outlined,
-              title: 'Kiểm tra AAB',
-              subtitle: 'Build đúng không, đủ env không.',
-            ),
-          ),
-          const PopupMenuItem(
-            value: _AutomationMenuAction.qaDesk,
-            child: _ExtendedMenuItem(
-              icon: Icons.science_outlined,
-              title: 'QA Desk · Kiểm thử',
-              subtitle: 'Chạy suite test của nhiều dự án.',
-            ),
-          ),
-          const PopupMenuDivider(),
-          const PopupMenuItem(
-            enabled: false,
-            height: 28,
-            child: _MenuSectionHeader(title: 'TÁC VỤ KỸ THUẬT & GIT'),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.cloneAndroidCicd,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.android_outlined,
-              title: 'Clone Android CI/CD',
-              subtitle: 'Xem trước rồi dựng Fastlane và bộ auto tool.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.cloneAndroidCicdFallback,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.low_priority_outlined,
-              title: 'Clone Android CI/CD fallback',
-              subtitle: 'Dùng CI/CD không flavor, không vá Gradle.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.generateAndroidJks,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.vpn_key_outlined,
-              title: 'Tạo Android JKS',
-              subtitle: 'Tạo upload keystore và cấu hình ký ngay tại máy.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.pullRemoteBranch,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.call_received_outlined,
-              title: 'Pull branch từ remote',
-              subtitle: 'Chọn remote và branch rồi chạy git pull.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.updateFastlaneWithGem,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.system_update_alt_outlined,
-              title: 'Kiểm tra và cập nhật Fastlane',
-              subtitle: 'Chạy fastlane --version rồi gem update cho user.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.flutterClean,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.cleaning_services_outlined,
-              title: 'Flutter clean',
-              subtitle: 'Xoá artifact build của Flutter trong dự án này.',
-            ),
-          ),
-          PopupMenuItem(
-            value: _AutomationMenuAction.flutterPubGet,
-            enabled: projectActionsEnabled,
-            child: const _ExtendedMenuItem(
-              icon: Icons.download_for_offline_outlined,
-              title: 'Flutter pub get',
-              subtitle: 'Tải dependency của Dart và Flutter.',
-            ),
-          ),
-        ],
-        child: Container(
-          height: 36,
-          width: 36,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: AppCyberTheme.palette.surfaceHighest.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: AppCyberTheme.palette.lineStrong.withValues(alpha: 0.75),
-            ),
-          ),
-          child: const Icon(Icons.apps_rounded, size: 18),
-        ),
-      );
-    });
-  }
-}
-
-class _MenuSectionHeader extends StatelessWidget {
-  const _MenuSectionHeader({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      title,
-      style: AppCyberTheme.uiTextStyle(
-        size: 10.2,
-        color: AppCyberTheme.palette.accent,
-        weight: FontWeight.w800,
-      ).copyWith(letterSpacing: 0.7),
-    );
-  }
-}
-
 class _AndroidCicdWarningList extends StatelessWidget {
   const _AndroidCicdWarningList({required this.warnings});
 
@@ -1213,70 +872,6 @@ class _AndroidCicdChangeRow extends StatelessWidget {
       AndroidCicdFileAction.overwrite => AppCyberTheme.palette.info,
       AndroidCicdFileAction.skip => Theme.of(context).colorScheme.error,
     };
-  }
-}
-
-class _ExtendedMenuItem extends StatelessWidget {
-  const _ExtendedMenuItem({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppCyberTheme.palette;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: palette.accent.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: palette.accent.withValues(alpha: 0.28),
-              ),
-            ),
-            child: Icon(icon, size: 16, color: palette.accent),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  title,
-                  style: AppCyberTheme.uiTextStyle(
-                    size: 12.2,
-                    color: AppCyberTheme.textPrimary,
-                    weight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 1),
-                Text(
-                  subtitle,
-                  style: AppCyberTheme.uiTextStyle(
-                    size: 11,
-                    color: AppCyberTheme.textMuted,
-                    weight: FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 

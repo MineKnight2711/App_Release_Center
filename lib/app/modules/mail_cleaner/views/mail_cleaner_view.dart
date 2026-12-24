@@ -1,4 +1,7 @@
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 
 import '../controllers/mail_cleaner_controller.dart';
 import '../models/mail_item.dart';
@@ -6,20 +9,30 @@ import '../../shared/module_widgets.dart';
 import 'mail_cleaner_connect_pane.dart';
 import 'mail_cleaner_workspace_pane.dart';
 
-/// Opens the mail cleaner as a full page over the shell.
-Future<void> showMailCleaner(BuildContext context) => Navigator.of(
-  context,
-).push<void>(MaterialPageRoute(builder: (_) => const MailCleanerView()));
+/// Opens the mail cleaner inside the desktop workspace host (or pushes a route
+/// in standalone/test contexts).
+Future<void> showMailCleaner(BuildContext context) {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('mailCleaner');
+    return Future.value();
+  }
+  return Navigator.of(
+    context,
+  ).push<void>(MaterialPageRoute(builder: (_) => const MailCleanerView()));
+}
 
 /// The page that owns one mail-cleaning session.
 ///
 /// The IMAP connection lives exactly as long as this page: leaving it logs out,
 /// so no socket and no password outlive the screen the user closed.
 class MailCleanerView extends StatefulWidget {
-  const MailCleanerView({super.key, this.controller});
+  const MailCleanerView({super.key, this.controller, this.embedded = false});
 
   /// Injected by the tests; left null the page builds its own.
   final MailCleanerController? controller;
+
+  /// True when hosted directly inside the desktop workspace frame.
+  final bool embedded;
 
   @override
   State<MailCleanerView> createState() => _MailCleanerViewState();
@@ -92,20 +105,26 @@ class _MailCleanerViewState extends State<MailCleanerView> {
           },
           child: Scaffold(
             appBar: AppBar(
-              title: const Text('Dọn hộp thư'),
+              automaticallyImplyLeading: !widget.embedded,
+              title: Text(tr('tools.mail_cleaner_title')),
               actions: [
                 if (_connected) ...[
                   if (_controller.flaggedCount > 0)
                     Padding(
                       padding: const EdgeInsets.only(right: 10),
                       child: StatusChip(
-                        label:
-                            '${formatCount(_controller.flaggedCount)} thư gắn cờ',
+                        label: trBi(
+                          '${formatCount(_controller.flaggedCount)} thư gắn cờ',
+                          '${formatCount(_controller.flaggedCount)} flagged',
+                        ),
                         icon: Icons.flag_outlined,
                         color: Theme.of(context).colorScheme.error,
-                        tooltip:
-                            'Có thư đang gắn cờ \\Deleted nhưng chưa xoá.\n'
-                            'Bấm "Gỡ cờ" ở thanh dưới nếu muốn huỷ.',
+                        tooltip: trBi(
+                          'Có thư đang gắn cờ \\Deleted nhưng chưa xoá.\n'
+                              'Bấm "Gỡ cờ" ở thanh dưới nếu muốn huỷ.',
+                          'Messages are flagged \\Deleted but not expunged yet.\n'
+                              'Click "Unflag" below to cancel.',
+                        ),
                       ),
                     ),
                   TextButton.icon(
@@ -116,13 +135,13 @@ class _MailCleanerViewState extends State<MailCleanerView> {
                           : Icons.terminal_rounded,
                       size: 18,
                     ),
-                    label: const Text('Nhật ký'),
+                    label: Text(trBi('Nhật ký', 'Log')),
                   ),
                   const SizedBox(width: 6),
                   OutlinedButton.icon(
                     onPressed: busy ? null : () => _controller.disconnect(),
                     icon: const Icon(Icons.logout, size: 16),
-                    label: const Text('Ngắt'),
+                    label: Text(trBi('Ngắt', 'Disconnect')),
                   ),
                 ],
                 const SizedBox(width: 12),

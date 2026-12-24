@@ -1,20 +1,32 @@
+import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import 'analytics_transport.dart';
 import 'feature_analytics_service.dart';
 
-Future<void> showFeatureAnalytics(BuildContext context) =>
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) =>
-            AnalyticsView(service: Get.find<FeatureAnalyticsService>()),
-      ),
-    );
+Future<void> showFeatureAnalytics(BuildContext context) {
+  if (Get.isRegistered<AppShellController>()) {
+    Get.find<AppShellController>().openTool('analytics');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      builder: (_) =>
+          AnalyticsView(service: Get.find<FeatureAnalyticsService>()),
+    ),
+  );
+}
 
 class AnalyticsView extends StatefulWidget {
-  const AnalyticsView({super.key, required this.service});
+  const AnalyticsView({
+    super.key,
+    required this.service,
+    this.embedded = false,
+  });
   final FeatureAnalyticsService service;
+  final bool embedded;
   @override
   State<AnalyticsView> createState() => _AnalyticsViewState();
 }
@@ -73,9 +85,19 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     } catch (error) {
       if (mounted && request == _request) {
         setState(
-          () => _error = error is AnalyticsHttpException && error.status == 403
-              ? 'Bạn không có quyền xem phạm vi thống kê này.'
-              : 'Chưa tải được thống kê. Kiểm tra kết nối và backend analytics, rồi thử lại.',
+          () => _error = switch (error) {
+            AnalyticsHttpException(status: 403) =>
+              'Bạn không có quyền xem phạm vi thống kê này.',
+            AnalyticsHttpException(status: 404) =>
+              'Backend amc-api chưa deploy API thống kê (/v1/analytics/features → 404). '
+                  'Hãy chạy migration 0004_feature_analytics.sql và deploy cloudflare/amc-api.',
+            AnalyticsHttpException(status: 401) =>
+              'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại rồi mở thống kê.',
+            AnalyticsHttpException(:final status) =>
+              'Backend thống kê trả về lỗi HTTP $status. Hãy thử lại sau.',
+            _ =>
+              'Chưa tải được thống kê. Kiểm tra kết nối và backend analytics, rồi thử lại.',
+          },
         );
       }
     } finally {
@@ -108,10 +130,11 @@ class _AnalyticsViewState extends State<AnalyticsView> {
     final uses = rows.fold<int>(0, (n, r) => n + _number(r, 'uses'));
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Thống kê sử dụng'),
+        automaticallyImplyLeading: !widget.embedded,
+        title: Text(tr('tools.analytics_title')),
         actions: [
           IconButton(
-            tooltip: 'Làm mới',
+            tooltip: tr('common.refresh'),
             onPressed: _busy ? null : _load,
             icon: const Icon(Icons.refresh),
           ),
@@ -121,12 +144,18 @@ class _AnalyticsViewState extends State<AnalyticsView> {
         padding: const EdgeInsets.all(24),
         children: [
           Text(
-            'Tính năng nào đang mang lại giá trị?',
+            trBi(
+              'Tính năng nào đang mang lại giá trị?',
+              'Which features deliver the most value?',
+            ),
             style: theme.textTheme.headlineSmall,
           ),
           const SizedBox(height: 8),
-          const Text(
-            'Chỉ đo tài khoản đã bật chia sẻ thống kê trên phiên bản hỗ trợ. Ngày thống kê theo UTC.',
+          Text(
+            trBi(
+              'Chỉ đo tài khoản bật chia sẻ thống kê (ngày theo UTC).',
+              'Measures opted-in accounts only (dates in UTC).',
+            ),
           ),
           const SizedBox(height: 20),
           Wrap(
@@ -137,7 +166,10 @@ class _AnalyticsViewState extends State<AnalyticsView> {
               SegmentedButton<int>(
                 segments: [
                   for (final days in [7, 30, 90])
-                    ButtonSegment(value: days, label: Text('$days ngày')),
+                    ButtonSegment(
+                      value: days,
+                      label: Text(trBi('$days ngày', '$days days')),
+                    ),
                 ],
                 selected: {_days},
                 onSelectionChanged: _busy

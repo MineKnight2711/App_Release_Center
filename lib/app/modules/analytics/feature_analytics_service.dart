@@ -88,6 +88,8 @@ class FeatureAnalyticsService extends GetxService {
   final rejected = 0.obs;
   final status = ''.obs;
   final canView = false.obs;
+  final checkingAccess = false.obs;
+  final accessMessage = ''.obs;
   final globalAdmin = false.obs;
   final teams = <Map<String, Object?>>[].obs;
   static const _uuid = Uuid();
@@ -158,6 +160,7 @@ class FeatureAnalyticsService extends GetxService {
     _retryAt = null;
     transport.cancel();
     canView.value = false;
+    accessMessage.value = '';
     globalAdmin.value = false;
     teams.clear();
     if (_owner != owner && production && supported) {
@@ -177,9 +180,15 @@ class FeatureAnalyticsService extends GetxService {
     }
   }
 
-  Future<void> refreshAccess() async {
+  Future<void> refreshAccess({bool userInitiated = false}) async {
     final generation = _generation;
-    if (auth.profile.value == null) return;
+    if (auth.profile.value == null) {
+      if (userInitiated) {
+        accessMessage.value = 'Hãy đăng nhập để kiểm tra quyền dashboard.';
+      }
+      return;
+    }
+    checkingAccess.value = true;
     try {
       final access = await transport.request('access');
       if (_closed || generation != _generation) return;
@@ -190,8 +199,36 @@ class FeatureAnalyticsService extends GetxService {
         ),
       );
       canView.value = globalAdmin.value || teams.isNotEmpty;
+      if (userInitiated) {
+        accessMessage.value = canView.value
+            ? 'Đã xác nhận quyền xem dashboard.'
+            : 'Tài khoản hiện tại không phải admin của team nào nên chưa có quyền mở dashboard.';
+      } else {
+        accessMessage.value = '';
+      }
+    } on AnalyticsHttpException catch (error) {
+      if (_closed || generation != _generation) return;
+      if (error.status == 404) {
+        accessMessage.value =
+            'Backend amc-api chưa deploy API thống kê (/v1/analytics/access → 404). '
+            'Cần áp dụng migration 0004_feature_analytics.sql và deploy cloudflare/amc-api.';
+      } else if (userInitiated) {
+        accessMessage.value = switch (error.status) {
+          401 => 'Phiên đăng nhập hết hạn hoặc thiếu token. Hãy đăng nhập lại.',
+          403 => 'Tài khoản hiện tại không có quyền xem thống kê.',
+          _ => 'Backend thống kê trả về lỗi HTTP ${error.status}.',
+        };
+      }
     } catch (_) {
-      /* Backend may not yet have the analytics migration. */
+      if (_closed || generation != _generation) return;
+      if (userInitiated) {
+        accessMessage.value =
+            'Không kết nối được backend thống kê. Kiểm tra mạng và thử lại.';
+      }
+    } finally {
+      if (generation == _generation) {
+        checkingAccess.value = false;
+      }
     }
   }
 

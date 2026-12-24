@@ -29,7 +29,6 @@ import 'package:app_management_center/app/modules/plan_studio/repositories/local
 import 'package:app_management_center/app/modules/plan_studio/models/work_item.dart';
 import 'package:app_management_center/app/services/api_tool_service.dart';
 import 'package:app_management_center/app/models/api_tool.dart';
-import 'qa_desk_fakes.dart';
 
 class _ApiClient implements ApiToolHttpClient {
   int status = 500;
@@ -540,33 +539,6 @@ void main() {
         hasLength(1),
       );
       expect(jsonEncode(events), isNot(contains('private')));
-    },
-  );
-
-  test(
-    'QA counts a multi-suite batch once and reports test failures as results',
-    () async {
-      service.start();
-      final qa = fakeController(
-        runner: FakeRunner({'analyze': 0, 'unit': 1}),
-        sources: [appSource(path: temp.path)],
-      )..analytics = service;
-      addTearDown(qa.dispose);
-      await qa.initialize();
-      await qa.runSelected();
-      await service.settled;
-      final events = await box.batch('user-a', now);
-      expect(
-        events.where((e) => e['event_name'] == 'action.started'),
-        hasLength(1),
-      );
-      expect(
-        events.singleWhere(
-          (e) => e['event_name'] == 'action.completed',
-        )['result_category'],
-        'issues_found',
-      );
-      expect(events.where((e) => e['event_name'] == 'action.failed'), isEmpty);
     },
   );
 

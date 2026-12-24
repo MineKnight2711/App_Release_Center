@@ -1,9 +1,11 @@
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/models/auth_models.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/views/home_view.dart';
 import 'package:app_management_center/app/views/login_view.dart';
+import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -56,24 +58,31 @@ class _AuthLoadingView extends StatelessWidget {
             end: Alignment.bottomRight,
           ),
         ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox.square(
-                dimension: 32,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.4,
-                  color: AppCyberTheme.neonGreen,
+        child: Column(
+          children: [
+            const StandaloneWindowTitleBar(),
+            Expanded(
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox.square(
+                      dimension: 32,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.4,
+                        color: AppCyberTheme.neonGreen,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      tr('auth.loading'),
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 14),
-              Text(
-                'Đang mở App Management Center',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
