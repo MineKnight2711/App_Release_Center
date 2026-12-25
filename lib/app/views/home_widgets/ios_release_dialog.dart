@@ -62,6 +62,7 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
   /// there is no Xcode to build with.
   late bool _remote = !widget.controller.iosRelease.canBuildHere;
   IosRemoteSource? _source;
+  String? _sourceError;
 
   HomeController get controller => widget.controller;
   RemoteIosReleaseService get remote => controller.remoteIosRelease;
@@ -95,10 +96,16 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
   Future<void> _load() async {
     try {
       // Settings live on this machine whichever Mac builds.
+      AppStoreLocalVersion? local;
+      try {
+        await MacStoreRepositoryAccess.restore(widget.project.path);
+        local = await controller.appStoreInspector.readLocalVersion(
+          widget.project.path,
+        );
+      } on RepositoryAccessException catch (error) {
+        _sourceError = error.message;
+      }
       final settings = await controller.iosRelease.readSettings(widget.project);
-      final local = await controller.appStoreInspector.readLocalVersion(
-        widget.project.path,
-      );
       if (!mounted) return;
       _settings = settings;
       _local = local;
@@ -121,14 +128,46 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
   Future<void> _readSource() async {
     try {
       final source = await remote.inspectSource(widget.project.path);
-      if (mounted) setState(() => _source = source);
-    } catch (_) {
-      /* The Mac reports a missing remote or commit when asked to prepare. */
+      if (mounted) {
+        setState(() {
+          _source = source;
+          _sourceError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted && isMacStoreBuild) {
+        setState(() {
+          _source = null;
+          _sourceError = error.toString();
+        });
+      }
+    }
+  }
+
+  Future<void> _grantRepositoryAccess() async {
+    try {
+      final selected = await MacStoreRepositoryAccess.pick(
+        title: 'Chọn thư mục repo của dự án',
+        initialDirectory: widget.project.path,
+      );
+      if (!mounted || selected == null) return;
+      await MacStoreRepositoryAccess.restore(widget.project.path);
+      if (!mounted) return;
+      setState(() {
+        _loading = true;
+        _sourceError = null;
+        _error = null;
+      });
+      await _load();
+    } catch (error) {
+      if (mounted) setState(() => _sourceError = error.toString());
     }
   }
 
   void _selectBackend(bool remote) {
-    if (remote == _remote) return;
+    if (remote == _remote || (!remote && !controller.iosRelease.canBuildHere)) {
+      return;
+    }
     setState(() {
       _remote = remote;
       _run = null;
@@ -582,6 +621,15 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
               const SizedBox(height: 8),
               Text(hostError, style: hint?.copyWith(color: warning)),
             ],
+            if (isMacStoreBuild && _sourceError != null) ...[
+              const SizedBox(height: 8),
+              Text(_sourceError!, style: hint?.copyWith(color: warning)),
+              TextButton.icon(
+                onPressed: blocked ? null : _grantRepositoryAccess,
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Cấp quyền đọc repo'),
+              ),
+            ],
             if (source != null && source.commit.isNotEmpty) ...[
               const SizedBox(height: 10),
               Text(
@@ -939,13 +987,33 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
               _WorkflowCallout(
                 icon: Icons.error_outline,
                 color: color,
-                child: SelectableText(
-                  stageError,
-                  style: AppCyberTheme.dataTextStyle(
-                    size: 10.6,
-                    color: color,
-                    weight: FontWeight.w700,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(
+                      stageError,
+                      style: AppCyberTheme.dataTextStyle(
+                        size: 10.6,
+                        color: color,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        onPressed: () => showReleaseErrorLedger(
+                          context,
+                          projectPath: run.project.path,
+                        ),
+                        icon: const Icon(Icons.troubleshoot_outlined, size: 15),
+                        label: Text(trBi('Mở Sổ lỗi Release', 'Open Error Ledger')),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ] else if (isCurrent && run.message.isNotEmpty) ...[
@@ -960,6 +1028,53 @@ class _IosReleaseDialogState extends State<_IosReleaseDialog> {
                 child: Text(
                   run.message,
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+            if (run.steps.any((s) => s['action'] == 'auto_heal')) ...[
+              const SizedBox(height: 10),
+              _WorkflowCallout(
+                icon: Icons.auto_fix_high_outlined,
+                color: AppCyberTheme.electricBlue,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            trBi('Lịch sử Auto-Heal iOS', 'iOS Auto-Heal History'),
+                            style: AppCyberTheme.dataTextStyle(
+                              size: 10.6,
+                              color: AppCyberTheme.electricBlue,
+                              weight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: () => showReleaseErrorLedger(
+                            context,
+                            projectPath: run.project.path,
+                          ),
+                          child: Text(trBi('Sổ lỗi', 'Ledger')),
+                        ),
+                      ],
+                    ),
+                    for (final step in run.steps.where(
+                      (s) => s['action'] == 'auto_heal',
+                    ))
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          '• [${step['ruleId'] ?? 'heal'}] ${step['summary'] ?? ''}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ],

@@ -53,6 +53,18 @@ void EnableFullDpiSupportIfAvailable(HWND hwnd) {
   FreeLibrary(user32_module);
 }
 
+// Loads IDI_APP_ICON at the requested system metric size (shared handle; do
+// not call DestroyIcon). Falls back to LoadIconW if LoadImageW fails.
+HICON LoadAppIcon(HINSTANCE instance, int width, int height) {
+  HICON icon = static_cast<HICON>(LoadImageW(
+      instance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, width, height,
+      LR_DEFAULTCOLOR | LR_SHARED));
+  if (!icon) {
+    icon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_APP_ICON));
+  }
+  return icon;
+}
+
 }  // namespace
 
 // Manages the Win32Window's window class registration.
@@ -88,26 +100,30 @@ WindowClassRegistrar* WindowClassRegistrar::instance_ = nullptr;
 
 const wchar_t* WindowClassRegistrar::GetWindowClass() {
   if (!class_registered_) {
-    WNDCLASS window_class{};
+    const HINSTANCE instance = GetModuleHandle(nullptr);
+    WNDCLASSEXW window_class{};
+    window_class.cbSize = static_cast<UINT>(sizeof(window_class));
     window_class.hCursor = LoadCursor(nullptr, IDC_ARROW);
     window_class.lpszClassName = kWindowClassName;
     window_class.style = CS_HREDRAW | CS_VREDRAW;
     window_class.cbClsExtra = 0;
     window_class.cbWndExtra = 0;
-    window_class.hInstance = GetModuleHandle(nullptr);
-    window_class.hIcon =
-        LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
+    window_class.hInstance = instance;
+    window_class.hIcon = LoadAppIcon(
+        instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    window_class.hIconSm = LoadAppIcon(
+        instance, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
     window_class.hbrBackground = 0;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;
-    RegisterClass(&window_class);
+    RegisterClassExW(&window_class);
     class_registered_ = true;
   }
   return kWindowClassName;
 }
 
 void WindowClassRegistrar::UnregisterWindowClass() {
-  UnregisterClass(kWindowClassName, nullptr);
+  UnregisterClassW(kWindowClassName, GetModuleHandle(nullptr));
   class_registered_ = false;
 }
 
@@ -144,6 +160,7 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  ApplyWindowIcon(window);
   UpdateTheme(window);
 
   return OnCreate();
@@ -276,6 +293,24 @@ bool Win32Window::OnCreate() {
 
 void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
+}
+
+void Win32Window::ApplyWindowIcon(HWND const window) {
+  if (!window) {
+    return;
+  }
+  const HINSTANCE instance = GetModuleHandle(nullptr);
+  if (HICON big_icon = LoadAppIcon(
+          instance, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON))) {
+    SendMessage(window, WM_SETICON, ICON_BIG,
+                reinterpret_cast<LPARAM>(big_icon));
+  }
+  if (HICON small_icon = LoadAppIcon(
+          instance, GetSystemMetrics(SM_CXSMICON),
+          GetSystemMetrics(SM_CYSMICON))) {
+    SendMessage(window, WM_SETICON, ICON_SMALL,
+                reinterpret_cast<LPARAM>(small_icon));
+  }
 }
 
 void Win32Window::UpdateTheme(HWND const window) {

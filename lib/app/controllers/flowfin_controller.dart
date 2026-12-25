@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:app_management_center/app/models/flowfin_models.dart';
 import 'package:app_management_center/app/models/flowfin_settings.dart';
+import 'package:app_management_center/app/modules/analytics/feature_analytics_service.dart';
 import 'package:app_management_center/app/services/flowfin_api_client.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:get/get.dart';
@@ -13,10 +14,15 @@ import 'package:get/get.dart';
 /// State is grouped by tab below; reference data (wallets, categories) is
 /// shared because almost every tab needs it.
 class FlowFinController extends GetxController {
-  FlowFinController({required this.client, required this.store});
+  FlowFinController({
+    required this.client,
+    required this.store,
+    this.analytics,
+  });
 
   final FlowFinApiClient client;
   final ProjectStoreService store;
+  final FeatureAnalyticsService? analytics;
 
   // ----- shell
 
@@ -705,12 +711,18 @@ class FlowFinController extends GetxController {
     final batch = activeImportBatch.value;
     if (batch == null) return 'Chưa mở lô nhập liệu nào.';
 
+    final operation = analytics?.begin(
+      AnalyticsSource.bulk,
+      feature: AnalyticsFeature.flowfinImport,
+    );
     try {
       await client.confirmImport(batchId: batch.id, entries: entries);
+      analytics?.succeed(operation, result: AnalyticsResult.saved);
       activeImportBatch.value = null;
       await Future.wait([loadImports(), loadTransactions(), loadDashboard()]);
       return null;
     } catch (error) {
+      analytics?.fail(operation, AnalyticsFailure.network);
       return describeError(error);
     }
   }

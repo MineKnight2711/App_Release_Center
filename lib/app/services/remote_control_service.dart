@@ -11,8 +11,10 @@ import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
 import 'package:app_management_center/app/models/wake_diagnostics.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/app_build_stamp.dart';
 import 'package:app_management_center/app/services/ios_build_host_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/mobile_control_credential_store_service.dart';
 import 'package:app_management_center/app/services/notification_credential_store_service.dart';
@@ -50,6 +52,7 @@ class RemoteControlService extends GetxService {
     RemoteUnlockService? remoteUnlock,
     WakeProbeListener? wakeProbe,
     IosBuildHostService? iosBuildHost,
+    ReleaseAutoHealerService? releaseHealer,
     ReleasePushDevice? releasePushDevice,
     this.arfOverride,
   }) : _store = store,
@@ -63,7 +66,9 @@ class RemoteControlService extends GetxService {
        _autoStart = autoStart ?? WindowsAutoStartService(),
        _remoteUnlock = remoteUnlock ?? RemoteUnlockService(),
        _wakeProbe = wakeProbe ?? WakeProbeListener(),
-       iosBuildHost = iosBuildHost ?? IosBuildHostService(runner: runner),
+       iosBuildHost =
+           iosBuildHost ??
+           IosBuildHostService(runner: runner, autoHealer: releaseHealer),
        releasePushDevice = releasePushDevice ?? ReleasePushDevice();
 
   final ArfHost? arfOverride;
@@ -334,6 +339,7 @@ class RemoteControlService extends GetxService {
   /// A host needs an id of its own: the desktop that drives it heartbeats too,
   /// and two machines answering to `default` would claim each other's work.
   Future<void> setAllowIosBuild(bool allowed) async {
+    if (isMacStoreBuild && allowed) return;
     var updated = settings.value.copyWith(allowIosBuild: allowed);
     if (allowed && updated.desktopId == 'default') {
       updated = updated.copyWith(desktopId: buildHostDesktopId());
@@ -1456,7 +1462,7 @@ class RemoteControlService extends GetxService {
   /// The switch is only offered on macOS, and the host refuses to build
   /// anywhere else, so the switch is the gate here.
   void _requireIosBuildHost() {
-    if (!settings.value.allowIosBuild) {
+    if (isMacStoreBuild || !settings.value.allowIosBuild) {
       throw const RemoteControlException(
         'Máy này chưa bật nhận build iOS từ máy khác.',
       );
@@ -1771,7 +1777,7 @@ class RemoteControlService extends GetxService {
   Future<Map<String, Object?>> _iosBuildHostState() async {
     try {
       return await iosBuildHost.heartbeat(
-        enabled: settings.value.allowIosBuild,
+        enabled: !isMacStoreBuild && settings.value.allowIosBuild,
       );
     } catch (error) {
       // A key store that cannot be read must not cost the heartbeat.

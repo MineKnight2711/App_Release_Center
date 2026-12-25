@@ -75,6 +75,11 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  // Explicitly attaches both ICON_BIG and ICON_SMALL from IDI_APP_ICON so
+  // the Windows taskbar, Alt+Tab switcher and custom WM_NCCALCSIZE chrome
+  // always show the application icon.
+  static void ApplyWindowIcon(HWND const window);
+
  private:
   friend class WindowClassRegistrar;
 

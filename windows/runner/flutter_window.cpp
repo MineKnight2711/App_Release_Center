@@ -529,7 +529,14 @@ bool FlutterWindow::SetTray(bool enabled) {
   data.uID = 1;
   data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   data.uCallbackMessage = kTray;
-  data.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  HICON tray_icon = static_cast<HICON>(LoadImageW(
+      GetModuleHandle(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+      LR_DEFAULTCOLOR | LR_SHARED));
+  if (!tray_icon) {
+    tray_icon = LoadIconW(GetModuleHandle(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
+  }
+  data.hIcon = tray_icon;
   wcscpy_s(data.szTip, L"App Management Center");
   if (enabled && !tray_added_) tray_added_ = Shell_NotifyIcon(NIM_ADD, &data) != FALSE;
   if (!enabled && tray_added_) { Shell_NotifyIcon(NIM_DELETE, &data); tray_added_ = false; }
@@ -703,6 +710,7 @@ void FlutterWindow::SetUpWindowChrome() {
   ApplyWindowChromeTheme();
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  ApplyWindowIcon(hwnd);
 
   window_chrome_ = std::make_unique<flutter::MethodChannel<Value>>(
       flutter_controller_->engine()->messenger(), "amc/window_chrome",

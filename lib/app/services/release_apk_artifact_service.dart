@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:app_management_center/app/models/release_project.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/release_build_environment.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:get/get.dart';
@@ -11,27 +13,60 @@ abstract class ReleaseApkBuildExecutor {
 }
 
 class RunnerReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
-  RunnerReleaseApkBuildExecutor(this.runner);
+  RunnerReleaseApkBuildExecutor(this.runner, {this.autoHealer});
 
   final ReleaseRunnerService runner;
+  final ReleaseAutoHealerService? autoHealer;
 
   @override
-  Future<int> buildReleaseApk(ReleaseProject project) {
-    return runner.runCommand(
-      workingDirectory: project.path,
-      statusLabel: 'flutter build apk --release',
-      activePath: 'deploy:build-release-apk',
-      executable: runner.resolveFlutterExecutable(),
-      arguments: [
-        'build',
-        'apk',
-        '--release',
-        ...ReleaseBuildEnvironment.flutterArguments(project.path),
-      ],
-      clearLog: false,
-      projectName: project.name,
-      allowDuringWorkflow: true,
+  Future<int> buildReleaseApk(ReleaseProject project) async {
+    Future<CommandRunResult> runBuild({required bool trackStep}) {
+      return runner.runCommandWithOutput(
+        workingDirectory: project.path,
+        statusLabel: 'flutter build apk --release',
+        activePath: 'deploy:build-release-apk',
+        executable: runner.resolveFlutterExecutable(),
+        arguments: [
+          'build',
+          'apk',
+          '--release',
+          ...ReleaseBuildEnvironment.flutterArguments(project.path),
+        ],
+        clearLog: false,
+        projectName: project.name,
+        allowDuringWorkflow: true,
+        trackWorkflowStep: trackStep,
+      );
+    }
+
+    final healer = autoHealer;
+    if (healer == null) {
+      return (await runBuild(trackStep: true)).exitCode;
+    }
+
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: project.path,
+        projectName: project.name,
+        platform: ReleaseHealPlatform.android,
+        flowSource: ReleaseHealFlowSource.apkBuild,
+        stepLabel: 'Build APK Release',
+        commandLabel: 'flutter build apk --release',
+      ),
+      execute: (attempt, state) async {
+        final res = await runBuild(trackStep: attempt == 1);
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : 'Build APK lỗi, exit code ${res.exitCode}.',
+        );
+      },
     );
+    return healed.succeeded ? 0 : (healed.lastExitCode ?? -1);
   }
 }
 

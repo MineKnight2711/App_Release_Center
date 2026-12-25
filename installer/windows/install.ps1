@@ -201,6 +201,23 @@ try {
     -PropertyType DWord `
     -Force | Out-Null
 
+  # Notify Windows Explorer / Taskbar to refresh cached icons for the newly
+  # installed executable and shortcuts.
+  try {
+    if (-not ('AmcShellNotify' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AmcShellNotify {
+  [DllImport("shell32.dll")]
+  public static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+}
+'@
+    }
+    [AmcShellNotify]::SHChangeNotify(0x08000000, 0x0000, [IntPtr]::Zero, [IntPtr]::Zero)
+  } catch {
+  }
+
   Write-InstallLog 'Installed'
   Start-Process -FilePath $executable -WorkingDirectory $installDirectory
 } catch {

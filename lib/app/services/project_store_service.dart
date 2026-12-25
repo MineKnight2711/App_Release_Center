@@ -13,6 +13,7 @@ import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/resource_catalog.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
 import 'package:app_management_center/app/models/telegram_release_settings.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -52,6 +53,7 @@ class ProjectStoreService extends GetxService implements AuthSessionStore {
   static const _shellSidebarExpandedKey = 'shell_sidebar_expanded';
   static const _iosBuildHostLinkKey = 'ios_build_host_link';
   static const _iosBuildHostActiveStepKey = 'ios_build_host_active_step';
+  static const _releaseHealerSettingsKey = 'release_healer_settings';
   static const _apiToolHistoryLimit = 50;
   static const _recentCommandIdsLimit = 12;
   static const _defaultApiToolTimeoutSeconds = 30;
@@ -758,6 +760,20 @@ class ProjectStoreService extends GetxService implements AuthSessionStore {
       return;
     }
     await _preferences.setString(_iosBuildHostActiveStepKey, jsonEncode(step));
+  }
+
+  ReleaseHealerSettings get releaseHealerSettings {
+    final json = _jsonMap(_releaseHealerSettingsKey);
+    return json == null
+        ? const ReleaseHealerSettings()
+        : ReleaseHealerSettings.fromJson(json);
+  }
+
+  Future<void> saveReleaseHealerSettings(ReleaseHealerSettings settings) async {
+    await _preferences.setString(
+      _releaseHealerSettingsKey,
+      jsonEncode(settings.toJson()),
+    );
   }
 
   Map<String, Object?>? _jsonMap(String key) {

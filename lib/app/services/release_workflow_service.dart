@@ -7,6 +7,8 @@ import 'package:app_management_center/app/models/release_fastlane_lane.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/release_workflow.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/ch_play_project_inspector_service.dart';
 import 'package:app_management_center/app/services/ch_play_version_check_service.dart';
 import 'package:app_management_center/app/services/release_note_generation_service.dart';
@@ -23,6 +25,7 @@ class ReleaseWorkflowService extends GetxService {
     required this.chPlayInspector,
     required this.chPlayVersionChecker,
     required this.releaseNotesGenerator,
+    this.autoHealer,
     this.analytics,
     this.verificationInterval = const Duration(seconds: 15),
     this.verificationTimeout = const Duration(minutes: 5),
@@ -33,6 +36,7 @@ class ReleaseWorkflowService extends GetxService {
   final ChPlayProjectInspectorService chPlayInspector;
   final ChPlayVersionCheckService chPlayVersionChecker;
   final ReleaseNoteGenerationService releaseNotesGenerator;
+  final ReleaseAutoHealerService? autoHealer;
   final FeatureAnalyticsService? analytics;
   final Duration verificationInterval;
   final Duration verificationTimeout;
@@ -371,6 +375,9 @@ class ReleaseWorkflowService extends GetxService {
         logLines: const [],
         clearError: true,
         retryable: false,
+        clearErrorCategory: true,
+        errorExcluded: false,
+        healAttempts: const [],
       );
     }
     currentRun.value = run.copyWith(steps: steps, clearFinishedAt: true);
@@ -504,6 +511,8 @@ class ReleaseWorkflowService extends GetxService {
           error: result.warning,
           artifactPath: result.artifactPath,
           retryable: result.warning != null && result.retryableWarning,
+          errorCategory: result.errorCategory,
+          healAttempts: result.healAttempts,
         ),
       );
       if (result.artifactPath != null) {
@@ -513,7 +522,8 @@ class ReleaseWorkflowService extends GetxService {
       }
       return status;
     } catch (error) {
-      final message = error.toString();
+      final healedError = error is _HealedWorkflowException ? error : null;
+      final message = healedError?.message ?? error.toString();
       _updateStep(
         index,
         currentRun.value!.steps[index].copyWith(
@@ -521,8 +531,16 @@ class ReleaseWorkflowService extends GetxService {
               ? ReleaseStepStatus.canceled
               : ReleaseStepStatus.failed,
           finishedAt: DateTime.now(),
+          exitCode: healedError?.exitCode,
           error: message,
-          logLines: [...currentRun.value!.steps[index].logLines, message],
+          logLines: [
+            ...currentRun.value!.steps[index].logLines,
+            if (healedError != null) ...healedError.logLines,
+            message,
+          ],
+          errorCategory: healedError?.diagnosis?.category.name,
+          errorExcluded: healedError?.diagnosis?.isExcluded ?? false,
+          healAttempts: healedError?.healAttempts ?? const [],
         ),
       );
       runner.appendSystemLog(message);
@@ -664,19 +682,91 @@ class ReleaseWorkflowService extends GetxService {
     final config = _config!;
     final lane = _requiredLane(config.project, 'build_aab');
     final flavor = _readAndroidFlavor(config.project.path);
-    final result = await runner.runFastlaneLaneWithOutput(
-      project: config.project,
-      lane: lane,
-      args: [if (flavor != null) 'flavor:$flavor'],
-      environment: {
-        ..._baseEnvironment,
-        // ignore: use_null_aware_elements
-        if (flavor != null) 'ANDROID_FLAVOR': flavor,
+
+    Future<CommandRunResult> runBuildLane({required bool trackStep}) {
+      return runner.runFastlaneLaneWithOutput(
+        project: config.project,
+        lane: lane,
+        args: [if (flavor != null) 'flavor:$flavor'],
+        environment: {
+          ..._baseEnvironment,
+          // ignore: use_null_aware_elements
+          if (flavor != null) 'ANDROID_FLAVOR': flavor,
+        },
+        clearLog: false,
+        allowDuringWorkflow: true,
+        trackWorkflowStep: trackStep,
+      );
+    }
+
+    final healer = autoHealer;
+    if (healer == null) {
+      final result = await runBuildLane(trackStep: true);
+      _requireSuccess(result, 'Build AAB');
+      final artifact =
+          _artifactFromOutput(result.output) ??
+          _findNewestAab(config.project.path)?.path;
+      if (artifact == null) {
+        throw const ReleaseWorkflowException(
+          'Build AAB xong nhưng không tìm thấy artifact.',
+        );
+      }
+      runner.appendSystemLog('AAB đã sẵn sàng: $artifact');
+      return _StepResult(
+        exitCode: result.exitCode,
+        logLines: _outputLines(result.output),
+        artifactPath: artifact,
+      );
+    }
+
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: config.project.path,
+        projectName: config.playProject.name,
+        platform: ReleaseHealPlatform.android,
+        flowSource: ReleaseHealFlowSource.androidWorkflow,
+        stepLabel: 'Build AAB',
+        commandLabel: lane.command,
+        enableAutoHeal: config.enableAutoHeal,
+        currentVersionCode: _currentProposedVersionCode(),
+        geminiApiKeyOverride: config.geminiApiKey,
+      ),
+      isCanceled: () => _cancelRequested,
+      requestApproval: config.onApproveFix,
+      onMutationApplied: (mutation) async {
+        if (mutation.modifiedFiles.isNotEmpty) {
+          await _syncHealedGitChanges(
+            mutation.proposal.ruleId,
+            mutation.modifiedFiles,
+          );
+        }
       },
-      clearLog: false,
-      allowDuringWorkflow: true,
+      execute: (attempt, state) async {
+        final res = await runBuildLane(trackStep: attempt == 1);
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : 'Build AAB lỗi, exit code ${res.exitCode}.',
+        );
+      },
     );
-    _requireSuccess(result, 'Build AAB');
+
+    if (!healed.succeeded || healed.value == null) {
+      throw _HealedWorkflowException(
+        healed.lastErrorMessage ??
+            'Build AAB lỗi, exit code ${healed.lastExitCode ?? -1}.',
+        exitCode: healed.lastExitCode,
+        logLines: _outputLines(healed.lastOutput),
+        diagnosis: healed.diagnosis,
+        healAttempts: healed.attemptSummaries,
+      );
+    }
+
+    final result = healed.value!;
     final artifact =
         _artifactFromOutput(result.output) ??
         _findNewestAab(config.project.path)?.path;
@@ -690,6 +780,8 @@ class ReleaseWorkflowService extends GetxService {
       exitCode: result.exitCode,
       logLines: _outputLines(result.output),
       artifactPath: artifact,
+      errorCategory: healed.diagnosis?.category.name,
+      healAttempts: healed.attemptSummaries,
     );
   }
 
@@ -697,70 +789,339 @@ class ReleaseWorkflowService extends GetxService {
     final config = _config!;
     final lane = _requiredLane(config.project, 'upload_to_chplay');
     final flavor = _readAndroidFlavor(config.project.path);
+
     return _withPlayEnvironment((environment) async {
-      final result = await runner.runFastlaneLaneWithOutput(
-        project: config.project,
-        lane: lane,
-        args: [
-          'track:${currentRun.value!.track}',
-          'skip_build:true',
-          if (flavor != null) 'flavor:$flavor',
-          if (currentRun.value!.releaseNotes.isNotEmpty)
-            'update_description:${currentRun.value!.releaseNotes}',
-        ],
-        environment: {
-          ...environment,
-          'SKIP_PLAY_BUILD': '1',
-          'UPLOAD_PLAY_IMAGES': config.uploadListingImages ? '1' : '0',
-          if (!config.validateListingImages) 'SKIP_PLAY_IMAGE_CHECK': '1',
-          // ignore: use_null_aware_elements
-          if (flavor != null) 'ANDROID_FLAVOR': flavor,
+      Future<CommandRunResult> runDeployLane({required bool trackStep}) {
+        return runner.runFastlaneLaneWithOutput(
+          project: config.project,
+          lane: lane,
+          args: [
+            'track:${currentRun.value!.track}',
+            'skip_build:true',
+            if (flavor != null) 'flavor:$flavor',
+            if (currentRun.value!.releaseNotes.isNotEmpty)
+              'update_description:${currentRun.value!.releaseNotes}',
+          ],
+          environment: {
+            ...environment,
+            'SKIP_PLAY_BUILD': '1',
+            'UPLOAD_PLAY_IMAGES': config.uploadListingImages ? '1' : '0',
+            if (!config.validateListingImages) 'SKIP_PLAY_IMAGE_CHECK': '1',
+            // ignore: use_null_aware_elements
+            if (flavor != null) 'ANDROID_FLAVOR': flavor,
+          },
+          clearLog: false,
+          allowDuringWorkflow: true,
+          trackWorkflowStep: trackStep,
+        );
+      }
+
+      final healer = autoHealer;
+      if (healer == null) {
+        final result = await runDeployLane(trackStep: true);
+        _requireSuccess(result, 'Deploy CH Play');
+        return _StepResult(
+          exitCode: result.exitCode,
+          logLines: _outputLines(result.output),
+          artifactPath: currentRun.value!.artifactPath,
+        );
+      }
+
+      String? updatedArtifact = currentRun.value!.artifactPath;
+      final healed = await healer.runWithHealing<CommandRunResult>(
+        context: ReleaseHealContext(
+          projectPath: config.project.path,
+          projectName: config.playProject.name,
+          platform: ReleaseHealPlatform.android,
+          flowSource: ReleaseHealFlowSource.androidWorkflow,
+          stepLabel: 'Deploy CH Play',
+          commandLabel: lane.command,
+          isUploadStep: true,
+          enableAutoHeal: config.enableAutoHeal,
+          currentVersionCode: _currentProposedVersionCode(),
+          geminiApiKeyOverride: config.geminiApiKey,
+          queryLatestAndroidVersionCode: () async {
+            final snapshot = await chPlayVersionChecker.refreshProject(
+              project: config.playProject.copyWith(
+                track: currentRun.value!.track,
+              ),
+              credentials: config.credentials,
+              clearLog: false,
+              allowDuringWorkflow: true,
+              trackWorkflowStep: false,
+            );
+            return snapshot.storeVersionCode;
+          },
+        ),
+        isCanceled: () => _cancelRequested,
+        requestApproval: config.onApproveFix,
+        onMutationApplied: (mutation) async {
+          final newCode = mutation.proposal.newVersionCode;
+          if (newCode != null) {
+            await _applyBumpedAndroidVersion(newCode);
+            await _syncHealedGitChanges(
+              mutation.proposal.ruleId,
+              mutation.modifiedFiles,
+            );
+            final buildLane = _requiredLane(config.project, 'build_aab');
+            runner.appendSystemLog(
+              '[Auto-Heal] Đang build lại AAB với versionCode $newCode…',
+            );
+            final rebuild = await runner.runFastlaneLaneWithOutput(
+              project: config.project,
+              lane: buildLane,
+              args: [if (flavor != null) 'flavor:$flavor'],
+              environment: {
+                ..._baseEnvironment,
+                // ignore: use_null_aware_elements
+                if (flavor != null) 'ANDROID_FLAVOR': flavor,
+              },
+              clearLog: false,
+              allowDuringWorkflow: true,
+              trackWorkflowStep: false,
+            );
+            _requireSuccess(rebuild, 'Rebuild AAB sau khi tăng versionCode');
+            updatedArtifact =
+                _artifactFromOutput(rebuild.output) ??
+                _findNewestAab(config.project.path)?.path ??
+                updatedArtifact;
+          } else if (mutation.modifiedFiles.isNotEmpty) {
+            await _syncHealedGitChanges(
+              mutation.proposal.ruleId,
+              mutation.modifiedFiles,
+            );
+          }
         },
-        clearLog: false,
-        allowDuringWorkflow: true,
+        execute: (attempt, state) async {
+          final res = await runDeployLane(trackStep: attempt == 1);
+          return HealedAttemptOutput<CommandRunResult>(
+            succeeded: res.exitCode == 0,
+            value: res,
+            output: res.output,
+            exitCode: res.exitCode,
+            errorMessage: res.exitCode == 0
+                ? null
+                : 'Deploy CH Play lỗi, exit code ${res.exitCode}.',
+          );
+        },
       );
-      _requireSuccess(result, 'Deploy CH Play');
+
+      if (!healed.succeeded || healed.value == null) {
+        throw _HealedWorkflowException(
+          healed.lastErrorMessage ??
+              'Deploy CH Play lỗi, exit code ${healed.lastExitCode ?? -1}.',
+          exitCode: healed.lastExitCode,
+          logLines: _outputLines(healed.lastOutput),
+          diagnosis: healed.diagnosis,
+          healAttempts: healed.attemptSummaries,
+        );
+      }
+
       return _StepResult(
-        exitCode: result.exitCode,
-        logLines: _outputLines(result.output),
-        artifactPath: currentRun.value!.artifactPath,
+        exitCode: healed.value!.exitCode,
+        logLines: _outputLines(healed.value!.output),
+        artifactPath: updatedArtifact,
+        errorCategory: healed.diagnosis?.category.name,
+        healAttempts: healed.attemptSummaries,
       );
     });
   }
 
   Future<_StepResult> _legacyBuildAndDeploy() async {
     final config = _config!;
+    final deployScript = _requiredScript(
+      config.project,
+      ReleaseScriptKind.deploy,
+    );
     return _withPlayEnvironment((environment) async {
-      final result = await runner.runWithOutput(
-        project: config.project,
-        script: _requiredScript(config.project, ReleaseScriptKind.deploy),
-        args: [
-          if (config.project.hasLegacyDistributionPrompt) 'no',
-          'yes',
-          if (currentRun.value!.releaseNotes.isNotEmpty)
-            currentRun.value!.releaseNotes,
-        ],
-        environment: {
-          ...environment,
-          if (config.project.hasLegacyDistributionPrompt)
-            'DEPLOY_LEGACY_ARGS': '1',
-          'UPLOAD_PLAY_IMAGES': config.uploadListingImages ? '1' : '0',
-          if (!config.validateListingImages) 'SKIP_PLAY_IMAGE_CHECK': '1',
+      Future<CommandRunResult> runLegacy({required bool trackStep}) {
+        return runner.runWithOutput(
+          project: config.project,
+          script: deployScript,
+          args: [
+            if (config.project.hasLegacyDistributionPrompt) 'no',
+            'yes',
+            if (currentRun.value!.releaseNotes.isNotEmpty)
+              currentRun.value!.releaseNotes,
+          ],
+          environment: {
+            ...environment,
+            if (config.project.hasLegacyDistributionPrompt)
+              'DEPLOY_LEGACY_ARGS': '1',
+            'UPLOAD_PLAY_IMAGES': config.uploadListingImages ? '1' : '0',
+            if (!config.validateListingImages) 'SKIP_PLAY_IMAGE_CHECK': '1',
+          },
+          clearLog: false,
+          allowDuringWorkflow: true,
+          trackWorkflowStep: trackStep,
+        );
+      }
+
+      final healer = autoHealer;
+      if (healer == null) {
+        final result = await runLegacy(trackStep: true);
+        _requireSuccess(result, 'Build và deploy kiểu cũ');
+        final artifact = _findNewestAab(config.project.path)?.path;
+        return _StepResult(
+          exitCode: result.exitCode,
+          logLines: [
+            'Chế độ tương thích: lệnh deploy kiểu cũ đã build và upload AAB cùng lúc.',
+            ..._outputLines(result.output),
+          ],
+          artifactPath: artifact,
+        );
+      }
+
+      final healed = await healer.runWithHealing<CommandRunResult>(
+        context: ReleaseHealContext(
+          projectPath: config.project.path,
+          projectName: config.playProject.name,
+          platform: ReleaseHealPlatform.android,
+          flowSource: ReleaseHealFlowSource.androidWorkflow,
+          stepLabel: 'Build & Deploy (kiểu cũ)',
+          commandLabel: deployScript.fileName,
+          isUploadStep: true,
+          enableAutoHeal: config.enableAutoHeal,
+          currentVersionCode: _currentProposedVersionCode(),
+          geminiApiKeyOverride: config.geminiApiKey,
+          queryLatestAndroidVersionCode: () async {
+            final snapshot = await chPlayVersionChecker.refreshProject(
+              project: config.playProject.copyWith(
+                track: currentRun.value!.track,
+              ),
+              credentials: config.credentials,
+              clearLog: false,
+              allowDuringWorkflow: true,
+              trackWorkflowStep: false,
+            );
+            return snapshot.storeVersionCode;
+          },
+        ),
+        isCanceled: () => _cancelRequested,
+        requestApproval: config.onApproveFix,
+        onMutationApplied: (mutation) async {
+          final newCode = mutation.proposal.newVersionCode;
+          if (newCode != null) {
+            await _applyBumpedAndroidVersion(newCode);
+          }
+          if (mutation.modifiedFiles.isNotEmpty) {
+            await _syncHealedGitChanges(
+              mutation.proposal.ruleId,
+              mutation.modifiedFiles,
+            );
+          }
         },
-        clearLog: false,
-        allowDuringWorkflow: true,
+        execute: (attempt, state) async {
+          final res = await runLegacy(trackStep: attempt == 1);
+          return HealedAttemptOutput<CommandRunResult>(
+            succeeded: res.exitCode == 0,
+            value: res,
+            output: res.output,
+            exitCode: res.exitCode,
+            errorMessage: res.exitCode == 0
+                ? null
+                : 'Build và deploy kiểu cũ lỗi, exit code ${res.exitCode}.',
+          );
+        },
       );
-      _requireSuccess(result, 'Build và deploy kiểu cũ');
+
+      if (!healed.succeeded || healed.value == null) {
+        throw _HealedWorkflowException(
+          healed.lastErrorMessage ??
+              'Build và deploy kiểu cũ lỗi, exit code ${healed.lastExitCode ?? -1}.',
+          exitCode: healed.lastExitCode,
+          logLines: _outputLines(healed.lastOutput),
+          diagnosis: healed.diagnosis,
+          healAttempts: healed.attemptSummaries,
+        );
+      }
+
       final artifact = _findNewestAab(config.project.path)?.path;
       return _StepResult(
-        exitCode: result.exitCode,
+        exitCode: healed.value!.exitCode,
         logLines: [
           'Chế độ tương thích: lệnh deploy kiểu cũ đã build và upload AAB cùng lúc.',
-          ..._outputLines(result.output),
+          ..._outputLines(healed.value!.output),
         ],
         artifactPath: artifact,
+        errorCategory: healed.diagnosis?.category.name,
+        healAttempts: healed.attemptSummaries,
       );
     });
+  }
+
+  int? _currentProposedVersionCode() {
+    final parts = currentRun.value?.proposedVersion.split('+');
+    if (parts == null || parts.length != 2) return null;
+    return int.tryParse(parts.last);
+  }
+
+  Future<void> _applyBumpedAndroidVersion(int newCode) async {
+    final run = currentRun.value;
+    final config = _config;
+    if (run == null || config == null) return;
+    final versionName = run.proposedVersion.split('+').first;
+    final updatedVersion = '$versionName+$newCode';
+    currentRun.value = run.copyWith(proposedVersion: updatedVersion);
+    if (run.releaseNotes.trim().isNotEmpty) {
+      await _writeChangelogs(config.project.path, newCode, run.releaseNotes);
+    }
+    runner.appendSystemLog(
+      '[Auto-Heal] Đã cập nhật version kế tiếp thành $updatedVersion.',
+    );
+  }
+
+  Future<void> _syncHealedGitChanges(
+    String ruleId,
+    List<String> modifiedFiles,
+  ) async {
+    final healer = autoHealer;
+    final config = _config;
+    final run = currentRun.value;
+    if (healer == null ||
+        config == null ||
+        run == null ||
+        !healer.settings.value.autoCommitHealedAndroidChanges) {
+      return;
+    }
+    final commitStepDone = run.steps.any(
+      (step) =>
+          step.kind == ReleaseWorkflowStepKind.commit &&
+          step.status == ReleaseStepStatus.succeeded,
+    );
+    if (!commitStepDone) return;
+
+    try {
+      final status = await _runGit(config.project.path, const [
+        'status',
+        '--porcelain',
+      ]);
+      if (status.output.trim().isEmpty) return;
+
+      final filesToStage = modifiedFiles.isNotEmpty
+          ? modifiedFiles
+          : const ['pubspec.yaml'];
+      await _runGit(config.project.path, ['add', '--', ...filesToStage]);
+      await _runGit(config.project.path, [
+        'commit',
+        '-m',
+        'chore(release): auto-heal $ruleId (v${run.proposedVersion})',
+      ]);
+      await runner.runCommandWithOutput(
+        workingDirectory: config.project.path,
+        statusLabel: 'Auto-Heal: git push origin ${run.currentBranch}',
+        activePath: 'auto-heal:git-push',
+        executable: 'git',
+        arguments: ['push', 'origin', run.currentBranch],
+        clearLog: false,
+        allowDuringWorkflow: true,
+        trackWorkflowStep: false,
+      );
+    } catch (error) {
+      runner.appendSystemLog(
+        '[Auto-Heal] Không đồng bộ được commit tự sửa lên Git (vẫn tiếp tục release): $error',
+      );
+    }
   }
 
   Future<_StepResult> _verifyAndPostProcess() async {
@@ -1125,6 +1486,8 @@ class _StepResult {
     this.artifactPath,
     this.warning,
     this.retryableWarning = false,
+    this.errorCategory,
+    this.healAttempts = const [],
   });
 
   final int? exitCode;
@@ -1132,6 +1495,23 @@ class _StepResult {
   final String? artifactPath;
   final String? warning;
   final bool retryableWarning;
+  final String? errorCategory;
+  final List<ReleaseHealAttemptSummary> healAttempts;
+}
+
+class _HealedWorkflowException extends ReleaseWorkflowException {
+  const _HealedWorkflowException(
+    super.message, {
+    this.exitCode,
+    this.logLines = const [],
+    this.diagnosis,
+    this.healAttempts = const [],
+  });
+
+  final int? exitCode;
+  final List<String> logLines;
+  final ReleaseErrorDiagnosis? diagnosis;
+  final List<ReleaseHealAttemptSummary> healAttempts;
 }
 
 class _GitResult {

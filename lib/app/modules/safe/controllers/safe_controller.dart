@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../analytics/feature_analytics_service.dart';
 import '../models/safe_item.dart';
 import '../services/safe_vault.dart';
 
@@ -80,10 +82,12 @@ class SafeFilterProject extends SafeFilter {
 class SafeController extends ChangeNotifier {
   SafeController({
     required SafeVault vault,
+    FeatureAnalyticsService? analytics,
     DateTime Function()? now,
     Future<void> Function(String text)? writeClipboard,
     Future<String?> Function()? readClipboard,
   }) : _vault = vault,
+       _analytics = analytics,
        _now = now ?? DateTime.now,
        _writeClipboard = writeClipboard ?? _systemWriteClipboard,
        _readClipboard = readClipboard ?? _systemReadClipboard;
@@ -91,13 +95,18 @@ class SafeController extends ChangeNotifier {
   static SafeController? _shared;
 
   /// The app-wide safe, created on first use.
-  static SafeController get shared =>
-      _shared ??= SafeController(vault: SafeVault.local());
+  static SafeController get shared => _shared ??= SafeController(
+    vault: SafeVault.local(),
+    analytics: Get.isRegistered<FeatureAnalyticsService>()
+        ? Get.find<FeatureAnalyticsService>()
+        : null,
+  );
 
   /// Shortest code accepted for a new safe.
   static const minimumCodeLength = 8;
 
   final SafeVault _vault;
+  final FeatureAnalyticsService? _analytics;
   final DateTime Function() _now;
   final Future<void> Function(String text) _writeClipboard;
   final Future<String?> Function() _readClipboard;
@@ -441,8 +450,19 @@ class SafeController extends ChangeNotifier {
     } else {
       next.add(stamped);
     }
+    final operation = _session == null
+        ? null
+        : _analytics?.begin(
+            AnalyticsSource.editor,
+            feature: AnalyticsFeature.safeItemSave,
+          );
     final saved = await _persist(_contents.copyWith(items: next));
-    if (saved) _selectedId = item.id;
+    if (saved) {
+      _selectedId = item.id;
+      _analytics?.succeed(operation, result: AnalyticsResult.saved);
+    } else {
+      _analytics?.fail(operation, AnalyticsFailure.storage);
+    }
     notifyListeners();
     return saved;
   }
@@ -455,9 +475,20 @@ class SafeController extends ChangeNotifier {
     for (final item in added) {
       byId[item.id] = item.copyWith(updatedAt: now);
     }
+    final operation = _session == null
+        ? null
+        : _analytics?.begin(
+            AnalyticsSource.bulk,
+            feature: AnalyticsFeature.safeItemSave,
+          );
     final saved = await _persist(
       _contents.copyWith(items: byId.values.toList()),
     );
+    if (saved) {
+      _analytics?.succeed(operation, result: AnalyticsResult.saved);
+    } else {
+      _analytics?.fail(operation, AnalyticsFailure.storage);
+    }
     notifyListeners();
     return saved;
   }

@@ -54,6 +54,16 @@ class _FlowFinDialogState extends State<_FlowFinDialog> {
   FlowFinController get controller => Get.find<FlowFinController>();
 
   @override
+  void initState() {
+    super.initState();
+    if (Get.isRegistered<FeatureAnalyticsService>()) {
+      Get.find<FeatureAnalyticsService>().opened(
+        feature: AnalyticsFeature.flowfinImport,
+      );
+    }
+  }
+
+  @override
   void dispose() {
     // Cleared here as well as in showFlowFinDialog's finally: if the tree is
     // torn down without the route completing, the guard would otherwise stay

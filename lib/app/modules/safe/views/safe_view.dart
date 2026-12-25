@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 
+import '../../analytics/feature_analytics_service.dart';
 import '../controllers/safe_controller.dart';
 import '../services/safe_sounds.dart';
 import '../widgets/safe_metal.dart';
@@ -75,6 +76,11 @@ class _SafeViewState extends State<SafeView>
   @override
   void initState() {
     super.initState();
+    if (Get.isRegistered<FeatureAnalyticsService>()) {
+      Get.find<FeatureAnalyticsService>().opened(
+        feature: AnalyticsFeature.safeItemSave,
+      );
+    }
     _safe.addListener(_sync);
     _reveal.addStatusListener((_) {
       if (mounted) setState(() {});

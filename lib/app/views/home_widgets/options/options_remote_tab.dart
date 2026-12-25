@@ -242,33 +242,35 @@ class _RemoteControlOptions extends GetView<HomeController> {
                       ],
                     ),
                   ],
-                  const Divider(height: 18),
-                  SwitchListTile.adaptive(
-                    key: const Key('allow-ios-build'),
-                    dense: true,
-                    value: settings.allowIosBuild,
-                    onChanged: settings.enabled
-                        ? remote.setAllowIosBuild
-                        : null,
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Nhận build iOS từ máy khác'),
-                    subtitle: Text(
-                      settings.allowIosBuild
-                          ? 'Mac này là máy build "${settings.desktopId}". Chỉ máy '
-                                'đã ghép bằng mã của Mac này mới gửi được build.'
-                          : 'Cho máy Windows đã ghép chạy release iOS trên Mac này '
-                                'qua relay, không cần remote desktop.',
+                  if (!isMacStoreBuild) ...[
+                    const Divider(height: 18),
+                    SwitchListTile.adaptive(
+                      key: const Key('allow-ios-build'),
+                      dense: true,
+                      value: settings.allowIosBuild,
+                      onChanged: settings.enabled
+                          ? remote.setAllowIosBuild
+                          : null,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Nhận build iOS từ máy khác'),
+                      subtitle: Text(
+                        settings.allowIosBuild
+                            ? 'Mac này là máy build "${settings.desktopId}". Chỉ máy '
+                                  'đã ghép bằng mã của Mac này mới gửi được build.'
+                            : 'Cho máy Windows đã ghép chạy release iOS trên Mac này '
+                                  'qua relay, không cần remote desktop.',
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  OutlinedButton.icon(
-                    key: const Key('pair-ios-build-controller'),
-                    onPressed: settings.enabled && settings.allowIosBuild
-                        ? () => _showIosBuildPairingDialog(context)
-                        : null,
-                    icon: const Icon(Icons.dns_outlined, size: 17),
-                    label: const Text('Ghép máy điều khiển build'),
-                  ),
+                    const SizedBox(height: 4),
+                    OutlinedButton.icon(
+                      key: const Key('pair-ios-build-controller'),
+                      onPressed: settings.enabled && settings.allowIosBuild
+                          ? () => _showIosBuildPairingDialog(context)
+                          : null,
+                      icon: const Icon(Icons.dns_outlined, size: 17),
+                      label: const Text('Ghép máy điều khiển build'),
+                    ),
+                  ],
                 ],
               ),
             ),

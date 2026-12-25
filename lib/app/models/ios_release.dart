@@ -190,7 +190,7 @@ class IosReleaseRun {
   String commit;
   final AppStoreProject project;
   final IosReleaseSettings settings;
-  final int buildNumber;
+  int buildNumber;
   bool dirty;
   final DateTime createdAt;
   IosReleaseStatus status;

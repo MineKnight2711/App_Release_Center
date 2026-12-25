@@ -60,6 +60,30 @@ class _AppToolEntry {
 List<_AppToolEntry> _availableAppTools() {
   return [
     _AppToolEntry(
+      id: 'gitManager',
+      group: _AppToolGroup.devQa,
+      icon: Icons.account_tree_outlined,
+      title: tr('tools.git_manager_title'),
+      shortLabel: tr('tools.git_manager_short'),
+      subtitle: tr('tools.git_manager_sub'),
+      keywords: const [
+        'git',
+        'repo',
+        'github',
+        'branch',
+        'commit',
+        'diff',
+        'push',
+        'pull',
+        'pr',
+        'stash',
+        'merge',
+        'clone',
+      ],
+      open: showGitManager,
+      buildEmbedded: (context, shell) => const GitManagerView(embedded: true),
+    ),
+    _AppToolEntry(
       id: 'apiTool',
       group: _AppToolGroup.devQa,
       icon: Icons.api_outlined,
@@ -103,6 +127,37 @@ List<_AppToolEntry> _availableAppTools() {
       keywords: const ['aab', 'apk', 'bundle', 'chu ky', 'release', 'android'],
       open: showBundleCheck,
       buildEmbedded: (context, shell) => const BundleCheckView(embedded: true),
+    ),
+    _AppToolEntry(
+      id: 'releaseErrorLedger',
+      group: _AppToolGroup.devQa,
+      icon: Icons.troubleshoot_outlined,
+      title: trBi('Sổ lỗi Release', 'Release Error Ledger'),
+      shortLabel: trBi('Sổ lỗi', 'Errors'),
+      subtitle: trBi(
+        'Thống kê loại lỗi build/upload, lịch sử tự sửa và rollback',
+        'Classified build/upload error ledger, auto-heal history & rollback',
+      ),
+      keywords: const [
+        'error',
+        'loi',
+        'ledger',
+        'heal',
+        'auto',
+        'gradle',
+        'podfile',
+        'fastlane',
+        'release',
+      ],
+      open: (context) => showReleaseErrorLedger(
+        context,
+        projectPath: Get.find<HomeController>().project.value?.path,
+      ),
+      buildEmbedded: (context, shell) => ReleaseErrorLedgerView(
+        embedded: true,
+        initialProjectPath: Get.find<HomeController>().project.value?.path,
+        onClose: () => shell.closeTool('releaseErrorLedger'),
+      ),
     ),
     _AppToolEntry(
       id: 'planStudio',

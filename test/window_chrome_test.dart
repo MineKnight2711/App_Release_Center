@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:app_management_center/app/services/app_settings_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/window_chrome_service.dart';
@@ -274,5 +277,65 @@ void main() {
         chrome.onClose();
       },
     );
+  });
+
+  group('Windows application icon resource contract', () {
+    test('app_icon.ico stores DIB32 small frames and clean 256px PNG', () {
+      final icoFile = File('windows/runner/resources/app_icon.ico');
+      expect(icoFile.existsSync(), isTrue);
+      final bytes = icoFile.readAsBytesSync();
+      final bd = ByteData.sublistView(bytes);
+
+      // ICONDIR header: reserved=0, type=1 (ICO), count=7
+      expect(bd.getUint16(0, Endian.little), 0);
+      expect(bd.getUint16(2, Endian.little), 1);
+      final count = bd.getUint16(4, Endian.little);
+      expect(count, 7);
+
+      final seenSizes = <int>[];
+      const pngSig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+      for (var i = 0; i < count; i++) {
+        final dirOff = 6 + i * 16;
+        final rawW = bd.getUint8(dirOff);
+        final rawH = bd.getUint8(dirOff + 1);
+        final w = rawW == 0 ? 256 : rawW;
+        final h = rawH == 0 ? 256 : rawH;
+        final planes = bd.getUint16(dirOff + 4, Endian.little);
+        final bpp = bd.getUint16(dirOff + 6, Endian.little);
+        final resSize = bd.getUint32(dirOff + 8, Endian.little);
+        final imgOff = bd.getUint32(dirOff + 12, Endian.little);
+
+        expect(w, h);
+        expect(planes, 1);
+        expect(bpp, 32);
+        expect(imgOff + resSize, lessThanOrEqualTo(bytes.length));
+        seenSizes.add(w);
+
+        final payload = bytes.sublist(imgOff, imgOff + resSize);
+        if (w == 256) {
+          // 256x256 must be a valid clean PNG without macOS eXIf metadata
+          expect(payload.sublist(0, 8), pngSig);
+          expect(
+            String.fromCharCodes(payload).contains('eXIf'),
+            isFalse,
+            reason: '256px PNG frame should not contain ancillary eXIf chunks',
+          );
+        } else {
+          // Small sizes (16..128) must be uncompressed 32-bit BGRA BMP/DIB
+          final pbd = ByteData.sublistView(payload);
+          expect(pbd.getUint32(0, Endian.little), 40); // BITMAPINFOHEADER
+          expect(pbd.getInt32(4, Endian.little), w);
+          expect(pbd.getInt32(8, Endian.little), h * 2); // XOR + AND height
+          expect(pbd.getUint16(12, Endian.little), 1); // biPlanes
+          expect(pbd.getUint16(14, Endian.little), 32); // biBitCount
+          expect(pbd.getUint32(16, Endian.little), 0); // BI_RGB
+          final andStride = ((w + 31) ~/ 32) * 4;
+          expect(resSize, 40 + w * h * 4 + andStride * h);
+        }
+      }
+
+      expect(seenSizes, [16, 24, 32, 48, 64, 128, 256]);
+    });
   });
 }

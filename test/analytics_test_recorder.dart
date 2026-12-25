@@ -18,6 +18,12 @@ class AnalyticsRecorder extends FeatureAnalyticsService {
         ),
       );
   final events = <Map<String, String>>[];
+  final openedFeatures = <String>[];
+
+  @override
+  void opened({AnalyticsFeature feature = AnalyticsFeature.bundleCheck}) {
+    openedFeatures.add(feature.id);
+  }
   @override
   AnalyticsOperation? begin(
     AnalyticsSource source, {

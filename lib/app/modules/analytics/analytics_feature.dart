@@ -8,7 +8,11 @@ enum AnalyticsFeature {
   planBulkCreate('plan.bulk_create'),
   planAiGenerate('plan.ai_generate'),
   qaRun('qa.run'),
-  apiSend('api.send');
+  apiSend('api.send'),
+  safeItemSave('safe.item_save'),
+  mailScan('mail.scan'),
+  flowfinImport('flowfin.import'),
+  remoteRelease('remote.release');
 
   const AnalyticsFeature(
     this.id, {

@@ -16,6 +16,12 @@ add_executable(${BINARY_NAME} WIN32
   "runner.exe.manifest"
 )
 
+# Ensure incremental MSVC/MSBuild builds recompile Runner.rc whenever the
+# embedded Windows application icon changes.
+set_source_files_properties("Runner.rc" PROPERTIES
+  OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/app_icon.ico"
+)
+
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})

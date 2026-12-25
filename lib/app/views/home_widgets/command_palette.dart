@@ -264,6 +264,27 @@ List<_PaletteCommand> _buildPaletteCommands({
       keywords: const ['play', 'appstore', 'phien ban'],
       run: (_) => controller.refreshAllStoreProjects(),
     ),
+    _PaletteCommand(
+      id: 'release.errorLedger',
+      group: 'Release',
+      icon: Icons.troubleshoot_outlined,
+      title: 'Sổ lỗi Release & Tự sửa',
+      subtitle: 'Xem thống kê loại lỗi build/upload, lịch sử auto-heal và rollback',
+      keywords: const [
+        'loi',
+        'error',
+        'ledger',
+        'gradle',
+        'podfile',
+        'fastlane',
+        'heal',
+        'rollback',
+      ],
+      run: (context) => showReleaseErrorLedger(
+        context,
+        projectPath: controller.project.value?.path,
+      ),
+    ),
   ]);
 
   for (final lane in project?.fastlaneLanes ?? const <ReleaseFastlaneLane>[]) {
@@ -513,6 +534,26 @@ List<_PaletteCommand> _buildPaletteCommands({
         ],
         run: (_) => Get.find<GoldWidgetService>().toggle(),
       ),
+    _PaletteCommand(
+      id: 'tool.git_manager',
+      group: 'Công cụ',
+      icon: Icons.account_tree_outlined,
+      title: tr('tools.git_manager_title'),
+      subtitle: tr('tools.git_manager_sub'),
+      keywords: const [
+        'git',
+        'repo',
+        'github',
+        'branch',
+        'diff',
+        'commit',
+        'push',
+        'pull',
+        'pr',
+        'clone',
+      ],
+      run: showGitManager,
+    ),
     if (Get.isRegistered<AuthService>())
       _PaletteCommand(
         id: 'tool.team',

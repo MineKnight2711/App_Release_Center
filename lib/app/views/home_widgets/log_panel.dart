@@ -134,6 +134,19 @@ class _LogPanelState extends State<_LogPanel> {
                   ),
                 ),
                 const SizedBox(width: 6),
+                if (Get.isRegistered<ReleaseErrorLedgerStore>())
+                  IconButton(
+                    key: const Key('open-ledger-from-log-panel'),
+                    tooltip: trBi('Sổ lỗi Release', 'Release Error Ledger'),
+                    padding: EdgeInsets.zero,
+                    constraints: _headerIconConstraints,
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.troubleshoot_outlined, size: 17),
+                    onPressed: () => showReleaseErrorLedger(
+                      context,
+                      projectPath: controller.project.value?.path,
+                    ),
+                  ),
                 if (Platform.isMacOS &&
                     Get.isRegistered<RemoteControlService>())
                   IconButton(
@@ -335,6 +348,8 @@ class _LogPanelState extends State<_LogPanel> {
               ),
             ),
           ),
+          // Inline diagnosis & quick-heal banner for the last failed console run
+          const _ConsoleErrorDiagnosisBanner(),
           // Integrated interactive stdin / Yes-No prompt + Stop console bar
           Container(
             padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
@@ -403,5 +418,168 @@ class _LogPanelState extends State<_LogPanel> {
         ],
       ),
     );
+  }
+}
+
+class _ConsoleErrorDiagnosisBanner extends StatefulWidget {
+  const _ConsoleErrorDiagnosisBanner();
+
+  @override
+  State<_ConsoleErrorDiagnosisBanner> createState() =>
+      _ConsoleErrorDiagnosisBannerState();
+}
+
+class _ConsoleErrorDiagnosisBannerState
+    extends State<_ConsoleErrorDiagnosisBanner> {
+  bool _diagnosing = false;
+
+  HomeController get controller => Get.find<HomeController>();
+
+  Future<void> _diagnoseWithAi(ReleaseErrorRecord record) async {
+    final healer = controller.releaseHealer;
+    if (healer == null || _diagnosing) return;
+    setState(() => _diagnosing = true);
+    try {
+      final proposal =
+          record.pendingProposal ??
+          await healer.proposeAiFixForRecord(
+            record,
+            geminiApiKeyOverride: controller.geminiApiKeyController.text,
+          );
+      if (!mounted) return;
+      if (proposal == null || !proposal.isActionable) {
+        controller.runner.appendSystemLog(
+          '[Auto-Heal] ${proposal?.cannotAutoFixReason ?? 'AI chưa đề xuất được bản vá.'}',
+        );
+        return;
+      }
+      final diagnosis = ReleaseErrorDiagnosis(
+        category: record.category,
+        ruleId: record.ruleId,
+        fingerprint: record.fingerprint,
+        title: record.title,
+        summary: record.summary,
+        isExcluded: record.isExcluded,
+      );
+      final decision = await showReleaseFixApprovalDialog(
+        context,
+        diagnosis: diagnosis,
+        proposal: proposal,
+      );
+      if (!mounted || decision == ReleaseFixApprovalDecision.reject) return;
+      final updated = await healer.applyApprovedProposalToRecord(
+        record: record,
+        proposal: proposal,
+      );
+      controller.lastConsoleError.value = updated;
+      if (decision == ReleaseFixApprovalDecision.applyAndRetry &&
+          controller.canRetryLastConsoleAction) {
+        await controller.retryLastConsoleAction();
+      }
+    } catch (error) {
+      controller.runner.appendSystemLog('[Auto-Heal] Lỗi gọi AI: $error');
+    } finally {
+      if (mounted) setState(() => _diagnosing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    return Obx(() {
+      final record = controller.lastConsoleError.value;
+      if (record == null || controller.runner.isRunning.value) {
+        return const SizedBox.shrink();
+      }
+      final isExcluded = record.isExcluded;
+      final accent = isExcluded ? palette.warning : palette.danger;
+      final healer = controller.releaseHealer;
+      final canRunAi =
+          !isExcluded &&
+          healer != null &&
+          healer.settings.value.aiProvider != ReleaseAiFixProviderKind.disabled;
+
+      return Container(
+        key: const Key('console-error-diagnosis-banner'),
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: accent.withValues(alpha: 0.42)),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              isExcluded ? Icons.gpp_maybe_outlined : Icons.troubleshoot_outlined,
+              size: 18,
+              color: accent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${record.category.shortCode} · ${record.title}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 10.8,
+                      color: accent,
+                      weight: FontWeight.w800,
+                    ),
+                  ),
+                  Text(
+                    isExcluded
+                        ? (record.exclusionReason ?? record.summary)
+                        : record.summary,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (canRunAi)
+              FilledButton.tonalIcon(
+                key: const Key('console-banner-ai-fix'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: _diagnosing ? null : () => _diagnoseWithAi(record),
+                icon: _diagnosing
+                    ? const SizedBox.square(
+                        dimension: 13,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.auto_fix_high_outlined, size: 15),
+                label: Text(trBi('Sửa bằng AI', 'AI Fix')),
+              ),
+            const SizedBox(width: 4),
+            TextButton(
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              onPressed: () => showReleaseErrorLedger(
+                context,
+                projectPath: record.projectPath,
+                initialRecordId: record.id,
+              ),
+              child: Text(trBi('Sổ lỗi', 'Ledger')),
+            ),
+            IconButton(
+              tooltip: trBi('Ẩn', 'Dismiss'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () => controller.lastConsoleError.value = null,
+              icon: const Icon(Icons.close, size: 15),
+            ),
+          ],
+        ),
+      );
+    });
   }
 }

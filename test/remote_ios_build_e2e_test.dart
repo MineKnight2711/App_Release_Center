@@ -99,6 +99,7 @@ void main() {
     expect(ready.id, prepared.id);
     expect(ready.status, IosReleaseStatus.ready);
     expect(harness.runner.appleActions, containsAll(['query', 'upload']));
+    expect(windows.liveLog.join('\n'), contains(r'$ flutter build ipa'));
 
     // Everything the relay was handed: no key, no file contents in the clear.
     final sent = jsonEncode(harness.connect.sent);

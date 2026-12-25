@@ -558,6 +558,67 @@ class _ReleaseWorkflowDialogState extends State<_ReleaseWorkflowDialog> {
                   _localError = null;
                 }),
               ),
+              if (controller.releaseHealer != null) ...[
+                const SizedBox(height: 12),
+                Obx(() {
+                  final healer = controller.releaseHealer!;
+                  final cfg = healer.settings.value;
+                  return _HudCardShell(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.auto_fix_high_outlined,
+                          size: 18,
+                          color: cfg.enabled
+                              ? AppCyberTheme.neonGreen
+                              : AppCyberTheme.textMuted,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                trBi(
+                                  'Tự sửa lỗi khi build / upload (${cfg.autonomyMode.displayLabel})',
+                                  'Auto-Heal (${cfg.autonomyMode.displayLabel})',
+                                ),
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                              Text(
+                                trBi(
+                                  'Tự xử lý trùng build, Gradle, Fastlane · Loại trừ lỗi quyền store',
+                                  'Auto-heals duplicate builds, Gradle, Fastlane · Excludes store permissions',
+                                ),
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                            ],
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => showReleaseErrorLedger(
+                            context,
+                            projectPath: project?.path,
+                          ),
+                          child: Text(trBi('Sổ lỗi', 'Ledger')),
+                        ),
+                        Switch(
+                          value: cfg.enabled,
+                          onChanged: isPreparing
+                              ? null
+                              : (v) => healer.updateSettings(
+                                  cfg.copyWith(enabled: v),
+                                ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
               const _ShutdownAfterDeployOption(),
               if (_localError != null) ...[
                 const SizedBox(height: 14),
@@ -761,6 +822,87 @@ class _ReleaseWorkflowDialogState extends State<_ReleaseWorkflowDialog> {
                 child: Text(
                   'Chế độ tương thích: dự án này không tách lane build_aab và upload_to_chplay, nên build và upload chạy gộp thành một bước cũ.',
                   style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+            if (step.errorCategory != null) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _MetaChip(
+                    icon: step.errorExcluded
+                        ? Icons.gpp_maybe_outlined
+                        : Icons.troubleshoot_outlined,
+                    label: ReleaseErrorCategory.fromName(
+                      step.errorCategory,
+                    ).displayLabel,
+                    highlighted: step.errorExcluded,
+                  ),
+                ],
+              ),
+            ],
+            if (step.errorExcluded) ...[
+              const SizedBox(height: 8),
+              _WorkflowCallout(
+                icon: Icons.gpp_maybe_outlined,
+                color: const Color(0xFFF79009),
+                child: Text(
+                  trBi(
+                    'Đã loại trừ tự sửa (lỗi quyền upload store / chứng chỉ ký). Sự cố đã được lưu vào Sổ lỗi Release.',
+                    'Excluded from auto-fix (store permission / signing error). Recorded in Release Error Ledger.',
+                  ),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+            ],
+            if (step.healAttempts.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              _WorkflowCallout(
+                icon: Icons.auto_fix_high_outlined,
+                color: AppCyberTheme.electricBlue,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            trBi(
+                              'Auto-Heal (${step.healAttempts.length} lượt)',
+                              'Auto-Heal (${step.healAttempts.length})',
+                            ),
+                            style: AppCyberTheme.dataTextStyle(
+                              size: 10.6,
+                              color: AppCyberTheme.electricBlue,
+                              weight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: () => showReleaseErrorLedger(
+                            context,
+                            projectPath: run.projectPath,
+                          ),
+                          child: Text(trBi('Sổ lỗi', 'Ledger')),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    for (final attempt in step.healAttempts)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          '• #${attempt.attemptNumber} [${attempt.outcome.displayLabel}] ${attempt.summary}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ],

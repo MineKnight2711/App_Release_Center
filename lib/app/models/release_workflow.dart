@@ -1,6 +1,7 @@
 import 'package:app_management_center/app/models/ch_play_credentials.dart';
 import 'package:app_management_center/app/models/ch_play_project.dart';
 import 'package:app_management_center/app/models/release_project.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
 
 enum ReleaseStepStatus {
   pending,
@@ -37,6 +38,8 @@ class ReleaseWorkflowConfig {
     this.postReleaseStepCount = 1,
     this.versionName,
     this.versionCode,
+    this.enableAutoHeal,
+    this.onApproveFix,
   });
 
   final ReleaseProject project;
@@ -52,6 +55,12 @@ class ReleaseWorkflowConfig {
   /// Version the user typed for this release; null lets the workflow pick.
   final String? versionName;
   final int? versionCode;
+
+  /// Overrides global auto-heal toggle for this run when non-null.
+  final bool? enableAutoHeal;
+
+  /// Desktop diff-approval callback for Tier 2 AI source patches.
+  final ReleaseFixApprovalCallback? onApproveFix;
 }
 
 class ReleaseWorkflowStepRun {
@@ -66,6 +75,9 @@ class ReleaseWorkflowStepRun {
     this.error,
     this.artifactPath,
     this.retryable = false,
+    this.errorCategory,
+    this.errorExcluded = false,
+    this.healAttempts = const [],
   });
 
   final ReleaseWorkflowStepKind kind;
@@ -78,6 +90,9 @@ class ReleaseWorkflowStepRun {
   final String? error;
   final String? artifactPath;
   final bool retryable;
+  final String? errorCategory;
+  final bool errorExcluded;
+  final List<ReleaseHealAttemptSummary> healAttempts;
 
   Duration? get duration {
     final start = startedAt;
@@ -101,6 +116,10 @@ class ReleaseWorkflowStepRun {
     'error': error,
     'artifactPath': artifactPath,
     'retryable': retryable,
+    if (errorCategory != null) 'errorCategory': errorCategory,
+    if (errorExcluded) 'errorExcluded': errorExcluded,
+    if (healAttempts.isNotEmpty)
+      'healAttempts': [for (final attempt in healAttempts) attempt.toJson()],
   };
 
   factory ReleaseWorkflowStepRun.fromJson(Map<String, Object?> json) =>
@@ -125,6 +144,18 @@ class ReleaseWorkflowStepRun {
         error: json['error']?.toString(),
         artifactPath: json['artifactPath']?.toString(),
         retryable: json['retryable'] == true,
+        errorCategory: json['errorCategory']?.toString(),
+        errorExcluded: json['errorExcluded'] == true,
+        healAttempts: json['healAttempts'] is List
+            ? (json['healAttempts']! as List)
+                  .whereType<Map>()
+                  .map(
+                    (e) => ReleaseHealAttemptSummary.fromJson(
+                      Map<String, Object?>.from(e),
+                    ),
+                  )
+                  .toList()
+            : const [],
       );
 
   bool get isTerminal => switch (status) {
@@ -150,6 +181,10 @@ class ReleaseWorkflowStepRun {
     String? artifactPath,
     bool clearArtifactPath = false,
     bool? retryable,
+    String? errorCategory,
+    bool clearErrorCategory = false,
+    bool? errorExcluded,
+    List<ReleaseHealAttemptSummary>? healAttempts,
   }) {
     return ReleaseWorkflowStepRun(
       kind: kind,
@@ -164,6 +199,11 @@ class ReleaseWorkflowStepRun {
           ? null
           : artifactPath ?? this.artifactPath,
       retryable: retryable ?? this.retryable,
+      errorCategory: clearErrorCategory
+          ? null
+          : errorCategory ?? this.errorCategory,
+      errorExcluded: errorExcluded ?? this.errorExcluded,
+      healAttempts: healAttempts ?? this.healAttempts,
     );
   }
 }
@@ -296,6 +336,7 @@ class ReleaseWorkflowRun {
   }
 
   ReleaseWorkflowRun copyWith({
+    String? proposedVersion,
     List<ReleaseWorkflowStepRun>? steps,
     DateTime? startedAt,
     bool clearStartedAt = false,
@@ -312,7 +353,7 @@ class ReleaseWorkflowRun {
       track: track,
       currentBranch: currentBranch,
       currentVersion: currentVersion,
-      proposedVersion: proposedVersion,
+      proposedVersion: proposedVersion ?? this.proposedVersion,
       changedFiles: changedFiles,
       supportsSplitBuildDeploy: supportsSplitBuildDeploy,
       steps: steps ?? this.steps,

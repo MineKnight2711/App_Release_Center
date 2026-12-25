@@ -3,6 +3,7 @@ import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
+import '../../analytics/feature_analytics_service.dart';
 import '../controllers/mail_cleaner_controller.dart';
 import '../models/mail_item.dart';
 import '../../shared/module_widgets.dart';
@@ -40,13 +41,23 @@ class MailCleanerView extends StatefulWidget {
 
 class _MailCleanerViewState extends State<MailCleanerView> {
   late final MailCleanerController _controller =
-      widget.controller ?? MailCleanerController();
+      widget.controller ??
+      MailCleanerController(
+        analytics: Get.isRegistered<FeatureAnalyticsService>()
+            ? Get.find<FeatureAnalyticsService>()
+            : null,
+      );
   late final bool _ownsController = widget.controller == null;
   bool _showLog = false;
 
   @override
   void initState() {
     super.initState();
+    if (Get.isRegistered<FeatureAnalyticsService>()) {
+      Get.find<FeatureAnalyticsService>().opened(
+        feature: AnalyticsFeature.mailScan,
+      );
+    }
     _controller.loadSettings();
   }
 

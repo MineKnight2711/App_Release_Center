@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../../analytics/feature_analytics_service.dart';
 import '../models/mail_item.dart';
 import '../services/mail_cleaner_settings_store.dart';
 import '../services/mail_imap_service.dart';
@@ -24,11 +25,15 @@ class MailCleanerController extends ChangeNotifier {
   MailCleanerController({
     MailImapService? imap,
     MailCleanerSettingsStore? settingsStore,
+    FeatureAnalyticsService? analytics,
   }) : _imap = imap ?? MailImapService(),
-       _settingsStore = settingsStore ?? MailCleanerSettingsStore();
+       _settingsStore = settingsStore ?? MailCleanerSettingsStore(),
+       _analytics = analytics;
 
   final MailImapService _imap;
   final MailCleanerSettingsStore _settingsStore;
+  final FeatureAnalyticsService? _analytics;
+  bool _scanCancelled = false;
 
   // ----- Connection details ------------------------------------------------
   String host = const MailCleanerSettings().host;
@@ -232,6 +237,11 @@ class MailCleanerController extends ChangeNotifier {
   }
 
   Future<void> scan() async {
+    _scanCancelled = false;
+    final operation = _analytics?.begin(
+      AnalyticsSource.module,
+      feature: AnalyticsFeature.mailScan,
+    );
     error = null;
     _setStage(MailCleanerStage.scanning);
     try {
@@ -241,6 +251,10 @@ class MailCleanerController extends ChangeNotifier {
           notifyListeners();
         },
       );
+      if (_scanCancelled) {
+        _analytics?.cancel(operation);
+        return;
+      }
       allMail = mail;
       groups = groupMail(mail);
       progress = null;
@@ -248,8 +262,14 @@ class MailCleanerController extends ChangeNotifier {
         'Quét xong ${formatCount(mail.length)} thư, '
         '${groups.length} nhóm tiêu đề.',
       );
+      _analytics?.succeed(operation, result: AnalyticsResult.succeeded);
       _setStage(MailCleanerStage.scanned);
     } catch (e) {
+      if (_scanCancelled) {
+        _analytics?.cancel(operation);
+        return;
+      }
+      _analytics?.fail(operation, AnalyticsFailure.network);
       error = _describeError(e);
       progress = null;
       _log('Quét thất bại: $error');
@@ -370,6 +390,7 @@ class MailCleanerController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
+    if (stage == MailCleanerStage.scanning) _scanCancelled = true;
     await _imap.disconnect();
     allMail = const [];
     groups = const [];
@@ -445,6 +466,7 @@ class MailCleanerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (stage == MailCleanerStage.scanning) _scanCancelled = true;
     _imap.disconnect();
     super.dispose();
   }

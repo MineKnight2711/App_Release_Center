@@ -13,6 +13,7 @@ import 'package:app_management_center/app/services/ios_build_envelope.dart';
 import 'package:app_management_center/app/services/ios_build_host_service.dart';
 import 'package:app_management_center/app/services/ios_release_backend.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
@@ -225,6 +226,17 @@ class RemoteIosReleaseService implements IosReleaseBackend {
 
   /// What the Mac will build: the commit this checkout is on.
   Future<IosRemoteSource> inspectSource(String projectPath) async {
+    if (isMacStoreBuild) {
+      final source = await MacStoreRepositoryAccess.inspectGit(projectPath);
+      return IosRemoteSource(
+        commit: _text(source['commit']),
+        branch: _text(source['branch']),
+        remote: sanitizeRemote(_text(source['remote'])),
+        changedFiles: source['changedFiles'] as int,
+        pushed: source['pushed'] == true,
+      );
+    }
+
     Future<String> read(List<String> arguments) async {
       final result = await _git(arguments, projectPath);
       return result.exitCode == 0 ? result.stdout.toString().trim() : '';
@@ -285,12 +297,12 @@ class RemoteIosReleaseService implements IosReleaseBackend {
     IosStoreBuild? existingBuild,
   }) async {
     IosReleaseWorkflowService.validateSettings(settings);
+    final source = await inspectSource(project.path);
     final effective = existingBuild == null
         ? IosReleaseWorkflowService.settingsForProject(project.path, settings)
         : settings;
     IosReleaseWorkflowService.validateSettings(effective);
     _projects[project.id] = project;
-    final source = await inspectSource(project.path);
     if (source.commit.isEmpty || source.remote.isEmpty) {
       throw const RemoteIosReleaseException(
         'Build trên Mac cần project là git repo có remote origin.',
@@ -460,6 +472,7 @@ class RemoteIosReleaseService implements IosReleaseBackend {
     String projectPath,
     List<String> paths,
   ) async {
+    if (paths.isNotEmpty) await MacStoreRepositoryAccess.restore(projectPath);
     final files = <Map<String, Object?>>[];
     var total = 0;
     for (final path in paths) {

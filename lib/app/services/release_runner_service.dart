@@ -7,6 +7,7 @@ import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/services/command_notification_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
@@ -83,6 +84,7 @@ class ReleaseRunnerService extends GetxService {
     Map<String, String> environment = const {},
     bool clearLog = false,
     bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
   }) {
     return _runPlan(
       plan: _commandPlan(script, args),
@@ -95,6 +97,7 @@ class ReleaseRunnerService extends GetxService {
       clearLog: clearLog,
       captureOutput: true,
       allowDuringWorkflow: allowDuringWorkflow,
+      trackWorkflowStep: trackWorkflowStep,
     );
   }
 
@@ -145,6 +148,7 @@ class ReleaseRunnerService extends GetxService {
     Map<String, String> environment = const {},
     bool clearLog = false,
     bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
   }) {
     final laneDirectory = Directory(
       lane.workingDirectory ?? project.androidDirectory.path,
@@ -175,6 +179,7 @@ class ReleaseRunnerService extends GetxService {
       clearLog: clearLog,
       captureOutput: true,
       allowDuringWorkflow: allowDuringWorkflow,
+      trackWorkflowStep: trackWorkflowStep,
     );
   }
 
@@ -348,6 +353,11 @@ class ReleaseRunnerService extends GetxService {
     bool allowDuringWorkflow = false,
     bool trackWorkflowStep = true,
   }) async {
+    if (isMacStoreBuild) {
+      _append('Bản Mac App Store chạy build và script qua Mac build host.');
+      return const CommandRunResult(exitCode: -1);
+    }
+
     if (isRunning.value || (isWorkflowRunning.value && !allowDuringWorkflow)) {
       _append('A script is already running.');
       return const CommandRunResult(exitCode: -1);
@@ -769,6 +779,7 @@ class ReleaseRunnerService extends GetxService {
   /// development tools through zsh so Flutter, Ruby and Fastlane installations
   /// configured in .zprofile or .zshrc are available to the macOS app too.
   String _macOSExecutable(String executable) {
+    if (isMacStoreBuild) return executable;
     final fromAppPath = _resolveUnixPath(executable);
     if (fromAppPath != null) return fromAppPath;
 

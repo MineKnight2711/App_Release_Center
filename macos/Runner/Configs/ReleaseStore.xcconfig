@@ -1,0 +1,7 @@
+#include? "../../Pods/Target Support Files/Pods-Runner/Pods-Runner.releasestore.xcconfig"
+#include "../../Flutter/ephemeral/Flutter-Generated.xcconfig"
+#include "Warnings.xcconfig"
+
+FLUTTER_BUILD_MODE = release
+// Append the UTF-8, Base64-encoded Dart define AMC_MAC_STORE=true.
+DART_DEFINES = $(inherited),QU1DX01BQ19TVE9SRT10cnVl

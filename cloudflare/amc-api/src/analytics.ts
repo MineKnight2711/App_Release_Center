@@ -13,10 +13,10 @@ const registry = [
   { id: 'plan.ai_generate', name: 'Plan Studio · tạo bằng AI', tracked: true, version: 2 },
   { id: 'qa.run', name: 'QA Desk · chạy batch', tracked: true, version: 2 },
   { id: 'api.send', name: 'API Tools · gửi request', tracked: true, version: 2 },
-  { id: 'safe.item_save', name: 'Safe', tracked: false },
-  { id: 'mail.scan', name: 'Mail Cleaner', tracked: false },
-  { id: 'flowfin.import', name: 'FlowFin', tracked: false },
-  { id: 'remote.release', name: 'Remote Release', tracked: false },
+  { id: 'safe.item_save', name: 'Safe · lưu mục', tracked: true, version: 2 },
+  { id: 'mail.scan', name: 'Mail Cleaner · quét hộp thư', tracked: true, version: 2 },
+  { id: 'flowfin.import', name: 'FlowFin · nhập liệu', tracked: true, version: 2 },
+  { id: 'remote.release', name: 'Remote Release', tracked: true, version: 2 },
 ];
 const names = ['app.active_day', 'feature.eligible_day', 'feature.opened', 'action.started', 'action.completed', 'action.failed', 'action.cancelled'];
 const results: Record<string, readonly string[]> = {
@@ -24,6 +24,8 @@ const results: Record<string, readonly string[]> = {
   'release.ios.build': ['succeeded'], 'release.ios.upload': ['submitted', 'verification_required'],
   'plan.create': ['saved'], 'plan.bulk_create': ['saved'], 'plan.ai_generate': ['generated'],
   'qa.run': ['passed', 'issues_found'], 'api.send': ['response_received'],
+  'safe.item_save': ['saved'], 'mail.scan': ['succeeded'],
+  'flowfin.import': ['saved'], 'remote.release': ['succeeded', 'warning', 'verification_required'],
 };
 const fields = new Set(['schema_version', 'event_id', 'team_id', 'occurred_at', 'feature_id', 'event_name', 'operation_id', 'platform', 'build_id', 'source', 'duration_ms', 'result_category', 'error_code']);
 const identifier = /^[a-zA-Z0-9_-]{1,80}$/;
@@ -162,7 +164,7 @@ export async function analyticsFeatures(request: Request, env: Env, auth: AuthCo
   const activeCount = await env.DB.prepare(`SELECT COUNT(DISTINCT subject_id) AS count FROM analytics_events WHERE event_name='app.active_day'
     AND occurred_at>=?1 AND occurred_at<=?2 AND (?3 IS NULL OR team_id=?3) AND (?4 IS NULL OR platform=?4)`).bind(...bindings).first<{ count: number }>();
   return json({ days, timezone: 'UTC', generated_at: now, active_users: activeCount?.count ?? 0,
-    coverage: 'Phase 2: AAB, workflow Android, build/upload iOS local, Plan Studio, QA và API Tools. Chỉ quan sát tài khoản bật thống kê; các tính năng mới cần client schema v2. Chưa đo remote hoặc lịch tự động; chưa biết độ phủ toàn bộ cài đặt.',
+    coverage: 'Đã gắn tracking đầy đủ: AAB, Release Android, build/upload iOS, Plan Studio, API Tools, Safe, Mail Cleaner, FlowFin và Remote Release. Chỉ quan sát tài khoản bật thống kê (client schema v2); chưa biết độ phủ toàn bộ cài đặt.',
     features: registry.map(f => {
       const r = rows.results.find(r => r.feature_id === f.id);
       const applicable = !f.id.startsWith('release.ios.') || !platform || platform === 'macos';

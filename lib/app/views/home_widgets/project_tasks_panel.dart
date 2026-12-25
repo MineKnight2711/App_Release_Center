@@ -87,6 +87,51 @@ class _ProjectTasksPanel extends GetView<HomeController> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _HudCardShell(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.account_tree_outlined,
+                          size: 18,
+                          color: AppCyberTheme.palette.accent,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                tr('tools.git_manager_title'),
+                                style: Theme.of(context).textTheme.titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                tr('tools.git_manager_sub'),
+                                style: AppCyberTheme.uiTextStyle(
+                                  size: 11.5,
+                                  color: AppCyberTheme.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonalIcon(
+                          key: const Key('tasks-open-git-manager'),
+                          onPressed: () => unawaited(showGitManager(context)),
+                          icon: const Icon(Icons.open_in_new, size: 15),
+                          label: Text(trBi('Mở Git Manager', 'Open Git Manager')),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
                 if (project == null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),

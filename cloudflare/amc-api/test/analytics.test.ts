@@ -42,7 +42,7 @@ describe('feature analytics', () => {
     const report = await call('GET', `features?team=${p.team}&days=30`, p.token);
     expect(report.status).toBe(200);
     expect(report.body.features[0]).toMatchObject({ users: 1, uses: 1, completed: 1, failed: 0, unresolved: 0 });
-    expect(report.body.features.find((f: any) => f.id === 'safe.item_save')).toMatchObject({ tracked: false, uses: 0 });
+    expect(report.body.features.find((f: any) => f.id === 'safe.item_save')).toMatchObject({ tracked: true, tracking_version: 2, uses: 0 });
   });
 
   it('rejects sensitive fields, invalid timestamps, scopes, and account switches without poisoning a batch', async () => {
@@ -105,7 +105,7 @@ describe('feature analytics', () => {
       event(p.team, { ...v2, event_name: 'action.completed', duration_ms: 2, result_category: 'response_received' }),
       event(p.team, { ...v2, feature_id: 'release.ios.build' }),
       event(p.team, { ...v2, feature_id: 'release.ios.build', platform: 'macos' }),
-      event(p.team, { ...v2, feature_id: 'safe.item_save' }),
+      event(p.team, { ...v2, feature_id: 'unknown.feature' }),
     ]);
     expect(response.body.ack.map((a: any) => a.status)).toEqual([
       'accepted', 'accepted', 'rejected', 'rejected', 'accepted', 'rejected', 'accepted', 'rejected',
@@ -113,6 +113,42 @@ describe('feature analytics', () => {
     const features = (await call('GET', `features?team=${p.team}&platform=windows`, p.token)).body.features;
     expect(features.find((f: any) => f.id === 'release.ios.build')).toMatchObject({ applicable: false, uses: 0 });
     expect(features.find((f: any) => f.id === 'api.send')).toMatchObject({ tracking_version: 2, uses: 1 });
+  });
+
+  it('tracks Safe, Mail Cleaner, FlowFin and Remote Release events with result validation', async () => {
+    const p = await principal();
+    const safeStart = event(p.team, { schema_version: 2, feature_id: 'safe.item_save', source: 'editor' });
+    const mailStart = event(p.team, { schema_version: 2, feature_id: 'mail.scan', source: 'module' });
+    const flowfinStart = event(p.team, { schema_version: 2, feature_id: 'flowfin.import', source: 'bulk' });
+    const remoteStart = event(p.team, { schema_version: 2, feature_id: 'remote.release', source: 'module' });
+    const remoteVerify = event(p.team, { schema_version: 2, feature_id: 'remote.release', source: 'retry' });
+    const response = await ingest(p, [
+      safeStart,
+      event(p.team, { schema_version: 2, feature_id: 'safe.item_save', operation_id: safeStart.operation_id, event_name: 'action.completed', duration_ms: 10, result_category: 'saved', source: 'editor' }),
+      mailStart,
+      event(p.team, { schema_version: 2, feature_id: 'mail.scan', operation_id: mailStart.operation_id, event_name: 'action.completed', duration_ms: 50, result_category: 'succeeded', source: 'module' }),
+      flowfinStart,
+      event(p.team, { schema_version: 2, feature_id: 'flowfin.import', operation_id: flowfinStart.operation_id, event_name: 'action.completed', duration_ms: 35, result_category: 'saved', source: 'bulk' }),
+      remoteStart,
+      event(p.team, { schema_version: 2, feature_id: 'remote.release', operation_id: remoteStart.operation_id, event_name: 'action.completed', duration_ms: 120, result_category: 'warning', source: 'module' }),
+      remoteVerify,
+      event(p.team, { schema_version: 2, feature_id: 'remote.release', operation_id: remoteVerify.operation_id, event_name: 'action.completed', duration_ms: 90, result_category: 'verification_required', source: 'retry' }),
+      // Invalid result category for safe.item_save must still be rejected
+      event(p.team, { schema_version: 2, feature_id: 'safe.item_save', operation_id: crypto.randomUUID(), event_name: 'action.completed', duration_ms: 5, result_category: 'passed', source: 'editor' }),
+    ]);
+    expect(response.body.ack.map((a: any) => a.status)).toEqual([
+      'accepted', 'accepted',
+      'accepted', 'accepted',
+      'accepted', 'accepted',
+      'accepted', 'accepted',
+      'accepted', 'accepted',
+      'rejected',
+    ]);
+    const features = (await call('GET', `features?team=${p.team}`, p.token)).body.features;
+    expect(features.find((f: any) => f.id === 'safe.item_save')).toMatchObject({ tracked: true, tracking_version: 2, uses: 1, completed: 1, failed: 0 });
+    expect(features.find((f: any) => f.id === 'mail.scan')).toMatchObject({ tracked: true, tracking_version: 2, uses: 1, completed: 1, failed: 0 });
+    expect(features.find((f: any) => f.id === 'flowfin.import')).toMatchObject({ tracked: true, tracking_version: 2, uses: 1, completed: 1, failed: 0 });
+    expect(features.find((f: any) => f.id === 'remote.release')).toMatchObject({ tracked: true, tracking_version: 2, uses: 2, completed: 1, unresolved: 1 });
   });
 
   it('counts cancellations separately and rejects cross-feature or conflicting terminals', async () => {

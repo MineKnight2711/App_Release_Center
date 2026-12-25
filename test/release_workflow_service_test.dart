@@ -500,6 +500,7 @@ class _FakeWorkflowRunner extends ReleaseRunnerService {
     Map<String, String> environment = const {},
     bool clearLog = false,
     bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
   }) async {
     switch (script.kind) {
       case ReleaseScriptKind.versionCode:
@@ -547,6 +548,7 @@ class _FakeWorkflowRunner extends ReleaseRunnerService {
     Map<String, String> environment = const {},
     bool clearLog = false,
     bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
   }) async {
     if (lane.name == 'build_aab') {
       buildRuns++;

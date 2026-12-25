@@ -6,10 +6,13 @@ import 'dart:math' as math;
 import 'package:app_management_center/app/models/app_store_credentials.dart';
 import 'package:app_management_center/app/models/app_store_project.dart';
 import 'package:app_management_center/app/models/ios_release.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/app_store_project_inspector_service.dart';
 import 'package:app_management_center/app/services/ios_release_backend.dart';
 import 'package:app_management_center/app/services/ios_release_fastfile.dart';
 import 'package:app_management_center/app/services/ios_release_script.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/release_build_environment.dart';
 import 'package:app_management_center/app/services/release_push_messages.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
@@ -23,6 +26,8 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
   IosReleaseWorkflowService({
     required this.runner,
     required this.credentials,
+    this.autoHealer,
+    this.onApproveFix,
     this.analytics,
     Directory? root,
     bool Function()? isMacOS,
@@ -32,6 +37,8 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
        _customRoot = root != null,
        _isMacOS = isMacOS ?? (() => Platform.isMacOS);
   final ReleaseRunnerService runner;
+  final ReleaseAutoHealerService? autoHealer;
+  ReleaseFixApprovalCallback? onApproveFix;
   final FeatureAnalyticsService? analytics;
   final Future<AppStoreCredentials> Function(String) credentials;
   Directory? _root;
@@ -65,7 +72,7 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
 
   /// Whether this machine has what a build needs. Off macOS a release has to
   /// go to a Mac build host instead.
-  bool get canBuildHere => _isMacOS();
+  bool get canBuildHere => !isMacStoreBuild && _isMacOS();
 
   @override
   Future<void> load([AppStoreProject? project]) => _loading ??= _load();
@@ -458,16 +465,26 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
     final project = run.project;
     final settings = run.settings;
     await _command(project.path, '/usr/bin/xcodebuild', ['-version']);
-    await _command(project.path, _flutter(run), ['pub', 'get']);
+    await _runHealedIosCommand(
+      run: run,
+      stepLabel: 'iOS Preflight (pub get)',
+      commandLabel: 'flutter pub get',
+      executeCommand: () => _command(project.path, _flutter(run), ['pub', 'get']),
+    );
     // Flutter can migrate the Xcode project/scheme and resolve Pods/Swift
     // packages. Do that before freezing the source, rather than during IPA
     // archiving where those tool-owned edits look like concurrent source edits.
-    await _command(project.path, _flutter(run), [
-      'build',
-      'ios',
-      '--config-only',
-      ..._flutterBuildArguments(run),
-    ]);
+    await _runHealedIosCommand(
+      run: run,
+      stepLabel: 'iOS Preflight (config-only / Pods)',
+      commandLabel: 'flutter build ios --config-only',
+      executeCommand: () => _command(project.path, _flutter(run), [
+        'build',
+        'ios',
+        '--config-only',
+        ..._flutterBuildArguments(run),
+      ]),
+    );
     final identity = await _command(project.path, '/usr/bin/security', [
       'find-identity',
       '-v',
@@ -653,6 +670,11 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
       );
     }
     await _status(run, IosReleaseStatus.building, 'Đang build IPA…');
+    await _buildAndVerifyIpa(run);
+    await _status(run, IosReleaseStatus.built, 'IPA đã tạo và xác minh.');
+  });
+
+  Future<void> _buildAndVerifyIpa(IosReleaseRun run) async {
     final started = DateTime.now().subtract(const Duration(seconds: 2));
     final exportPath = _exportPath(run);
     if (run.settings.exportOptionsPath.isEmpty) {
@@ -662,12 +684,17 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
 <plist version="1.0"><dict><key>method</key><string>app-store-connect</string><key>teamID</key><string>${_xml(run.settings.teamId)}</string><key>signingStyle</key><string>automatic</string></dict></plist>''',
       );
     }
-    await _command(run.project.path, _flutter(run), [
-      'build',
-      'ipa',
-      ..._flutterBuildArguments(run),
-      '--export-options-plist=$exportPath',
-    ]);
+    await _runHealedIosCommand(
+      run: run,
+      stepLabel: 'iOS Build IPA',
+      commandLabel: 'flutter build ipa --release',
+      executeCommand: () => _command(run.project.path, _flutter(run), [
+        'build',
+        'ipa',
+        ..._flutterBuildArguments(run),
+        '--export-options-plist=$exportPath',
+      ]),
+    );
     if (run.sourceHash != null && await _sourceHash(run) != run.sourceHash) {
       throw StateError(
         'Source thay đổi trong lúc build. Chuẩn bị lại release để xác định đúng source.',
@@ -708,8 +735,7 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
         run.archivePath = destination.path;
       }
     }
-    await _status(run, IosReleaseStatus.built, 'IPA đã tạo và xác minh.');
-  });
+  }
 
   List<String> _flutterBuildArguments(IosReleaseRun run) => [
     '--release',
@@ -776,43 +802,120 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
     if (await _hash(File(run.ipaPath!)) != run.ipaHash) {
       throw StateError('IPA đã thay đổi; không upload artifact khác.');
     }
-    final state = await _apple(run, 'query');
-    final existing = state.findBuild(run.version, run.buildNumber);
-    if (existing != null) {
-      if (!run.uploadAttempted) {
-        throw StateError(
-          'Build number đã được lần release khác sử dụng trên Apple. Chuẩn bị release mới; hoặc chọn rõ build đó để dùng lại.',
-        );
+
+    Future<void> runSingleUploadAttempt() async {
+      final state = await _apple(run, 'query');
+      final existing = state.findBuild(run.version, run.buildNumber);
+      if (existing != null) {
+        if (!run.uploadAttempted) {
+          throw StateError(
+            'Build number đã được lần release khác sử dụng trên Apple. Chuẩn bị release mới; hoặc chọn rõ build đó để dùng lại.',
+          );
+        }
+        run.store = state;
+        await _updateFromStore(run);
+        return;
       }
-      run.store = state;
-      await _updateFromStore(run);
-      return;
-    }
-    if (run.uploadAttempted && !retryAfterVerification) {
+      if (run.uploadAttempted && !retryAfterVerification) {
+        await _status(
+          run,
+          IosReleaseStatus.verificationRequired,
+          'Apple chưa hiển thị build. Chờ/làm mới; chỉ thử upload lại khi đã kiểm tra.',
+        );
+        return;
+      }
+      run.uploadAttempted = true;
+      await _status(run, IosReleaseStatus.uploading, 'Đang upload IPA…');
+      try {
+        run.store = await _apple(run, 'upload');
+      } catch (_) {
+        await _status(
+          run,
+          IosReleaseStatus.verificationRequired,
+          'Upload bị gián đoạn. Kiểm tra trạng thái Apple trước khi thử lại.',
+        );
+        rethrow;
+      }
       await _status(
         run,
-        IosReleaseStatus.verificationRequired,
-        'Apple chưa hiển thị build. Chờ/làm mới; chỉ thử upload lại khi đã kiểm tra.',
+        IosReleaseStatus.processing,
+        'Đã upload. Apple đang xử lý build.',
       );
+    }
+
+    final healer = autoHealer;
+    if (healer == null) {
+      await runSingleUploadAttempt();
       return;
     }
-    run.uploadAttempted = true;
-    await _status(run, IosReleaseStatus.uploading, 'Đang upload IPA…');
-    try {
-      run.store = await _apple(run, 'upload');
-    } catch (_) {
-      await _status(
-        run,
-        IosReleaseStatus.verificationRequired,
-        'Upload bị gián đoạn. Kiểm tra trạng thái Apple trước khi thử lại.',
-      );
-      rethrow;
-    }
-    await _status(
-      run,
-      IosReleaseStatus.processing,
-      'Đã upload. Apple đang xử lý build.',
+
+    final healed = await healer.runWithHealing<void>(
+      context: ReleaseHealContext(
+        projectPath: run.project.path,
+        projectName: run.project.name,
+        platform: ReleaseHealPlatform.ios,
+        flowSource: ReleaseHealFlowSource.iosWorkflow,
+        stepLabel: 'iOS Upload TestFlight',
+        commandLabel: 'fastlane ios amc_ios (upload)',
+        isUploadStep: true,
+        currentBuildNumber: run.buildNumber,
+        queryLatestIosBuildNumber: () async {
+          final state = await _apple(run, 'query');
+          return state.builds.fold<int>(
+            0,
+            (maxVal, b) => b.number > maxVal ? b.number : maxVal,
+          );
+        },
+      ),
+      isCanceled: () => _canceled,
+      requestApproval: onApproveFix,
+      onMutationApplied: (mutation) async {
+        final nextBuild = mutation.proposal.newBuildNumber;
+        if (nextBuild != null && nextBuild > run.buildNumber) {
+          runner.appendSystemLog(
+            '[Auto-Heal] Tăng iOS build number từ ${run.buildNumber} lên $nextBuild và build lại IPA…',
+          );
+          run.buildNumber = nextBuild;
+          run.ipaPath = null;
+          run.ipaHash = null;
+          run.uploadAttempted = false;
+          await _recordIosAutoHealStep(run, mutation);
+          await _status(
+            run,
+            IosReleaseStatus.building,
+            'Auto-Heal: đang build lại IPA ${run.version}+$nextBuild…',
+          );
+          await _buildAndVerifyIpa(run);
+          await _status(run, IosReleaseStatus.built, 'IPA mới đã tạo xong.');
+        } else {
+          await _refreshSourceHashAfterHeal(run, mutation);
+        }
+      },
+      execute: (attempt, state) async {
+        try {
+          await runSingleUploadAttempt();
+          return const HealedAttemptOutput<void>(
+            succeeded: true,
+            output: '',
+            exitCode: 0,
+          );
+        } catch (error) {
+          final cmdErr = error is _IosCommandException ? error : null;
+          return HealedAttemptOutput<void>(
+            succeeded: false,
+            output: cmdErr?.output ?? error.toString(),
+            exitCode: cmdErr?.exitCode ?? -1,
+            errorMessage: cmdErr?.message ?? error.toString(),
+          );
+        }
+      },
     );
+
+    if (!healed.succeeded) {
+      throw StateError(
+        healed.lastErrorMessage ?? 'Upload iOS thất bại. Xem Sổ lỗi để biết chi tiết.',
+      );
+    }
   });
 
   /// Runs what is left before TestFlight: build, upload, then waits for Apple
@@ -981,7 +1084,7 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
     if (busy.value || runner.isBusy) {
       throw StateError('Đợi luồng đang chạy kết thúc.');
     }
-    if (!_isMacOS()) {
+    if (!canBuildHere) {
       throw StateError('Release iOS cần chạy trên macOS có Xcode.');
     }
     busy.value = true;
@@ -1322,11 +1425,100 @@ Artifacts and manifests stay in runs/. Android scripts are unchanged.
     }
     _checkCanceled();
     if (result.exitCode != 0) {
-      throw StateError(
+      throw _IosCommandException(
         '${p.basename(executable)} lỗi (exit ${result.exitCode}). Xem log để biết chi tiết.',
+        output: result.output,
+        exitCode: result.exitCode,
       );
     }
     return result;
+  }
+
+  Future<CommandRunResult> _runHealedIosCommand({
+    required IosReleaseRun run,
+    required String stepLabel,
+    required String commandLabel,
+    required Future<CommandRunResult> Function() executeCommand,
+  }) async {
+    final healer = autoHealer;
+    if (healer == null) {
+      return executeCommand();
+    }
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: run.project.path,
+        projectName: run.project.name,
+        platform: ReleaseHealPlatform.ios,
+        flowSource: ReleaseHealFlowSource.iosWorkflow,
+        stepLabel: stepLabel,
+        commandLabel: commandLabel,
+        currentBuildNumber: run.buildNumber,
+      ),
+      isCanceled: () => _canceled,
+      requestApproval: onApproveFix,
+      onMutationApplied: (mutation) => _refreshSourceHashAfterHeal(run, mutation),
+      execute: (attempt, state) async {
+        try {
+          final res = await executeCommand();
+          return HealedAttemptOutput<CommandRunResult>(
+            succeeded: true,
+            value: res,
+            output: res.output,
+            exitCode: res.exitCode,
+          );
+        } catch (error) {
+          final cmdErr = error is _IosCommandException ? error : null;
+          return HealedAttemptOutput<CommandRunResult>(
+            succeeded: false,
+            output: cmdErr?.output ?? error.toString(),
+            exitCode: cmdErr?.exitCode ?? -1,
+            errorMessage: cmdErr?.message ?? error.toString(),
+          );
+        }
+      },
+    );
+    if (!healed.succeeded || healed.value == null) {
+      throw StateError(
+        healed.lastErrorMessage ??
+            '$stepLabel lỗi (exit ${healed.lastExitCode ?? -1}).',
+      );
+    }
+    return healed.value!;
+  }
+
+  Future<void> _refreshSourceHashAfterHeal(
+    IosReleaseRun run,
+    ReleaseHealMutation mutation,
+  ) async {
+    await _recordIosAutoHealStep(run, mutation);
+    if (run.sourceHash != null) {
+      run.sourceHash = await _sourceHash(run);
+    }
+    run.dirty = (await _command(run.project.path, 'git', [
+      'status',
+      '--porcelain',
+    ])).output.trim().isNotEmpty;
+    await _save(run);
+  }
+
+  Future<void> _recordIosAutoHealStep(
+    IosReleaseRun run,
+    ReleaseHealMutation mutation,
+  ) async {
+    run.steps = [
+      ...run.steps,
+      {
+        'action': 'auto_heal',
+        'status': 'succeeded',
+        'at': DateTime.now().toIso8601String(),
+        'category': mutation.diagnosis.category.name,
+        'ruleId': mutation.proposal.ruleId,
+        'summary': mutation.proposal.diagnosisSummary,
+        'filesModified': mutation.modifiedFiles,
+        if (mutation.snapshotId != null) 'snapshotId': mutation.snapshotId,
+      },
+    ];
+    await _save(run);
   }
 
   Future<IosStoreState> _apple(IosReleaseRun run, String action) async {
@@ -1396,4 +1588,15 @@ Artifacts and manifests stay in runs/. Android scripts are unchanged.
       _privateKey = null;
     }
   }
+}
+
+class _IosCommandException extends StateError {
+  _IosCommandException(
+    super.message, {
+    required this.output,
+    required this.exitCode,
+  });
+
+  final String output;
+  final int exitCode;
 }

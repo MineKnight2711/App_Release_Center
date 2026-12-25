@@ -21,6 +21,12 @@ import 'package:app_management_center/app/modules/bundle_check/services/bundle_c
 import 'package:app_management_center/app/modules/bundle_check/services/bundle_check_store.dart';
 import 'package:app_management_center/app/modules/bundle_check/telegram/telegram_intake_service.dart';
 import 'package:app_management_center/app/modules/bundle_check/telegram/telegram_intake_store.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/cli_agent_release_fix_provider.dart';
+import 'package:app_management_center/app/modules/release_healer/services/gemini_release_fix_provider.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_error_ledger_store.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_workspace_guard.dart';
 import 'package:app_management_center/app/services/android_cicd_clone_service.dart';
 import 'package:app_management_center/app/services/android_keystore_generation_service.dart';
 import 'package:app_management_center/app/services/api_monitor_service.dart';
@@ -258,6 +264,36 @@ class AppBinding extends Bindings {
       ),
       permanent: true,
     );
+    final ledgerStore = Get.put<ReleaseErrorLedgerStore>(
+      ReleaseErrorLedgerStore(),
+      permanent: true,
+    );
+    unawaited(ledgerStore.ensureLoaded());
+    final workspaceGuard = ReleaseWorkspaceGuard();
+    Get.put<ReleaseAutoHealerService>(
+      ReleaseAutoHealerService(
+        runner: Get.find<ReleaseRunnerService>(),
+        ledger: ledgerStore,
+        store: Get.find<ProjectStoreService>(),
+        workspaceGuard: workspaceGuard,
+        aiProviders: [
+          GeminiReleaseFixProvider(geminiEnv: Get.find<GeminiEnvService>()),
+          CliAgentReleaseFixProvider(
+            kind: ReleaseAiFixProviderKind.claudeCli,
+            workspaceGuard: workspaceGuard,
+          ),
+          CliAgentReleaseFixProvider(
+            kind: ReleaseAiFixProviderKind.geminiCli,
+            workspaceGuard: workspaceGuard,
+          ),
+          CliAgentReleaseFixProvider(
+            kind: ReleaseAiFixProviderKind.codexCli,
+            workspaceGuard: workspaceGuard,
+          ),
+        ],
+      ),
+      permanent: true,
+    );
     Get.put<CiCdDependencyDoctorService>(
       CiCdDependencyDoctorService(),
       permanent: true,
@@ -270,6 +306,7 @@ class AppBinding extends Bindings {
       ReleaseApkArtifactService(
         buildExecutor: RunnerReleaseApkBuildExecutor(
           Get.find<ReleaseRunnerService>(),
+          autoHealer: Get.find<ReleaseAutoHealerService>(),
         ),
       ),
       permanent: true,
@@ -313,6 +350,7 @@ class AppBinding extends Bindings {
         credentialStore: Get.find<NotificationCredentialStoreService>(),
         mobileCredentialStore: Get.find<MobileControlCredentialStoreService>(),
         power: Get.find<MachinePowerService>(),
+        releaseHealer: Get.find<ReleaseAutoHealerService>(),
       ).init(),
       permanent: true,
     );
@@ -360,6 +398,7 @@ class AppBinding extends Bindings {
         chPlayInspector: Get.find<ChPlayProjectInspectorService>(),
         chPlayVersionChecker: Get.find<ChPlayVersionCheckService>(),
         releaseNotesGenerator: Get.find<ReleaseNoteGenerationService>(),
+        autoHealer: Get.find<ReleaseAutoHealerService>(),
       ),
       permanent: true,
     );
@@ -419,6 +458,9 @@ class AppBinding extends Bindings {
       () => FlowFinController(
         client: Get.find<FlowFinApiClient>(),
         store: Get.find<ProjectStoreService>(),
+        analytics: Get.isRegistered<FeatureAnalyticsService>()
+            ? Get.find<FeatureAnalyticsService>()
+            : null,
       ),
       fenix: true,
     );
@@ -442,6 +484,7 @@ class AppBinding extends Bindings {
         chPlayCredentialStore: Get.find<ChPlayCredentialStoreService>(),
         chPlayVersionChecker: Get.find<ChPlayVersionCheckService>(),
         releaseWorkflow: Get.find<ReleaseWorkflowService>(),
+        releaseHealer: Get.find<ReleaseAutoHealerService>(),
         appStoreInspector: Get.find<AppStoreProjectInspectorService>(),
         appStoreCredentialStore: Get.find<AppStoreCredentialStoreService>(),
         appStoreVersionChecker: Get.find<AppStoreVersionCheckService>(),

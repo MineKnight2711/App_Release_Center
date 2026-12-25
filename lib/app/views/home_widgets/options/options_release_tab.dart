@@ -18,12 +18,16 @@ class _ReleaseOptions extends GetView<HomeController> {
             const SizedBox(height: 10),
             const _AiReleaseNotesOptions(),
             const SizedBox(height: 10),
+            const _ReleaseAutoHealOptions(),
+            const SizedBox(height: 10),
             _PlayImageOptions(project: project!),
             const SizedBox(height: 10),
             const _GoogleDriveFallbackOptions(),
             const Divider(height: 24),
           ],
           if (!hasPlayTools) ...[
+            const _ReleaseAutoHealOptions(),
+            const SizedBox(height: 10),
             _HudCardShell(
               padding: const EdgeInsets.all(10),
               child: Row(
@@ -692,5 +696,280 @@ class _GoogleDriveFallbackOptionsState
         ),
       );
     });
+  }
+}
+
+class _ReleaseAutoHealOptions extends StatefulWidget {
+  const _ReleaseAutoHealOptions();
+
+  @override
+  State<_ReleaseAutoHealOptions> createState() =>
+      _ReleaseAutoHealOptionsState();
+}
+
+class _ReleaseAutoHealOptionsState extends State<_ReleaseAutoHealOptions> {
+  bool _expanded = false;
+  List<CliAgentAvailability>? _cliAvailability;
+  bool _probingClis = false;
+
+  HomeController get controller => Get.find<HomeController>();
+
+  Future<void> _probeClis() async {
+    if (_probingClis) return;
+    setState(() => _probingClis = true);
+    try {
+      final detected = await CliAgentReleaseFixProvider.detectInstalledClis();
+      if (mounted) setState(() => _cliAvailability = detected);
+    } finally {
+      if (mounted) setState(() => _probingClis = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final healer = controller.releaseHealer;
+    if (healer == null) return const SizedBox.shrink();
+
+    return Obx(() {
+      final cfg = healer.settings.value;
+      final ledgerCount = healer.ledger.records.length;
+
+      return _HudCardShell(
+        active: healer.isHealing.value,
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _OptionsAccordionHeader(
+              key: const Key('toggle-auto-heal-accordion'),
+              icon: Icons.auto_fix_high_outlined,
+              title: trBi('Tự sửa lỗi Release', 'Release Auto-Heal'),
+              expanded: _expanded,
+              statusIcon: cfg.enabled
+                  ? Icons.verified_outlined
+                  : Icons.pause_circle_outline,
+              statusLabel: cfg.enabled
+                  ? cfg.autonomyMode.displayLabel
+                  : trBi('Đang tắt', 'Off'),
+              statusHighlighted: cfg.enabled,
+              onToggle: () {
+                setState(() => _expanded = !_expanded);
+                if (_expanded && _cliAvailability == null) {
+                  unawaited(_probeClis());
+                }
+              },
+            ),
+            if (_expanded) ...[
+              const SizedBox(height: 8),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                value: cfg.enabled,
+                title: Text(
+                  trBi(
+                    'Bật tự sửa & ghi nhận loại lỗi',
+                    'Enable self-healing & error ledger',
+                  ),
+                ),
+                subtitle: Text(
+                  trBi(
+                    'Tự xử lý trùng build, Gradle, Podfile, Fastlane. Luôn loại trừ lỗi quyền store.',
+                    'Heals duplicate build, Gradle, Podfile, Fastlane. Always excludes store permissions.',
+                  ),
+                ),
+                onChanged: (v) =>
+                    healer.updateSettings(cfg.copyWith(enabled: v)),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                trBi('Chế độ tự động (Phân tầng rủi ro)', 'Autonomy mode'),
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<ReleaseHealAutonomyMode>(
+                key: const Key('auto-heal-mode-dropdown'),
+                initialValue: cfg.autonomyMode,
+                isDense: true,
+                decoration: const InputDecoration(
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                ),
+                items: [
+                  for (final mode in ReleaseHealAutonomyMode.values)
+                    DropdownMenuItem(
+                      value: mode,
+                      child: Text(mode.displayLabel),
+                    ),
+                ],
+                onChanged: !cfg.enabled
+                    ? null
+                    : (mode) {
+                        if (mode != null) {
+                          healer.updateSettings(
+                            cfg.copyWith(autonomyMode: mode),
+                          );
+                        }
+                      },
+              ),
+              const SizedBox(height: 10),
+              Text(
+                trBi('Nguồn AI sửa lỗi source (Tier 2)', 'Tier 2 AI Provider'),
+                style: Theme.of(context).textTheme.labelMedium,
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<ReleaseAiFixProviderKind>(
+                key: const Key('auto-heal-ai-provider-dropdown'),
+                initialValue: cfg.aiProvider,
+                isDense: true,
+                decoration: const InputDecoration(
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                ),
+                items: [
+                  for (final kind in ReleaseAiFixProviderKind.values)
+                    DropdownMenuItem(
+                      value: kind,
+                      child: Text(_providerOptionLabel(kind)),
+                    ),
+                ],
+                onChanged: !cfg.enabled
+                    ? null
+                    : (kind) {
+                        if (kind != null) {
+                          healer.updateSettings(cfg.copyWith(aiProvider: kind));
+                        }
+                      },
+              ),
+              if (_cliAvailability != null) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final cli in _cliAvailability!)
+                      _MetaChip(
+                        icon: cli.isInstalled
+                            ? Icons.check_circle_outline
+                            : Icons.remove_circle_outline,
+                        label: '${cli.commandName}: ${cli.isInstalled ? 'OK' : 'chưa có'}',
+                        highlighted: cli.isInstalled,
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      trBi(
+                        'Số lượt tự sửa tối đa / bước: ${cfg.effectiveMaxRetries}',
+                        'Max retries / step: ${cfg.effectiveMaxRetries}',
+                      ),
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                  ),
+                  SegmentedButton<int>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: const [
+                      ButtonSegment(value: 1, label: Text('1')),
+                      ButtonSegment(value: 2, label: Text('2')),
+                      ButtonSegment(value: 3, label: Text('3')),
+                    ],
+                    selected: {cfg.effectiveMaxRetries},
+                    onSelectionChanged: !cfg.enabled
+                        ? null
+                        : (s) => healer.updateSettings(
+                            cfg.copyWith(maxRetriesPerStep: s.first),
+                          ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: cfg.rollbackOnFailedAiRetry,
+                onChanged: !cfg.enabled
+                    ? null
+                    : (v) => healer.updateSettings(
+                        cfg.copyWith(rollbackOnFailedAiRetry: v ?? true),
+                      ),
+                title: Text(
+                  trBi(
+                    'Tự hoàn tác file nếu retry bản vá AI vẫn lỗi',
+                    'Auto-rollback files if AI patch retry fails',
+                  ),
+                ),
+              ),
+              CheckboxListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: cfg.autoCommitHealedAndroidChanges,
+                onChanged: !cfg.enabled
+                    ? null
+                    : (v) => healer.updateSettings(
+                        cfg.copyWith(
+                          autoCommitHealedAndroidChanges: v ?? true,
+                        ),
+                      ),
+                title: Text(
+                  trBi(
+                    'Tự commit & push khi auto-heal sửa version/source Android',
+                    'Auto-commit & push healed Android version/source edits',
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('open-release-error-ledger-from-options'),
+                    onPressed: () => showReleaseErrorLedger(
+                      context,
+                      projectPath: controller.project.value?.path,
+                    ),
+                    icon: const Icon(Icons.troubleshoot_outlined, size: 16),
+                    label: Text(
+                      trBi(
+                        'Mở Sổ lỗi ($ledgerCount)',
+                        'Open Error Ledger ($ledgerCount)',
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _probingClis ? null : _probeClis,
+                    icon: const Icon(Icons.refresh_outlined, size: 15),
+                    label: Text(trBi('Quét CLI', 'Scan CLIs')),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      );
+    });
+  }
+
+  String _providerOptionLabel(ReleaseAiFixProviderKind kind) {
+    final availability = _cliAvailability
+        ?.where((c) => c.kind == kind)
+        .firstOrNull;
+    if (availability != null) {
+      return '${kind.displayLabel} (${availability.isInstalled ? 'đã cài' : 'chưa có'})';
+    }
+    return kind.displayLabel;
   }
 }

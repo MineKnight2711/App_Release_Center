@@ -936,6 +936,25 @@ Windows installer > Build/Send Installer. Installers up to Telegram's 50 MB Bot
 API document limit are uploaded directly. Larger installers are uploaded with
 the existing Google Drive connection and sent to Telegram as a Drive link.
 
+## Mac App Store
+
+1. Run `flutter pub get`, `flutter build macos --release --config-only`
+   and `(cd macos && pod install)`.
+2. Open `macos/Runner.xcworkspace`, select the **ReleaseStore** scheme and set
+   the Apple Developer Team for Runner. Use **Product → Clean Build Folder**,
+   then **Product → Archive** and **Distribute App → App Store Connect** for
+   `vn.tommyhuyn.amc`.
+3. In the Store build, choose the app's Git repo through the project picker.
+   AMC stores read-only access for later launches. In the iOS release dialog,
+   use **Cấp quyền đọc repo** if macOS asks you to choose the directory again.
+4. Open the iOS release dialog and pair with AMC running on a separate Mac
+   build host that has Xcode, Flutter and Fastlane. Push the source commit to
+   its origin before starting the release. Confirm the commit in AMC, start the
+   build and check both live and saved logs in the release dialog.
+
+Git inspection uses [libgit2 1.9.2](https://github.com/ibrahimcetin/libgit2/tree/52287b0914f300f916b58fec80e13d8dd8f6824f).
+The app includes its license in `libgit2-COPYING.txt`.
+
 ## macOS Installer
 
 To build and install on this Mac without a DMG:
@@ -985,7 +1004,7 @@ The script re-signs the app with the hardened runtime, notarizes the DMG and
 staples the ticket so it also opens offline.
 
 On macOS, AMC keeps credentials in an encrypted file
-(`~/Library/Application Support/vn.tommyhuyn.arc/secrets.json`) instead of the
+(`~/Library/Application Support/vn.tommyhuyn.amc/secrets.json`) instead of the
 keychain, which asked ad-hoc signed builds for the login password after every
 update. Its key derives from the Mac's hardware UUID, so the file does not
 decrypt on another Mac: after moving to a new machine, enter the credentials

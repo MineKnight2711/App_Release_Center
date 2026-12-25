@@ -18,6 +18,8 @@ import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/release_workflow.dart';
 import 'package:app_management_center/app/models/resource_catalog.dart';
 import 'package:app_management_center/app/models/telegram_release_settings.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/android_cicd_clone_service.dart';
 import 'package:app_management_center/app/services/android_keystore_generation_service.dart';
 import 'package:app_management_center/app/services/app_store_credential_store_service.dart';
@@ -31,6 +33,7 @@ import 'package:app_management_center/app/services/cicd_dependency_installer_ser
 import 'package:app_management_center/app/services/command_notification_service.dart';
 import 'package:app_management_center/app/services/gemini_env_service.dart';
 import 'package:app_management_center/app/services/google_drive_release_upload_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
 import 'package:app_management_center/app/controllers/remote_release_bridge.dart';
@@ -77,6 +80,7 @@ class HomeController extends GetxController {
     required this.chPlayCredentialStore,
     required this.chPlayVersionChecker,
     ReleaseWorkflowService? releaseWorkflow,
+    ReleaseAutoHealerService? releaseHealer,
     required this.appStoreInspector,
     required this.appStoreCredentialStore,
     required this.appStoreVersionChecker,
@@ -90,6 +94,11 @@ class HomeController extends GetxController {
     MachinePowerService? machineShutdown,
   }) : _iosReleaseOverride = iosRelease,
        _remoteIosReleaseOverride = remoteIosRelease,
+       releaseHealer =
+           releaseHealer ??
+           (Get.isRegistered<ReleaseAutoHealerService>()
+               ? Get.find<ReleaseAutoHealerService>()
+               : null),
        releaseWorkflow =
            releaseWorkflow ??
            ReleaseWorkflowService(
@@ -98,6 +107,11 @@ class HomeController extends GetxController {
              chPlayInspector: chPlayInspector,
              chPlayVersionChecker: chPlayVersionChecker,
              releaseNotesGenerator: releaseNotesGenerator,
+             autoHealer:
+                 releaseHealer ??
+                 (Get.isRegistered<ReleaseAutoHealerService>()
+                     ? Get.find<ReleaseAutoHealerService>()
+                     : null),
            ),
        cicdDoctor = cicdDoctor ?? CiCdDependencyDoctorService(),
        cicdInstaller = cicdInstaller ?? const CiCdDependencyInstallerService() {
@@ -131,6 +145,10 @@ class HomeController extends GetxController {
   final ChPlayCredentialStoreService chPlayCredentialStore;
   final ChPlayVersionCheckService chPlayVersionChecker;
   final ReleaseWorkflowService releaseWorkflow;
+  final ReleaseAutoHealerService? releaseHealer;
+  final lastConsoleError = Rxn<ReleaseErrorRecord>();
+  ReleaseFixApprovalCallback? onApproveFix;
+  Future<void> Function()? _lastConsoleRetryAction;
   final AppStoreProjectInspectorService appStoreInspector;
   final AppStoreCredentialStoreService appStoreCredentialStore;
   final AppStoreVersionCheckService appStoreVersionChecker;
@@ -140,6 +158,12 @@ class HomeController extends GetxController {
       IosReleaseWorkflowService(
         runner: runner,
         credentials: readAppStoreCredentials,
+        autoHealer: releaseHealer,
+        onApproveFix: (diagnosis, proposal) async {
+          final handler = onApproveFix;
+          if (handler == null) return ReleaseFixApprovalDecision.reject;
+          return handler(diagnosis, proposal);
+        },
         analytics: Get.isRegistered<FeatureAnalyticsService>()
             ? Get.find<FeatureAnalyticsService>()
             : null,
@@ -272,6 +296,9 @@ class HomeController extends GetxController {
     if (Get.isRegistered<RemoteControlService>()) {
       Get.find<RemoteControlService>().releaseHandler = RemoteReleaseBridge(
         this,
+        analytics: Get.isRegistered<FeatureAnalyticsService>()
+            ? Get.find<FeatureAnalyticsService>()
+            : null,
       );
     }
     geminiApiKeyController.addListener(_syncGeminiKeyState);
@@ -428,6 +455,7 @@ class HomeController extends GetxController {
   }
 
   Future<AppStoreProject> createAppStoreProjectDraftForPath(String path) async {
+    await MacStoreRepositoryAccess.restore(path);
     final normalizedPath = p.normalize(path);
     final existingProject = _appStoreProjectByPath(normalizedPath);
     final inspection = await appStoreInspector.inspect(normalizedPath);
@@ -967,6 +995,7 @@ class HomeController extends GetxController {
     projectError.value = '';
 
     try {
+      await MacStoreRepositoryAccess.restore(path);
       final loadedProject = await catalog.inspect(path);
       if (_generatedReleaseContext != null &&
           !p.equals(
@@ -1099,7 +1128,7 @@ class HomeController extends GetxController {
 
   void _refreshCiCdInstallPlan() {
     final snapshot = cicdDependencySnapshot.value;
-    if (snapshot == null) {
+    if (isMacStoreBuild || snapshot == null) {
       cicdInstallSteps.clear();
       selectedCiCdInstallStep.value = null;
       return;
@@ -1147,13 +1176,59 @@ class HomeController extends GetxController {
       return;
     }
 
-    await runner.run(
-      project: currentProject,
-      script: script,
-      args: _customArgs(),
-      environment: environment,
-      clearLog: true,
+    lastConsoleError.value = null;
+    _lastConsoleRetryAction = () => runScript(script);
+    final customArgs = _customArgs();
+    final healer = releaseHealer;
+    if (healer == null) {
+      await runner.run(
+        project: currentProject,
+        script: script,
+        args: customArgs,
+        environment: environment,
+        clearLog: true,
+      );
+      await _refreshProjectSnapshot(currentProject.path);
+      return;
+    }
+
+    final isUpload =
+        script.kind == ReleaseScriptKind.release ||
+        script.kind == ReleaseScriptKind.deploy;
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: currentProject.path,
+        projectName: currentProject.name,
+        platform: ReleaseHealPlatform.android,
+        flowSource: ReleaseHealFlowSource.script,
+        stepLabel: script.fileName,
+        commandLabel: './${script.fileName} ${customArgs.join(' ')}'.trim(),
+        isUploadStep: isUpload,
+        geminiApiKeyOverride: geminiApiKeyController.text,
+      ),
+      requestApproval: onApproveFix,
+      execute: (attempt, state) async {
+        final res = await runner.runWithOutput(
+          project: currentProject,
+          script: script,
+          args: customArgs,
+          environment: environment,
+          clearLog: attempt == 1,
+        );
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : '${script.fileName} lỗi, exit code ${res.exitCode}.',
+        );
+      },
     );
+    if (!healed.succeeded) {
+      lastConsoleError.value = healed.errorRecord;
+    }
 
     await _refreshProjectSnapshot(currentProject.path);
   }
@@ -1162,6 +1237,8 @@ class HomeController extends GetxController {
     String track, {
     String? versionName,
     int? versionCode,
+    bool? enableAutoHeal,
+    ReleaseFixApprovalCallback? onApproveFixOverride,
   }) async {
     final currentProject = project.value;
     if (currentProject == null) {
@@ -1192,6 +1269,8 @@ class HomeController extends GetxController {
         postReleaseStepCount: 1 + (shouldDeliver ? 1 : 0),
         versionName: versionName,
         versionCode: versionCode,
+        enableAutoHeal: enableAutoHeal,
+        onApproveFix: onApproveFixOverride ?? onApproveFix,
       ),
     );
   }
@@ -1259,20 +1338,87 @@ class HomeController extends GetxController {
     final currentProject = project.value;
     if (currentProject == null || runner.isBusy) return;
 
-    await runner.runFastlaneLane(
-      project: currentProject,
-      lane: lane,
-      args: _customArgs(),
-      environment: const {
-        'FASTLANE_SKIP_SCREEN': '1',
-        'TTY_SCREEN_WIDTH': '120',
-        'TTY_SCREEN_HEIGHT': '40',
+    lastConsoleError.value = null;
+    _lastConsoleRetryAction = () => runFastlaneLane(lane);
+    final customArgs = _customArgs();
+    final healer = releaseHealer;
+    if (healer == null) {
+      await runner.runFastlaneLane(
+        project: currentProject,
+        lane: lane,
+        args: customArgs,
+        environment: const {
+          'FASTLANE_SKIP_SCREEN': '1',
+          'TTY_SCREEN_WIDTH': '120',
+          'TTY_SCREEN_HEIGHT': '40',
+        },
+        clearLog: true,
+      );
+      await _refreshProjectSnapshot(currentProject.path);
+      return;
+    }
+
+    final platform = lane.platform == 'ios'
+        ? ReleaseHealPlatform.ios
+        : lane.platform == 'android'
+        ? ReleaseHealPlatform.android
+        : ReleaseHealPlatform.unknown;
+    final lowerName = lane.name.toLowerCase();
+    final isUpload =
+        lowerName.contains('upload') ||
+        lowerName.contains('deploy') ||
+        lowerName.contains('release') ||
+        lowerName.contains('submit');
+
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: currentProject.path,
+        projectName: currentProject.name,
+        platform: platform,
+        flowSource: ReleaseHealFlowSource.fastlaneLane,
+        stepLabel: lane.label,
+        commandLabel: lane.command,
+        isUploadStep: isUpload,
+        geminiApiKeyOverride: geminiApiKeyController.text,
+      ),
+      requestApproval: onApproveFix,
+      execute: (attempt, state) async {
+        final res = await runner.runFastlaneLaneWithOutput(
+          project: currentProject,
+          lane: lane,
+          args: customArgs,
+          environment: const {
+            'FASTLANE_SKIP_SCREEN': '1',
+            'TTY_SCREEN_WIDTH': '120',
+            'TTY_SCREEN_HEIGHT': '40',
+          },
+          clearLog: attempt == 1,
+        );
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : 'Lane ${lane.name} lỗi, exit code ${res.exitCode}.',
+        );
       },
-      clearLog: true,
     );
+    if (!healed.succeeded) {
+      lastConsoleError.value = healed.errorRecord;
+    }
 
     await _refreshProjectSnapshot(currentProject.path);
   }
+
+  Future<void> retryLastConsoleAction() async {
+    final action = _lastConsoleRetryAction;
+    if (action == null || runner.isBusy) return;
+    await action();
+  }
+
+  bool get canRetryLastConsoleAction => _lastConsoleRetryAction != null;
 
   Future<void> pullBranchFromRemote({
     required String remote,
@@ -2465,14 +2611,58 @@ class HomeController extends GetxController {
         if (validationCode != 0) return;
       }
 
-      final deployCode = await runner.run(
-        project: currentProject,
-        script: script,
-        args: args,
-        environment: deployEnvironment,
-        clearLog: !shouldValidateImages,
-        allowDuringWorkflow: true,
-      );
+      final healer = releaseHealer;
+      final int deployCode;
+      if (healer == null) {
+        deployCode = await runner.run(
+          project: currentProject,
+          script: script,
+          args: args,
+          environment: deployEnvironment,
+          clearLog: !shouldValidateImages,
+          allowDuringWorkflow: true,
+        );
+      } else {
+        lastConsoleError.value = null;
+        _lastConsoleRetryAction = () => runScript(script);
+        final healed = await healer.runWithHealing<CommandRunResult>(
+          context: ReleaseHealContext(
+            projectPath: currentProject.path,
+            projectName: currentProject.name,
+            platform: ReleaseHealPlatform.android,
+            flowSource: ReleaseHealFlowSource.script,
+            stepLabel: 'Deploy (${script.fileName})',
+            commandLabel: './${script.fileName} ${args.join(' ')}'.trim(),
+            isUploadStep: shouldUpload,
+            geminiApiKeyOverride: geminiApiKeyController.text,
+          ),
+          requestApproval: onApproveFix,
+          execute: (attempt, state) async {
+            final res = await runner.runWithOutput(
+              project: currentProject,
+              script: script,
+              args: args,
+              environment: deployEnvironment,
+              clearLog: attempt == 1 && !shouldValidateImages,
+              allowDuringWorkflow: true,
+              trackWorkflowStep: attempt == 1,
+            );
+            return HealedAttemptOutput<CommandRunResult>(
+              succeeded: res.exitCode == 0,
+              value: res,
+              output: res.output,
+              exitCode: res.exitCode,
+              errorMessage: res.exitCode == 0
+                  ? null
+                  : 'Deploy lỗi, exit code ${res.exitCode}.',
+            );
+          },
+        );
+        deployCode = healed.succeeded ? 0 : (healed.lastExitCode ?? -1);
+        if (!healed.succeeded) {
+          lastConsoleError.value = healed.errorRecord;
+        }
+      }
       if (deployCode != 0) return;
 
       if (shouldUpload) {
@@ -2708,6 +2898,12 @@ class HomeController extends GetxController {
     required String dialogTitle,
     String? initialDirectory,
   }) async {
+    if (isMacStoreBuild) {
+      return MacStoreRepositoryAccess.pick(
+        title: dialogTitle,
+        initialDirectory: initialDirectory,
+      );
+    }
     if (Platform.isWindows) {
       return file_selector.getDirectoryPath(
         initialDirectory: _existingDirectoryOrNull(initialDirectory),
@@ -3185,6 +3381,7 @@ class HomeController extends GetxController {
     );
 
     try {
+      await MacStoreRepositoryAccess.restore(project.path);
       final credentials = await readAppStoreCredentials(project.id);
       final snapshot = await appStoreVersionChecker.refreshProject(
         project: project,

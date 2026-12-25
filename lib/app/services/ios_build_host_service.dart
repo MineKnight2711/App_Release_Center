@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:app_management_center/app/models/app_store_credentials.dart';
 import 'package:app_management_center/app/models/app_store_project.dart';
 import 'package:app_management_center/app/models/ios_release.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/ch_play_credential_store_service.dart';
 import 'package:app_management_center/app/services/ios_build_envelope.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
@@ -27,6 +28,7 @@ import 'package:path_provider/path_provider.dart';
 class IosBuildHostService {
   IosBuildHostService({
     required this.runner,
+    this.autoHealer,
     SecureKeyValueStore? secureStore,
     IosReleaseWorkflowService? workflow,
     Directory? root,
@@ -42,6 +44,7 @@ class IosBuildHostService {
        _now = now ?? DateTime.now;
 
   final ReleaseRunnerService runner;
+  final ReleaseAutoHealerService? autoHealer;
   final SecureKeyValueStore _secureStore;
   IosReleaseWorkflowService? _workflow;
   Directory? _root;
@@ -84,6 +87,7 @@ class IosBuildHostService {
       _workflow ??= IosReleaseWorkflowService(
         runner: runner,
         credentials: _credentialFor,
+        autoHealer: autoHealer,
         root: Directory(p.join((await root).path, 'runs')),
         isMacOS: _isMacOS,
       );

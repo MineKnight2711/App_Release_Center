@@ -39,6 +39,7 @@ class AppShellController extends GetxController {
 
   static const int maxPinnedTools = 8;
   static const List<String> defaultPinnedToolIds = [
+    'gitManager',
     'planStudio',
     'apiTool',
     'apiMonitor',

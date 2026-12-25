@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:app_management_center/app/controllers/home_controller.dart';
 import 'package:app_management_center/app/models/app_store_project.dart';
 import 'package:app_management_center/app/models/ios_release.dart';
+import 'package:app_management_center/app/models/release_workflow.dart';
+import 'package:app_management_center/app/modules/analytics/feature_analytics_service.dart';
 import 'package:app_management_center/app/services/ios_release_backend.dart';
 import 'package:app_management_center/app/services/remote_release_handler.dart';
 import 'package:path/path.dart' as p;
@@ -14,14 +16,17 @@ import 'package:path/path.dart' as p;
 /// CH Play runs on this machine. iOS runs here on a Mac, or on the paired Mac
 /// build host when this machine cannot build iOS itself.
 class RemoteReleaseBridge implements RemoteReleaseHandler {
-  RemoteReleaseBridge(this.home);
+  RemoteReleaseBridge(this.home, {this.analytics});
 
   final HomeController home;
+  final FeatureAnalyticsService? analytics;
 
   String? _platform;
   String? _iosProjectId;
   String _iosAction = '';
   DateTime? _since;
+  bool _androidCancelled = false;
+  bool _iosCancelled = false;
 
   IosReleaseBackend get _ios =>
       home.iosRelease.canBuildHere ? home.iosRelease : home.remoteIosRelease;
@@ -126,8 +131,10 @@ class RemoteReleaseBridge implements RemoteReleaseHandler {
   @override
   Future<void> cancel(String platform) async {
     if (platform == 'android') {
+      _androidCancelled = true;
       await home.cancelAutomatedRelease();
     } else if (platform == 'ios') {
+      _iosCancelled = true;
       await _ios.cancel();
     }
   }
@@ -135,6 +142,7 @@ class RemoteReleaseBridge implements RemoteReleaseHandler {
   Future<Map<String, Object?>> _android(Map<String, Object?> payload) async {
     switch (payload['action']) {
       case 'prepare':
+        analytics?.opened(feature: AnalyticsFeature.remoteRelease);
         final path = payload['projectPath']?.toString() ?? '';
         final known = home.chPlayProjects.any(
           (project) => p.equals(p.normalize(project.path), p.normalize(path)),
@@ -171,19 +179,51 @@ class RemoteReleaseBridge implements RemoteReleaseHandler {
             'lại.',
           );
         }
-        return {
-          'androidRun': (await home.startAutomatedRelease(
-            trackUsage: false,
-          )).toJson(),
-        };
+        return _trackAndroidRelease(
+          AnalyticsSource.module,
+          () => home.startAutomatedRelease(trackUsage: false),
+        );
       case 'retry':
-        return {
-          'androidRun': (await home.retryAutomatedRelease(
-            trackUsage: false,
-          )).toJson(),
-        };
+        return _trackAndroidRelease(
+          AnalyticsSource.retry,
+          () => home.retryAutomatedRelease(trackUsage: false),
+        );
       default:
         throw StateError('Bước release Android không hỗ trợ.');
+    }
+  }
+
+  Future<Map<String, Object?>> _trackAndroidRelease(
+    AnalyticsSource source,
+    Future<ReleaseWorkflowRun> Function() execute,
+  ) async {
+    _androidCancelled = false;
+    final operation = analytics?.begin(
+      source,
+      feature: AnalyticsFeature.remoteRelease,
+    );
+    try {
+      final run = await execute();
+      if (_androidCancelled) {
+        analytics?.cancel(operation);
+      } else if (run.isCompleted) {
+        analytics?.succeed(
+          operation,
+          result: run.hasWarning
+              ? AnalyticsResult.warning
+              : AnalyticsResult.succeeded,
+        );
+      } else {
+        analytics?.fail(operation, AnalyticsFailure.workflow);
+      }
+      return {'androidRun': run.toJson()};
+    } catch (_) {
+      if (_androidCancelled) {
+        analytics?.cancel(operation);
+      } else {
+        analytics?.fail(operation, AnalyticsFailure.workflow);
+      }
+      rethrow;
     }
   }
 
@@ -200,6 +240,7 @@ class RemoteReleaseBridge implements RemoteReleaseHandler {
     final settings = await home.iosRelease.readSettings(project);
     switch (_iosAction) {
       case 'prepare':
+        analytics?.opened(feature: AnalyticsFeature.remoteRelease);
         final notes = payload['notes']?.toString() ?? '';
         final existing = payload['existingBuild'];
         await ios.load(project);
@@ -230,22 +271,66 @@ class RemoteReleaseBridge implements RemoteReleaseHandler {
     await ios.load(project);
     final runId = payload['runId']?.toString() ?? '';
     final run = _iosRun(runId, project);
-    switch (_iosAction) {
-      case 'continue':
-        await ios.continueToTestFlight(run);
-      case 'refresh':
-        await ios.refresh(run);
-      case 'wait':
-        await ios.waitForProcessing(run);
-      case 'retryUpload':
-        await ios.upload(run, retryAfterVerification: true);
-      case 'draft' || 'submit' || 'release' || 'distribute':
-        await ios.storeAction(run, _iosAction);
-      default:
-        throw StateError('Bước release iOS không hỗ trợ: $_iosAction.');
+    final tracksExecution = switch (_iosAction) {
+      'continue' ||
+      'retryUpload' ||
+      'draft' ||
+      'submit' ||
+      'release' ||
+      'distribute' => true,
+      _ => false,
+    };
+    _iosCancelled = false;
+    final operation = tracksExecution
+        ? analytics?.begin(
+            _iosAction == 'retryUpload'
+                ? AnalyticsSource.retry
+                : AnalyticsSource.module,
+            feature: AnalyticsFeature.remoteRelease,
+          )
+        : null;
+    try {
+      switch (_iosAction) {
+        case 'continue':
+          await ios.continueToTestFlight(run);
+        case 'refresh':
+          await ios.refresh(run);
+        case 'wait':
+          await ios.waitForProcessing(run);
+        case 'retryUpload':
+          await ios.upload(run, retryAfterVerification: true);
+        case 'draft' || 'submit' || 'release' || 'distribute':
+          await ios.storeAction(run, _iosAction);
+        default:
+          throw StateError('Bước release iOS không hỗ trợ: $_iosAction.');
+      }
+      // A Mac build host reports each change as a new copy of the run.
+      final updated = _iosRun(runId, project);
+      if (operation != null) {
+        if (_iosCancelled) {
+          analytics?.cancel(operation);
+        } else if (updated.status == IosReleaseStatus.verificationRequired) {
+          analytics?.succeed(
+            operation,
+            result: AnalyticsResult.verificationRequired,
+          );
+        } else if (updated.status == IosReleaseStatus.failed) {
+          analytics?.fail(operation, AnalyticsFailure.workflow);
+        } else {
+          analytics?.succeed(operation, result: AnalyticsResult.succeeded);
+        }
+      }
+      return {'iosRun': iosRunToWire(updated)};
+    } catch (_) {
+      if (operation != null) {
+        if (_iosCancelled) {
+          analytics?.cancel(operation);
+        } else {
+          analytics?.fail(operation, AnalyticsFailure.workflow);
+        }
+      }
+      rethrow;
     }
-    // A Mac build host reports each change as a new copy of the run.
-    return {'iosRun': iosRunToWire(_iosRun(runId, project))};
   }
 
   IosReleaseRun _iosRun(String runId, AppStoreProject project) {

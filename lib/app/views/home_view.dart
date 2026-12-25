@@ -17,6 +17,11 @@ import 'package:app_management_center/app/modules/bundle_check/views/bundle_chec
 import 'package:app_management_center/app/modules/disk_cleaner/views/disk_cleaner_view.dart';
 import 'package:app_management_center/app/modules/mail_cleaner/views/mail_cleaner_view.dart';
 import 'package:app_management_center/app/modules/plan_studio/views/plan_studio_view.dart';
+import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/modules/release_healer/services/cli_agent_release_fix_provider.dart';
+import 'package:app_management_center/app/modules/release_healer/services/release_error_ledger_store.dart';
+import 'package:app_management_center/app/modules/release_healer/views/release_error_ledger_view.dart';
+import 'package:app_management_center/app/modules/release_healer/views/release_fix_approval_dialog.dart';
 import 'package:app_management_center/app/modules/app_guard/views/app_guard_view.dart';
 import 'package:app_management_center/app/modules/safe/views/safe_view.dart';
 import 'package:app_management_center/app/models/api_tool.dart';
@@ -51,6 +56,7 @@ import 'package:app_management_center/app/services/ios_release_backend.dart';
 import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:app_management_center/app/services/release_workflow_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
@@ -68,6 +74,7 @@ import 'package:app_management_center/app/views/pro_badge.dart';
 import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:app_management_center/app/modules/analytics/analytics_view.dart';
+import 'package:app_management_center/app/modules/git_manager/views/git_manager_view.dart';
 import 'package:app_management_center/app/modules/gold_price/fuel_controller.dart';
 import 'package:app_management_center/app/modules/gold_price/fuel_prices.dart';
 import 'package:app_management_center/app/modules/gold_price/gold_controller.dart';
@@ -157,6 +164,32 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
   double _rightPanelWidth = _defaultRightPanelWidth;
 
   HomeController get controller => Get.find<HomeController>();
+
+  @override
+  void initState() {
+    super.initState();
+    controller.onApproveFix = _approveReleaseFix;
+  }
+
+  @override
+  void dispose() {
+    if (controller.onApproveFix == _approveReleaseFix) {
+      controller.onApproveFix = null;
+    }
+    super.dispose();
+  }
+
+  Future<ReleaseFixApprovalDecision> _approveReleaseFix(
+    ReleaseErrorDiagnosis diagnosis,
+    ReleaseFixProposal proposal,
+  ) {
+    if (!mounted) return Future.value(ReleaseFixApprovalDecision.reject);
+    return showReleaseFixApprovalDialog(
+      context,
+      diagnosis: diagnosis,
+      proposal: proposal,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
