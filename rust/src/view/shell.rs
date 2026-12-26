@@ -27,7 +27,7 @@ impl Page {
             Git => (
                 ic::ACCOUNT_TREE,
                 "Git",
-                "Quản lý repo, nhánh và lịch sử",
+                "Quản lý 21 repo, diff, PR & dọn khi tạm dừng",
                 BLUE,
             ),
             Http => (ic::API, "API Tool", "HTTP client & collection", BLUE),
@@ -37,7 +37,7 @@ impl Page {
                 "Giám sát dịch vụ & endpoint",
                 BLUE,
             ),
-            Bundle => (ic::FACT_CHECK, "AAB", "Kiểm tra cấu trúc AAB & APK", BLUE),
+            Bundle => (ic::FACT_CHECK, "AAB", "Soi chữ ký, env & cài thử AAB", BLUE),
             Ledger => (
                 ic::TROUBLESHOOT,
                 "Sổ lỗi",
@@ -88,19 +88,23 @@ impl Page {
 impl App {
     pub fn view(&self, id: window::Id) -> El<'_> {
         if id != self.main {
-            return self.widget();
+            return if self.shown {
+                self.widget()
+            } else {
+                space().into()
+            };
         }
         responsive(move |size| {
             let body = match self.page {
                 Projects => self.projects(size),
-                Tools => self.catalog(size),
+                Tools | Ledger => self.catalog(size),
                 Prices => self.market(),
                 Http | Monitor | Bundle | Git => self.developer(),
                 Plan if self.project.is_some() => self.kanban(),
                 Disk => self.disks(),
                 Account => self.settings_view(),
                 Finance => self.finance(),
-                Safe | Mail | Guard | Ledger => self.personal(),
+                Safe | Mail | Guard => self.personal(),
                 _ => self.other(),
             };
             let shell = column![
@@ -108,10 +112,17 @@ impl App {
                 row![self.rail(), container(body).width(Fill).height(Fill)].height(Fill),
                 self.footer()
             ];
-            surface(shell, BASE, NONE, 0.)
+            let main = shaded(shell, iced::color!(0x181d27), BASE, NONE, 0.)
                 .width(Fill)
-                .height(Fill)
-                .into()
+                .height(Fill);
+            if self.page == Ledger {
+                let overlay = surface(self.ledger(), Color::BLACK.scale_alpha(0.55), NONE, 0.)
+                    .padding([52, 28])
+                    .center(Fill);
+                iced::widget::stack![main, iced::widget::opaque(overlay)].into()
+            } else {
+                main.into()
+            }
         })
         .into()
     }
@@ -121,7 +132,12 @@ impl App {
                 include_bytes!("../../../assets/images/amc_logo.png").as_slice(),
             )
         });
-        let project = self.page == Projects;
+        let page = if self.page == Ledger {
+            Tools
+        } else {
+            self.page
+        };
+        let project = page == Projects;
         let mut head = row![
             image(LOGO.clone()).width(29).height(29).border_radius(7.),
             label("AMC", 14., FG, true),
@@ -170,10 +186,36 @@ impl App {
             } else {
                 row![
                     icon(ic::ARROW_BACK, 12., MUTED),
-                    label("Dự án", 11., MUTED, false),
+                    label(
+                        if page == Account {
+                            "Cài đặt"
+                        } else {
+                            "Dự án"
+                        },
+                        11.,
+                        MUTED,
+                        false
+                    ),
                     icon(ic::CHEVRON_RIGHT, 11., MUTED),
-                    icon(self.page.info().0, 13., BLUE),
-                    label(self.page.label(), 12., FG, true)
+                    icon(
+                        if page == Account {
+                            ic::SETTINGS
+                        } else {
+                            page.info().0
+                        },
+                        13.,
+                        BLUE
+                    ),
+                    label(
+                        if page == Account {
+                            self.settings_title()
+                        } else {
+                            page.label()
+                        },
+                        12.,
+                        FG,
+                        true
+                    )
                 ]
             };
             head = head.push(
@@ -209,7 +251,7 @@ impl App {
                 .width((size.width - 840.).clamp(225., 460.)),
             )
             .push(spacer());
-        if self.page != Tools && size.width > 1040. {
+        if size.width > 1040. {
             head = head
                 .push(
                     btn(
@@ -244,9 +286,6 @@ impl App {
                     )
                     .padding([6, 11]),
                 )
-        }
-        if self.page == Tools && size.width > 1100. {
-            head = head.push(space().width(195))
         }
         head = head
             .push(
@@ -283,7 +322,26 @@ impl App {
                 )
                 .padding([6, 10]),
             )
-            .push(mini(ic::SETTINGS, MUTED, 32., Some(Msg::Go(Account))))
+            .push(btn(
+                container(icon(
+                    ic::SETTINGS,
+                    17.,
+                    if page == Account { BLUE } else { MUTED },
+                ))
+                .center(34),
+                Some(Msg::Go(Account)),
+                if page == Account {
+                    BLUE.scale_alpha(0.14)
+                } else {
+                    NONE
+                },
+                if page == Account {
+                    BLUE.scale_alpha(0.5)
+                } else {
+                    NONE
+                },
+                8.,
+            ))
             .push(btn(
                 container(icon(ic::TUNE, 18., if project { BLUE } else { MUTED })).center(34),
                 Some(Msg::ToggleRight),
@@ -307,7 +365,7 @@ impl App {
     }
     fn rail(&self) -> El<'_> {
         let item = |p: Page| {
-            let active = self.page == p;
+            let active = self.page == p || (self.page == Ledger && p == Tools);
             let (symbol, name, _, color) = p.info();
             let sym = match (p, active) {
                 (Projects, true) => ic::WORKSPACES_FILL,
@@ -578,7 +636,7 @@ impl App {
             if visible.is_empty() {
                 continue;
             }
-            list = list.push(gap(if i == 0 { 14. } else { 19. })).push(
+            list = list.push(gap(if i == 0 { 16. } else { 20. })).push(
                 row![
                     icon(*glyph, 16., BLUE),
                     label(*name, 13.5, FG, true),
@@ -605,15 +663,10 @@ impl App {
             }
         }
         container(
-            surface(
-                scrolling(list).height(Fill),
-                iced::color!(0x1e2430),
-                LINE,
-                10.,
-            )
-            .padding(14)
-            .width(Fill)
-            .height(Fill),
+            shaded(scrolling(list).height(Fill), PANEL, STRONG, LINE, 10.)
+                .padding(14)
+                .width(Fill)
+                .height(Fill),
         )
         .padding(14)
         .into()

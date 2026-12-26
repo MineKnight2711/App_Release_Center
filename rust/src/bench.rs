@@ -42,16 +42,53 @@ pub fn fixture(p: Product) -> Report {
     }
 }
 
+pub fn drives() -> Vec<crate::tools::Drive> {
+    let drives = if cfg!(windows) {
+        [
+            ("C:\\", 912.4, 176.2),
+            ("E:\\", 107.4, 9.1),
+            ("F:\\", 1024., 301.4),
+        ]
+    } else {
+        [
+            ("/", 460., 125.),
+            ("/Volumes/Data", 320., 121.),
+            ("/Volumes/Backup", 1024., 241.),
+        ]
+    };
+    drives
+        .into_iter()
+        .map(|(root, total, free)| crate::tools::Drive {
+            root: root.into(),
+            total: (total * 1073741824.) as u64,
+            free: (free * 1073741824.) as u64,
+        })
+        .collect()
+}
+
+// Keep one subscription alive for the entire benchmark. Re-subscribing on
+// every click can miss the first redraw. Disarm before handing it to Iced so
+// the measurement message itself cannot cause a redraw loop.
+static ARMED: std::sync::Mutex<Option<(window::Id, Instant)>> = std::sync::Mutex::new(None);
+pub fn observe(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Msg> {
+    if let iced::Event::Window(window::Event::RedrawRequested(t)) = event {
+        let mut armed = ARMED.lock().unwrap();
+        if armed.is_some_and(|(target, start)| id == target && t >= start) {
+            *armed = None;
+            return Some(Msg::Frame(id, t));
+        }
+    }
+    None
+}
 pub struct Bench {
     path: PathBuf,
+    settled: bool,
+    prepared: bool,
     todo: VecDeque<(&'static str, Msg)>,
     waiting: Option<(&'static str, window::Id, Instant)>,
     log: Vec<serde_json::Value>,
 }
 impl Bench {
-    pub fn waiting(&self) -> bool {
-        self.waiting.is_some()
-    }
     pub fn new(path: PathBuf) -> Self {
         let mut todo = VecDeque::new();
         for i in 0..=20 {
@@ -89,15 +126,19 @@ impl Bench {
         }
         Self {
             path,
+            settled: std::env::args_os().any(|s| s == "--settled"),
+            prepared: false,
             todo,
             waiting: None,
             log: Vec::new(),
         }
     }
     pub fn finish(&self, ok: bool) -> Job {
-        let data =
-            serde_json::json!({"platform":std::env::consts::OS,"complete":ok,"samples":self.log});
-        if let Err(e) = std::fs::write(&self.path, serde_json::to_vec_pretty(&data).unwrap()) {
+        let data = serde_json::json!({"platform":std::env::consts::OS,"complete":ok,"settled":self.settled,"widgetPrepared":self.prepared,"samples":self.log});
+        use std::io::Write;
+        if let Err(e) = std::fs::File::create_new(&self.path)
+            .and_then(|mut file| file.write_all(&serde_json::to_vec_pretty(&data).unwrap()))
+        {
             eprintln!("{} · {e}", self.path.display());
             std::process::exit(1)
         }
@@ -120,6 +161,9 @@ impl App {
         let Some((name, msg)) = b.todo.pop_front() else {
             return b.finish(true);
         };
+        if name == "popup.first" {
+            b.prepared = self.popup.is_some();
+        }
         let start = Instant::now();
         let task = self.update(msg);
         let id = if matches!(name, "popup.first" | "popup.repeat") {
@@ -127,6 +171,7 @@ impl App {
         } else {
             self.main
         };
+        *ARMED.lock().unwrap() = Some((id, start));
         self.bench.as_mut().unwrap().waiting = Some((name, id, start));
         Job::batch([
             task,
@@ -143,7 +188,8 @@ impl App {
         {
             b.waiting = None;
             b.log.push(serde_json::json!({"name":name,"redrawUs":t.duration_since(start).as_micros(),"handledUs":start.elapsed().as_micros()}));
-            return next(295);
+            let pause = b.settled && b.todo.front().is_some_and(|(n, _)| *n == "popup.first");
+            return next(if pause { 2100 } else { 295 });
         }
         Job::none()
     }

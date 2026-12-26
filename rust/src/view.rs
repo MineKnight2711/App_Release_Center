@@ -185,7 +185,15 @@ impl App {
         for (i, (_, title)) in store::STATES.iter().enumerate() {
             states = states.push(choice(*title, self.stage == i, Msg::Status(i)).padding(7));
         }
-        editor = editor.push(states);
+        let mut tags = Row::new().spacing(5);
+        for (i, name) in store::PRIORITIES.iter().enumerate() {
+            tags = tags.push(choice(*name, self.priority == i, Msg::Priority(i)).padding(6));
+        }
+        tags = tags.push(space().width(10));
+        for (i, name) in ["Task", "Kế hoạch", "Ghi chú"].iter().enumerate() {
+            tags = tags.push(choice(*name, self.kind == i, Msg::TicketType(i)).padding(6));
+        }
+        editor = editor.push(tags).push(states);
         editor = editor.push(
             row![
                 action(
@@ -289,6 +297,24 @@ fn surface<'a>(
     container(e).style(move |_| container::Style {
         background: Some(bg.into()),
         border: edge(border, r),
+        ..Default::default()
+    })
+}
+fn shaded<'a>(
+    content: impl Into<El<'a>>,
+    start: Color,
+    end: Color,
+    border: Color,
+    radius: f32,
+) -> iced::widget::Container<'a, Msg> {
+    container(content).style(move |_| container::Style {
+        background: Some(
+            iced::gradient::Linear::new(iced::Degrees(122.))
+                .add_stop(0., start)
+                .add_stop(1., end)
+                .into(),
+        ),
+        border: edge(border, radius),
         ..Default::default()
     })
 }

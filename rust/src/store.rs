@@ -13,9 +13,13 @@ pub struct Ticket {
     pub number: i64,
     pub title: String,
     pub status: String,
+    pub priority: usize,
+    pub kind: usize,
     pub body: String,
     pub revision: i64,
 }
+pub const PRIORITIES: [&str; 4] = ["P0", "P1", "P2", "P3"];
+pub const TYPES: [&str; 3] = ["task", "plan", "note"];
 pub const STATES: [(&str, &str); 6] = [
     ("backlog", "Chưa xử lý"),
     ("ready", "Sẵn sàng"),
@@ -28,7 +32,7 @@ pub const STATES: [(&str, &str); 6] = [
 #[derive(Debug, Clone)]
 pub enum Edit {
     Read,
-    Add(String, String, usize),
+    Add(String, String, usize, usize, usize),
     Update(Ticket),
 }
 #[derive(Debug, Clone, Default)]
@@ -68,7 +72,10 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
     params![Uuid::new_v4().to_string(),path, project.file_name().unwrap_or_default().to_string_lossy(),now],|r|r.get(0)).map_err(err)?;
         match edit {
             Edit::Read => {}
-            Edit::Add(title, body, status) => {
+            Edit::Add(title, body, status, priority, kind) => {
+                if priority >= PRIORITIES.len() || kind >= TYPES.len() || status >= STATES.len() {
+                    return Err("Thuộc tính không hợp lệ".into());
+                }
                 if title.trim().is_empty() {
                     return Err("Vui lòng nhập tiêu đề".into());
                 }
@@ -79,7 +86,7 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
                     })
                     .map_err(err)?;
                 let item = json!({"id":id,"number":number,"projectId":project_id,"title":title.trim(),"body":body,
-        "status":STATES[status].0,"priority":"P2","type":"task","order":number,"revision":1,"blockedReason":"",
+        "status":STATES[status].0,"priority":PRIORITIES[priority],"type":TYPES[kind],"order":number,"revision":1,"blockedReason":"",
         "archived":false,"createdAt":now,"updatedAt":now,"labels":[],"checklist":[],"notes":[],"activity":[],"versions":[],"dueHistory":[],"dueAllDay":false});
                 tx.execute(
                     "INSERT INTO tickets VALUES (?1,?2,?3)",
@@ -105,6 +112,8 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
                 item["title"] = json!(t.title.trim());
                 item["body"] = json!(t.body);
                 item["status"] = json!(t.status);
+                item["priority"] = json!(PRIORITIES.get(t.priority).ok_or("Ưu tiên không hợp lệ")?);
+                item["type"] = json!(TYPES.get(t.kind).ok_or("Loại không hợp lệ")?);
                 item["updatedAt"] = json!(now);
                 item["revision"] = json!(t.revision + 1);
                 tx.execute(
@@ -114,9 +123,11 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
                 .map_err(err)?;
             }
         }
-        let mut stmt=tx.prepare("SELECT id,number,json_extract(payload,'$.title'),json_extract(payload,'$.body'),json_extract(payload,'$.status'),json_extract(payload,'$.revision') FROM tickets WHERE json_extract(payload,'$.projectId')=?1 AND json_extract(payload,'$.archived')=0 ORDER BY number DESC").map_err(err)?;
+        let mut stmt=tx.prepare("SELECT id,number,json_extract(payload,'$.title'),json_extract(payload,'$.body'),json_extract(payload,'$.status'),json_extract(payload,'$.revision'),json_extract(payload,'$.priority'),json_extract(payload,'$.type') FROM tickets WHERE json_extract(payload,'$.projectId')=?1 AND json_extract(payload,'$.archived')=0 ORDER BY number DESC").map_err(err)?;
         board.tickets = stmt
             .query_map([project_id], |r| {
+                let priority = r.get::<_, Option<String>>(6)?;
+                let kind = r.get::<_, Option<String>>(7)?;
                 Ok(Ticket {
                     id: r.get(0)?,
                     number: r.get(1)?,
@@ -124,6 +135,14 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
                     body: r.get(3)?,
                     status: r.get(4)?,
                     revision: r.get(5)?,
+                    priority: PRIORITIES
+                        .iter()
+                        .position(|v| Some(*v) == priority.as_deref())
+                        .unwrap_or(2),
+                    kind: TYPES
+                        .iter()
+                        .position(|v| Some(*v) == kind.as_deref())
+                        .unwrap_or(0),
                 })
             })
             .map_err(err)?
@@ -148,7 +167,7 @@ fn independent_projects_and_conflicts() {
     let row = query(
         &mut db,
         path.clone(),
-        Edit::Add("abc".into(), "def".into(), 0),
+        Edit::Add("abc".into(), "def".into(), 0, 3, 1),
     )
     .unwrap()
     .tickets
@@ -159,7 +178,10 @@ fn independent_projects_and_conflicts() {
             .tickets
             .is_empty()
     );
+    assert_eq!((row.priority, row.kind), (3, 1));
     let new = Ticket {
+        priority: 1,
+        kind: 2,
         status: "done".into(),
         ..row.clone()
     };
@@ -170,5 +192,36 @@ fn independent_projects_and_conflicts() {
             .revision,
         2
     );
+    let saved = query(&mut db, path.clone(), Edit::Read)
+        .unwrap()
+        .tickets
+        .remove(0);
+    assert_eq!((saved.priority, saved.kind), (1, 2));
     assert!(query(&mut db, path, Edit::Update(row)).is_err());
+}
+pub fn preferences(update: Option<Value>) -> Result<Value> {
+    let db = Connection::open(db_path()?).map_err(err)?;
+    ui_settings(&db, update)
+}
+fn ui_settings(db: &Connection, update: Option<Value>) -> Result<Value> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS ui_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);").map_err(err)?;
+    if let Some(value) = update {
+        db.execute("INSERT INTO ui_settings(id,value) VALUES (1,?1) ON CONFLICT(id) DO UPDATE SET value=excluded.value",[value.to_string()]).map_err(err)?;
+        Ok(value)
+    } else {
+        let v: Option<String> = db
+            .query_row("SELECT value FROM ui_settings WHERE id=1", [], |r| r.get(0))
+            .optional()
+            .map_err(err)?;
+        serde_json::from_str(v.as_deref().unwrap_or("{}")).map_err(err)
+    }
+}
+#[test]
+fn restores_only_the_latest_layout() {
+    let db = Connection::open_in_memory().unwrap();
+    assert_eq!(ui_settings(&db, None).unwrap(), json!({}));
+    ui_settings(&db, Some(json!({"wide":true}))).unwrap();
+    let value = json!({"wide":false,"pins":["Plan Studio","Git Manager"]});
+    ui_settings(&db, Some(value.clone())).unwrap();
+    assert_eq!(ui_settings(&db, None).unwrap(), value);
 }

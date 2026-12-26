@@ -78,10 +78,12 @@ pub async fn execute(spec: CommandSpec) -> Result<String> {
     .await
     .map_err(|_| "Quá thời gian chờ lệnh")?
     .map_err(|e| e.to_string())?;
-    Ok(format!(
-        "{}   ·   {status}\n\n{stdout}\n{stderr}",
-        spec.title()
-    ))
+    let output = format!("{}   ·   {status}\n\n{stdout}\n{stderr}", spec.title());
+    if status.success() {
+        Ok(output)
+    } else {
+        Err(output)
+    }
 }
 
 pub fn bundle(path: PathBuf) -> Result<String> {

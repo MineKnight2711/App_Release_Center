@@ -184,6 +184,23 @@ impl App {
         .into()
     }
     fn git_view(&self) -> El<'_> {
+        const GROUPS: [&str; 6] = [
+            "Mọi nhóm",
+            "Mobile App",
+            "Mini App",
+            "Kiosk",
+            "Legacy",
+            "Extended",
+        ];
+        const MAINTAIN: [&str; 4] = ["Chưa xác định", "Còn maintain", "Tạm dừng", "Đã shutdown"];
+        const DEPLOYMENT: [&str; 3] = ["Chưa xác định", "Đã triển khai", "Chưa triển khai"];
+        let deployed = |i: usize| match self.repo_status[i][1] {
+            0 if repos::REPOS[i].deployed => 1,
+            v => v,
+        };
+        let count = (0..repos::REPOS.len())
+            .filter(|&i| deployed(i) == 1)
+            .count();
         let title = row![
             heading(ic::ACCOUNT_TREE, "Git Manager"),
             label(
@@ -201,24 +218,73 @@ impl App {
         let mut repos =
             column![self.developer_input(Field::RepoSearch, "Tìm repo, owner, đường dẫn…")]
                 .spacing(9);
-        repos = repos.push(
-            row![
-                choice("Đã triển khai (2)", self.deployed_only, Msg::Deployed),
-                choice(
-                    "Tất cả",
-                    !self.deployed_only,
-                    if self.deployed_only {
+        let mut chips = Row::new().spacing(7);
+        for (index, name) in [
+            format!("Đã triển khai ({count})"),
+            "Còn maintain".into(),
+            "Tạm dừng".into(),
+            "Đã shutdown".into(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = if index == 0 {
+                self.deployed_only
+            } else {
+                self.git_filter[1] == index
+            };
+            chips = chips.push(
+                btn(
+                    label(name, 12., if active { BLUE } else { MUTED }, false),
+                    Some(if index == 0 {
                         Msg::Deployed
                     } else {
-                        Msg::Idle
-                    }
+                        Msg::MaintenanceFilter(index)
+                    }),
+                    if active { HIGH } else { PANEL },
+                    if active { BLUE } else { BORDER },
+                    7.,
+                )
+                .padding([6, 10]),
+            );
+        }
+        let selector = |name: &str, msg: Msg| {
+            btn(
+                row![
+                    label(name, 11.5, FG, true),
+                    spacer(),
+                    icon(ic::KEYBOARD_ARROW_DOWN, 14., MUTED)
+                ]
+                .align_y(Alignment::Center),
+                Some(msg),
+                PANEL,
+                LINE,
+                7.,
+            )
+            .width(Fill)
+            .padding([8, 10])
+        };
+        repos = repos.push(chips.wrap()).push(
+            row![
+                selector(GROUPS[self.git_filter[0]], Msg::GitFilter(0)),
+                selector(
+                    [
+                        "Tất cả nguồn",
+                        "Đã triển khai",
+                        "Chưa triển khai",
+                        "Chưa xác định"
+                    ][self.git_filter[2]],
+                    Msg::GitFilter(2)
                 )
             ]
             .spacing(6),
         );
         let filter = self.value(Field::RepoSearch).to_lowercase();
         for (index, repo) in repos::REPOS.iter().enumerate() {
-            if self.deployed_only && !repo.deployed
+            if self.deployed_only && deployed(index) != 1
+                || (self.git_filter[0] != 0 && repo.group != GROUPS[self.git_filter[0]])
+                || (self.git_filter[1] != 0 && self.repo_status[index][0] != self.git_filter[1])
+                || (self.git_filter[2] != 0 && self.git_filter[2] % 3 != deployed(index))
                 || !format!("{} {} {}", repo.name, repo.group, repo.url)
                     .to_lowercase()
                     .contains(&filter)
@@ -241,10 +307,10 @@ impl App {
                             false
                         ),
                         label(
-                            if repo.deployed {
-                                "Đã triển khai"
+                            if self.repo_status[index][0] == 0 {
+                                DEPLOYMENT[deployed(index)]
                             } else {
-                                "Chưa xác định"
+                                MAINTAIN[self.repo_status[index][0]]
                             },
                             10.,
                             MUTED,
@@ -262,9 +328,9 @@ impl App {
             )
         }
         for root in self.board.recents.iter().filter(|p| {
-            p.to_string_lossy()
-                .to_lowercase()
-                .contains(&self.value(Field::RepoSearch).to_lowercase())
+            p.to_string_lossy().to_lowercase().contains(&filter)
+                && self.git_filter == [0; 3]
+                && !self.deployed_only
         }) {
             let selected = self.project.as_ref().is_some_and(|p| &p.path == root);
             repos = repos.push(
@@ -299,16 +365,33 @@ impl App {
             let repo = &repos::REPOS[i];
             let header = column![
                 row![
-                    label(repo.name, 15., FG, true),
-                    label(repo.group, 11., BLUE, true)
+                    column![
+                        row![
+                            label(repo.name, 15., FG, true),
+                            label(repo.group, 11., BLUE, true)
+                        ]
+                        .spacing(10),
+                        label(
+                            repo.url.trim_start_matches("https://github.com/"),
+                            12.,
+                            MUTED,
+                            false
+                        )
+                    ]
+                    .spacing(6)
+                    .width(Length::FillPortion(3)),
+                    column![
+                        label("Bảo trì", 10., MUTED, false),
+                        selector(MAINTAIN[self.repo_status[i][0]], Msg::GitStatus(i, false))
+                    ]
+                    .width(Fill),
+                    column![
+                        label("Triển khai", 10., MUTED, false),
+                        selector(DEPLOYMENT[deployed(i)], Msg::GitStatus(i, true))
+                    ]
+                    .width(Fill)
                 ]
-                .spacing(10),
-                label(
-                    repo.url.trim_start_matches("https://github.com/"),
-                    12.,
-                    MUTED,
-                    false
-                ),
+                .spacing(7),
                 row![
                     small(ic::OPEN_IN_NEW, "GitHub", Msg::OpenLink(repo.url), false),
                     small(ic::FOLDER, "Liên kết thư mục", Msg::Pick, true),

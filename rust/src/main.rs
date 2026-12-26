@@ -2,6 +2,7 @@
 mod bench;
 mod capture;
 mod icons;
+mod ledger;
 mod net;
 mod private;
 mod repos;
@@ -79,6 +80,7 @@ enum Field {
     RequestName,
     MonitorUrl,
     RepoSearch,
+    LedgerSearch,
     CollectionFilter,
 }
 #[derive(Clone)]
@@ -110,7 +112,10 @@ enum Msg {
     Go(Page),
     Type(Field, String),
     Settings(usize),
+    GlassPreview(bool),
+    GlassLevel(usize, u8),
     Popup,
+    PreparePopup(u64),
     Expand,
     Select(Product),
     Period(usize),
@@ -128,6 +133,13 @@ enum Msg {
     Board(Result<Board>),
     Edit(Option<Ticket>),
     Status(usize),
+    Priority(usize),
+    TicketType(usize),
+    BoardFilter(usize),
+    ClearFilters,
+    GitFilter(usize),
+    MaintenanceFilter(usize),
+    GitStatus(usize, bool),
     NewTicket(usize),
     Collapse(usize),
     DriveList(Vec<tools::Drive>),
@@ -150,6 +162,12 @@ enum Msg {
     NewRequest,
     SaveRequest,
     MethodMenu,
+    ReleaseDone(Arc<CommandSpec>, Output),
+    PreferencesLoaded(Result<serde_json::Value>),
+    PreferencesSaved(Result<()>),
+    OnlyCurrent,
+    FilterPlatform(&'static str),
+    FilterLedger(Option<ledger::Status>),
     Done(Page, u64, Output),
     Copy,
     Tick,
@@ -165,11 +183,13 @@ impl std::fmt::Debug for Msg {
     }
 }
 struct App {
+    ledger: ledger::Ledger,
     vault: vault::State,
     flow_session: Option<net::FlowSession>,
     flow_env: usize,
     main: window::Id,
     popup: Option<window::Id>,
+    prepare_generation: u64,
     shown: bool,
     page: Page,
     pins: Vec<Page>,
@@ -182,6 +202,8 @@ struct App {
     upload: usize,
     topmost: bool,
     settings: usize,
+    glass_light: bool,
+    glass: [u8; 2],
     demo: bool,
     fields: HashMap<Field, String>,
     pending: HashSet<Page>,
@@ -190,6 +212,13 @@ struct App {
     edit: Option<Ticket>,
     editing: bool,
     stage: usize,
+    priority: usize,
+    kind: usize,
+    filters: [usize; 3],
+    preferences_changed: bool,
+    saving_preferences: bool,
+    git_filter: [usize; 3],
+    repo_status: [[usize; 2]; 21],
     collapsed: [bool; 6],
     drives: Vec<tools::Drive>,
     scan_path: Option<PathBuf>,
@@ -251,11 +280,13 @@ impl App {
             .map(|v| PathBuf::from(&v[1]));
         let demo = captures.is_some() || bench.is_some() || args.iter().any(|a| a == "--demo");
         let mut app = Self {
+            ledger: ledger::Ledger::default(),
             vault: vault::State::default(),
             flow_session: None,
             flow_env: 0,
             main,
             popup: None,
+            prepare_generation: 0,
             shown: false,
             page: Page::Projects,
             pins: vec![
@@ -276,6 +307,8 @@ impl App {
             upload: 0,
             topmost: true,
             settings: 0,
+            glass_light: false,
+            glass: [82, 65],
             demo,
             fields: HashMap::new(),
             output: HashMap::new(),
@@ -285,8 +318,15 @@ impl App {
             edit: None,
             editing: false,
             stage: 0,
+            priority: 2,
+            kind: 0,
+            filters: [0; 3],
+            preferences_changed: false,
+            saving_preferences: false,
+            git_filter: [0; 3],
+            repo_status: [[0; 2]; 21],
             collapsed: [false; 6],
-            drives: vec![],
+            drives: if demo { bench::drives() } else { vec![] },
             scan_path: None,
             confirm: None,
             repo: Some(0),
@@ -326,7 +366,10 @@ impl App {
             }
         } else {
             app.pending.insert(Page::Projects);
-            background(|| store::load(None, Edit::Read), Msg::Board)
+            Job::batch([
+                background(|| store::load(None, Edit::Read), Msg::Board),
+                background(|| store::preferences(None), Msg::PreferencesLoaded),
+            ])
         };
         (app, Task::batch([open.map(|_| Msg::Idle), start]))
     }
@@ -349,11 +392,8 @@ impl App {
                 _ => None,
             }))
         }
-        if self.bench.as_ref().is_some_and(bench::Bench::waiting) {
-            subs.push(iced::event::listen_raw(|event, _, id| match event {
-                iced::Event::Window(window::Event::RedrawRequested(t)) => Some(Msg::Frame(id, t)),
-                _ => None,
-            }));
+        if self.bench.is_some() {
+            subs.push(iced::event::listen_raw(bench::observe));
         } else if !self.demo && !self.token.is_empty() && (self.shown || self.page == Page::Prices)
         {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Msg::Refresh));
@@ -416,7 +456,11 @@ impl App {
                 },
             );
         }
+        self.create_popup()
+    }
+    fn create_popup(&mut self) -> Job {
         let (id, task) = window::open(window::Settings {
+            visible: self.shown,
             size: Size::new(318., 192.),
             level: if self.topmost {
                 window::Level::AlwaysOnTop
@@ -446,6 +490,12 @@ impl App {
             return Job::none();
         }
         let epoch = self.epoch;
+        if page == Page::Projects {
+            let captured = Arc::new(spec.clone());
+            return Job::perform(tools::execute(spec), move |v| {
+                Msg::ReleaseDone(captured.clone(), v.map(Arc::from))
+            });
+        }
         Job::perform(tools::execute(spec), move |v| {
             Msg::Done(page, epoch, v.map(Arc::from))
         })
@@ -470,12 +520,52 @@ impl App {
         self.history.insert(0, req);
         self.history.truncate(50);
     }
+    fn save_preferences(&mut self) -> Job {
+        if self.demo || self.saving_preferences || !self.preferences_changed {
+            return Job::none();
+        }
+        self.saving_preferences = true;
+        self.preferences_changed = false;
+        let data = serde_json::json!({
+            "wide":self.wide,
+            "pins":self.pins.iter().map(|p|p.label()).collect::<Vec<_>>(),
+            "repos":repos::REPOS.iter().enumerate().map(|(i,r)|(r.url.to_string(),serde_json::json!(self.repo_status[i]))).collect::<serde_json::Map<_,_>>(),
+            "glass":self.glass,"glassLight":self.glass_light,
+            "topmost":self.topmost
+        });
+        background(
+            move || store::preferences(Some(data)).map(|_| ()),
+            Msg::PreferencesSaved,
+        )
+    }
     fn update(&mut self, msg: Msg) -> Job {
         let previous = self.page;
         if previous == Page::Safe && matches!(&msg, Msg::Type(..) | Msg::Private(_)) {
             self.vault.last = Some(Instant::now())
         }
-        let job = self.dispatch(msg);
+        let price_change = matches!(
+            &msg,
+            Msg::Prices(..) | Msg::Select(_) | Msg::Period(_) | Msg::Refresh
+        );
+        let changed = matches!(
+            &msg,
+            Msg::Pin(_)
+                | Msg::ExpandRail
+                | Msg::GitStatus(..)
+                | Msg::GlassLevel(..)
+                | Msg::GlassPreview(_)
+                | Msg::PinPopup
+        );
+        let mut job = self.dispatch(msg);
+        if changed && !self.demo {
+            self.preferences_changed = true;
+            job = Job::batch([job, self.save_preferences()]);
+        }
+        // Only prepare a hidden native window once the price view has settled.
+        // Navigating away or changing the quote invalidates the pending timer.
+        if previous != self.page || price_change {
+            self.prepare_generation = self.prepare_generation.wrapping_add(1);
+        }
         if previous != self.page {
             if previous == Page::Finance {
                 use zeroize::Zeroize;
@@ -491,6 +581,19 @@ impl App {
             if self.page == Page::Safe {
                 return Job::batch([job, self.private(private::Private::Check)]);
             }
+        }
+        if (previous != self.page || price_change)
+            && self.page == Page::Prices
+            && self.popup.is_none()
+            && self.quotes.contains_key(&self.product)
+        {
+            let generation = self.prepare_generation;
+            return Job::batch([
+                job,
+                Job::perform(tokio::time::sleep(Duration::from_millis(1200)), move |_| {
+                    Msg::PreparePopup(generation)
+                }),
+            ]);
         }
         job
     }
@@ -696,7 +799,9 @@ impl App {
                 }
                 self.confirm = None;
                 self.page = page;
-                if !matches!(page, Projects | Tools | Account) && !self.opened.contains(&page) {
+                if !matches!(page, Projects | Tools | Account | Ledger)
+                    && !self.opened.contains(&page)
+                {
                     self.opened.push(page);
                 }
                 if page == Disk && self.drives.is_empty() {
@@ -709,6 +814,8 @@ impl App {
                     return self.update(Msg::Git(0));
                 }
             }
+            Msg::GlassPreview(light) => self.glass_light = light,
+            Msg::GlassLevel(index, n) => self.glass[index] = n.min(100),
             Msg::Settings(i) => {
                 self.settings = i;
                 self.page = Account;
@@ -734,6 +841,16 @@ impl App {
                 }
             }
             Msg::Prices(..) => {}
+            Msg::PreparePopup(generation) => {
+                if generation == self.prepare_generation
+                    && self.page == Prices
+                    && self.popup.is_none()
+                    && !self.shown
+                    && self.quotes.contains_key(&self.product)
+                {
+                    return self.create_popup();
+                }
+            }
             Msg::Popup => {
                 let task = self.toggle();
                 return if self.shown {
@@ -830,6 +947,9 @@ impl App {
                 );
             }
             Msg::Pick => {
+                if self.demo {
+                    return Job::none();
+                }
                 return Job::perform(
                     async {
                         rfd::AsyncFileDialog::new()
@@ -904,6 +1024,8 @@ impl App {
                     .as_ref()
                     .and_then(|item| store::STATES.iter().position(|(id, _)| *id == item.status))
                     .unwrap_or_default();
+                self.priority = ticket.as_ref().map(|t| t.priority).unwrap_or(2);
+                self.kind = ticket.as_ref().map(|t| t.kind).unwrap_or(0);
                 self.edit = ticket;
             }
             Msg::Save => {
@@ -914,13 +1036,38 @@ impl App {
                         title,
                         body,
                         status: store::STATES[self.stage].0.to_string(),
+                        priority: self.priority,
+                        kind: self.kind,
                         ..t
                     })
                 } else {
-                    Edit::Add(title, body, self.stage)
+                    Edit::Add(title, body, self.stage, self.priority, self.kind)
                 });
             }
             Msg::Status(i) => self.stage = i,
+            Msg::Priority(n) => self.priority = n,
+            Msg::TicketType(n) => self.kind = n,
+            Msg::BoardFilter(i) => self.filters[i] = (self.filters[i] + 1) % [4, 5, 3][i],
+            Msg::ClearFilters => {
+                self.filters = [0; 3];
+                self.fields.remove(&Field::Filter);
+            }
+            Msg::MaintenanceFilter(index) => {
+                self.git_filter[1] = if self.git_filter[1] == index {
+                    0
+                } else {
+                    index
+                }
+            }
+            Msg::GitFilter(i) => self.git_filter[i] = (self.git_filter[i] + 1) % [6, 5, 4][i],
+            Msg::GitStatus(i, deploy) => {
+                let idx = usize::from(deploy);
+                self.repo_status[i][idx] = if deploy && repos::REPOS[i].deployed {
+                    if self.repo_status[i][idx] == 2 { 0 } else { 2 }
+                } else {
+                    (self.repo_status[i][idx] + 1) % if deploy { 3 } else { 4 }
+                };
+            }
             Msg::NewTicket(i) => {
                 let _ = self.update(Msg::Edit(None));
                 self.editing = true;
@@ -1059,6 +1206,62 @@ impl App {
                     Msg::Done(page, epoch, r.map(Arc::from))
                 });
             }
+            Msg::ReleaseDone(spec, r) => {
+                self.pending.remove(&Projects);
+                if let Some(project) = &self.project {
+                    self.ledger
+                        .record(&project.path, &spec, r.as_ref().err().map(String::as_str));
+                }
+                self.note(Projects, r.unwrap_or_else(Arc::from));
+            }
+            Msg::PreferencesLoaded(Ok(data)) => {
+                if !self.saving_preferences && !self.preferences_changed {
+                    self.wide = data["wide"].as_bool().unwrap_or(self.wide);
+                    self.glass_light = data["glassLight"].as_bool().unwrap_or(self.glass_light);
+                    self.topmost = data["topmost"].as_bool().unwrap_or(self.topmost);
+                    if let Ok(v) = serde_json::from_value::<[u8; 2]>(data["glass"].clone()) {
+                        self.glass = v.map(|n| n.min(100));
+                    }
+                    if let Some(names) = data["pins"].as_array() {
+                        let pages = [
+                            Git, Http, Monitor, Bundle, Ledger, Disk, Mail, Safe, Guard, Plan,
+                            Finance, Prices,
+                        ];
+                        self.pins.clear();
+                        for n in names {
+                            if let Some(p) = pages.iter().find(|p| Some(p.label()) == n.as_str())
+                                && !self.pins.contains(p)
+                            {
+                                self.pins.push(*p);
+                            }
+                        }
+                    }
+                    for (i, r) in repos::REPOS.iter().enumerate() {
+                        if let Ok([a, b]) =
+                            serde_json::from_value::<[usize; 2]>(data["repos"][r.url].clone())
+                            && a < 4
+                            && b < 3
+                        {
+                            self.repo_status[i] = [a, b];
+                        }
+                    }
+                }
+            }
+            Msg::PreferencesSaved(result) => {
+                self.saving_preferences = false;
+                if let Err(e) = result {
+                    self.note(Account, format!("Không lưu được cài đặt · {e}"))
+                }
+                return self.save_preferences();
+            }
+            Msg::PreferencesLoaded(Err(e)) => {
+                self.note(Account, format!("Không đọc được cài đặt · {e}"))
+            }
+            Msg::OnlyCurrent => self.ledger.current = !self.ledger.current,
+            Msg::FilterPlatform(p) => {
+                self.ledger.platform = (self.ledger.platform != Some(p)).then_some(p)
+            }
+            Msg::FilterLedger(status) => self.ledger.status = status,
             Msg::Done(page, epoch, r) => {
                 self.pending.remove(&page);
                 if !matches!(page, Account | Http) || epoch == self.epoch {

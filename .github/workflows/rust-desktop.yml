@@ -34,3 +34,33 @@ jobs:
             rust/target/release/amc-desktop.exe
             rust/target/release/amc-desktop
           if-no-files-found: error
+      - name: Measure the offline UI on the hosted Mac
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        timeout-minutes: 6
+        run: |
+          mkdir mac-ui
+          sw_vers
+          uname -m
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          out = pathlib.Path("mac-ui")
+          for flags in [["--screenshots", "mac-ui/screens"],
+                        ["--benchmark", "mac-ui/cold.json"],
+                        ["--benchmark", "mac-ui/settled.json", "--settled"]]:
+              try:
+                  subprocess.run(["target/release/amc-desktop", *flags], check=True, timeout=105)
+                  if flags[0] == "--screenshots":
+                      assert len(list((out/"screens").glob("*.png"))) == 16
+                  else:
+                      report = json.loads(pathlib.Path(flags[1]).read_text())
+                      assert report["complete"] and len(report["samples"]) == 165
+                  print("Completed", flags)
+              except (AssertionError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                  print(f"::warning::Incomplete macOS UI sample {flags} ({exc})")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && runner.os == 'macOS' && github.event_name != 'pull_request'
+        with:
+          name: amc-rust-macos-ui
+          path: rust/mac-ui
+          if-no-files-found: warn

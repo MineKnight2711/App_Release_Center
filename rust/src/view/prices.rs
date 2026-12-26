@@ -1,7 +1,10 @@
 use super::*;
 use amc_core::market::{PRODUCTS, Price, format_number};
 use iced::widget::{column, mouse_area};
-const GOLD: Color = iced::color!(0xffc343);
+const GOLD: Color = iced::color!(0xf5c451);
+const BUY: Color = iced::color!(0x79aaff);
+const FUEL: Color = iced::color!(0x2dd4bf);
+const FUEL_ALT: Color = iced::color!(0x93c5fd);
 const GOLD_BG: Color = iced::color!(0x38352e);
 const GOLD_LINE: Color = iced::color!(0x9e7c32);
 const SUB: Color = iced::color!(0x161a22);
@@ -82,7 +85,12 @@ fn stat<'a>(
         iced::color!(0x303237)
     };
     let border = if primary { LINE } else { GOLD_LINE };
-    let color = if primary { INFO } else { GOLD };
+    let color = match (gold, primary) {
+        (true, true) => BUY,
+        (true, false) => GOLD,
+        (false, true) => FUEL,
+        _ => FUEL_ALT,
+    };
     let price = value.map(|v| fmt(v, gold)).unwrap_or("—".into());
     let diff = value.zip(base).map(|(a, b)| (change(a, b), a - b));
     let (pct, delta) = diff.unwrap_or(("—".into(), 0));
@@ -94,14 +102,15 @@ fn stat<'a>(
     let content = if small {
         column![
             row![
-                label("●", 9., color, true),
-                label(name, 11., MUTED, false),
+                surface(gap(6.), color, NONE, 3.).width(6),
+                label(name, 11., MUTED, true),
                 spacer(),
                 label(pct, 10., trend, true)
             ]
             .align_y(Alignment::Center)
             .spacing(4),
-            label(price, 20., if primary { FG } else { GOLD }, true)
+            label(price, 20., if primary { FG } else { color }, true)
+                .line_height(iced::widget::text::LineHeight::Relative(1.15))
         ]
         .spacing(2)
     } else {
@@ -155,11 +164,23 @@ fn stat<'a>(
         ]
         .spacing(4)
     };
-    surface(content, bg, border, if small { 10. } else { 14. })
-        .width(Length::FillPortion(if small { 1 } else { 12 }))
-        .height(if small { 55 } else { 121 })
-        .padding(if small { 9 } else { 14 })
-        .into()
+    shaded(
+        content,
+        if small {
+            bg
+        } else if primary {
+            HIGH
+        } else {
+            iced::color!(0x363332)
+        },
+        if small { bg } else { STRONG },
+        border,
+        if small { 10. } else { 14. },
+    )
+    .width(Length::FillPortion(if small { 1 } else { 12 }))
+    .height(if small { 55 } else { 121 })
+    .padding(if small { 8 } else { 14 })
+    .into()
 }
 impl App {
     fn cells(&self, report: &Report, small: bool) -> El<'_> {
@@ -469,7 +490,7 @@ impl App {
         } else {
             list = list.push(action("Tải lại", Msg::Refresh))
         }
-        let panel = surface(list, iced::color!(0x1a1f28), LINE, 12.)
+        let panel = shaded(list, iced::color!(0x252a33), BASE, LINE, 12.)
             .padding([12, 24])
             .max_width(1080)
             .width(Fill);
@@ -541,7 +562,7 @@ impl App {
                         } else {
                             p.label()
                         },
-                        10.5,
+                        11.,
                         FG,
                         true
                     ),
@@ -553,15 +574,15 @@ impl App {
                 GOLD_LINE,
                 6.
             )
-            .padding([5, 7]),
+            .padding([5, 9]),
             mini(
                 if gold {
                     ic::LOCAL_GAS_STATION
                 } else {
                     ic::TOLL
                 },
-                GREEN,
-                22.,
+                if gold { FUEL } else { GOLD },
+                23.,
                 Some(Msg::Select(if gold {
                     Product::Ron95
                 } else {
@@ -612,7 +633,13 @@ impl App {
                 )
                 .push(
                     row![
-                        label(format!("Chênh {delta}"), 10.5, FG, false),
+                        label("Chênh", 10.5, MUTED, false),
+                        label(
+                            format!("{delta} {}", if gold { "tr" } else { "đ" }),
+                            10.5,
+                            FG,
+                            true
+                        ),
                         btn(
                             label(period, 10., MUTED, true),
                             Some(Msg::Period(match self.period {
@@ -622,7 +649,7 @@ impl App {
                                 _ => 1,
                             })),
                             SUB,
-                            LINE,
+                            GOLD_LINE.scale_alpha(0.52),
                             4.
                         )
                         .padding([3, 5]),
@@ -641,11 +668,21 @@ impl App {
                 ))
                 .push(action("Tải lại", Msg::Refresh))
         }
-        surface(list, iced::color!(0x1e232c), BORDER, 13.)
-            .width(Fill)
-            .height(Fill)
-            .padding([11, 14])
-            .into()
+        shaded(
+            list,
+            if gold {
+                iced::color!(0x2c3037)
+            } else {
+                iced::color!(0x222f3d)
+            },
+            BASE,
+            BORDER,
+            16.,
+        )
+        .width(Fill)
+        .height(Fill)
+        .padding([11, 14])
+        .into()
     }
 }
 struct Chart<'a> {
@@ -678,27 +715,23 @@ impl canvas::Program<Msg> for Chart<'_> {
                 max = max.max(n as f64 / factor)
             }
         }
-        let rough = ((max - min) / 3.).max(if self.gold { 0.01 } else { 1. });
-        let step = 10f64.powf(rough.log10().floor());
-        let stride = [1., 2., 2.5, 5., 10.]
-            .into_iter()
-            .map(|s| s * step)
-            .find(|s| *s >= rough)
-            .unwrap_or(rough);
-        let bottom = (min / stride).floor() * stride;
-        let top = ((max / stride).floor() + 1.) * stride;
+        let (bottom, top, stride) = limits(min, max, self.gold, self.small);
+        let timeline = Timeline::new(rows);
         let (left, right, y0, y1) = if self.small {
-            (10., f.width() - 10., 7., f.height() - 7.)
+            (11., f.width() - 13., 9., f.height() - 9.)
         } else {
             (20., f.width() - 56., 26., f.height() - 43.)
         };
-        let x = |i| left + i as f32 * (right - left) / (rows.len() - 1).max(1) as f32;
+        if right <= left || y1 <= y0 {
+            return vec![];
+        }
+        let x = |i| left + timeline.ratio(i) * (right - left);
         let y = |v: f64| y0 + (y1 - y0) * ((top - v) / (top - bottom)) as f32;
         let txt = |content: String, x, y, c| canvas::Text {
             content,
             position: Point::new(x, y),
             color: c,
-            size: 11.5.into(),
+            size: 12.5.into(),
             font: face(false),
             ..Default::default()
         };
@@ -707,71 +740,174 @@ impl canvas::Program<Msg> for Chart<'_> {
                 let price = bottom + n as f64 * stride;
                 let h = y(price);
                 let path = canvas::Path::line(Point::new(left, h), Point::new(right, h));
-                f.stroke(
-                    &path,
-                    canvas::Stroke::default().with_color(LINE.scale_alpha(0.6)),
-                );
-                f.fill_text(txt(
-                    if self.gold {
-                        format!("{price:.1}").replace('.', ",")
-                    } else {
-                        format_number(price as i64)
-                    },
-                    right + 10.,
-                    h - 7.,
-                    MUTED,
-                ))
+                let mut pen = canvas::Stroke::default().with_color(LINE.scale_alpha(0.52));
+                if n > 0 {
+                    pen.line_dash = canvas::LineDash {
+                        segments: &[3., 3.],
+                        offset: 0,
+                    }
+                }
+                f.stroke(&path, pen);
+                let value = if self.gold {
+                    let s = format!("{price:.2}").replace('.', ",");
+                    s.strip_suffix('0').unwrap_or(&s).to_string()
+                } else {
+                    format_number(price as i64)
+                };
+                f.fill_text(txt(value, right + 11., h - 7., MUTED));
             }
-            let ticks = rows.len().min(7);
-            for i in 0..ticks {
-                let idx = i * (rows.len() - 1) / (ticks - 1).max(1);
-                f.fill_text(txt(day(&rows[idx].0), x(idx) - 13., y1 + 15., MUTED))
+            let n = (rows.len() - 1).min(6).min(((right - left) / 68.) as usize);
+            for i in 0..=n {
+                let ratio = if n > 0 { i as f32 / n as f32 } else { 0.5 };
+                let t = timeline.tick(ratio);
+                let len = t.len() as f32 * 6.4;
+                let xpos =
+                    (left + (right - left) * ratio - len * 0.5).clamp(12., (right - len).max(12.));
+                f.fill_text(txt(t, xpos, y1 + 15., MUTED));
             }
         }
-        for (second, color) in [(false, INFO), (true, GOLD)] {
-            let mut previous = None;
-            let mut last = None;
-            for (i, (_, p)) in rows.iter().enumerate() {
-                let Some(amount) = (if second { p.secondary } else { Some(p.primary) }) else {
-                    previous = None;
-                    continue;
-                };
-                let pt = Point::new(x(i), y(amount as f64 / factor));
-                if let Some(start) = previous {
-                    let mut stroke = canvas::Stroke::default()
-                        .with_width(if self.small { 1.6 } else { 2.3 })
-                        .with_color(color);
-                    if !second {
-                        stroke.line_dash = canvas::LineDash {
-                            segments: &[6., 3.],
-                            offset: 0,
-                        }
-                    }
-                    f.stroke(&canvas::Path::line(start, pt), stroke);
-                }
-                previous = Some(pt);
-                last = Some(pt);
-            }
-            if let Some(pt) = last
-                && (!self.small || second)
+        let (solid, dashes) = if self.gold {
+            (GOLD, BUY)
+        } else {
+            (FUEL, FUEL_ALT)
+        };
+        // One path per uninterrupted series keeps the dash pattern continuous.
+        let mut start = 0;
+        while start < rows.len() {
+            let mut end = start;
+            while end + 1 < rows.len()
+                && (self.small || timeline.continuous(end + 1))
+                && rows[end].1.secondary.is_some() == rows[end + 1].1.secondary.is_some()
             {
-                f.fill(
-                    &canvas::Path::circle(pt, if self.small { 5. } else { 8. }),
-                    color.scale_alpha(0.2),
-                );
-                f.fill(&canvas::Path::circle(pt, 3.5), color);
+                end += 1
             }
+            let points = |secondary: bool| {
+                let mut path: Vec<Point> = Vec::with_capacity(2 * (end - start + 1));
+                for (i, (_, p)) in rows.iter().enumerate().take(end + 1).skip(start) {
+                    let value = if secondary {
+                        p.secondary.unwrap_or(p.primary)
+                    } else {
+                        p.primary
+                    };
+                    if !timeline.daily
+                        && !self.small
+                        && let Some(prev) = path.last()
+                    {
+                        path.push(Point::new(x(i), prev.y))
+                    }
+                    path.push(Point::new(x(i), y(value as f64 / factor)));
+                }
+                path
+            };
+            let has_pair = rows[start].1.secondary.is_some();
+            let first = points(self.gold && has_pair);
+            let second = has_pair.then(|| points(!self.gold));
+            if end > start {
+                let band = canvas::Path::new(|b| {
+                    b.move_to(first[0]);
+                    for &p in &first[1..] {
+                        b.line_to(p)
+                    }
+                    if let Some(low) = &second {
+                        for &p in low.iter().rev() {
+                            b.line_to(p)
+                        }
+                    } else {
+                        b.line_to(Point::new(x(end), y1));
+                        b.line_to(Point::new(x(start), y1))
+                    }
+                    b.close()
+                });
+                let shade =
+                    canvas::gradient::Linear::new(Point::new(left, y0), Point::new(left, y1))
+                        .add_stop(
+                            0.,
+                            solid.scale_alpha(if self.small { 0.041 } else { 0.024 }),
+                        )
+                        .add_stop(
+                            1.,
+                            dashes.scale_alpha(if !has_pair {
+                                0.
+                            } else if self.small {
+                                0.02
+                            } else {
+                                0.014
+                            }),
+                        );
+                f.fill(&band, shade);
+            }
+            for (line, color, dashed) in [
+                (Some(&first), solid, false),
+                (second.as_ref(), dashes, true),
+            ] {
+                let Some(line) = line else { continue };
+                let mut pen = canvas::Stroke::default()
+                    .with_color(if self.small && dashed {
+                        color.scale_alpha(0.72)
+                    } else {
+                        color
+                    })
+                    .with_line_join(canvas::LineJoin::Round)
+                    .with_line_cap(canvas::LineCap::Round)
+                    .with_width(match (self.small, dashed) {
+                        (true, true) => 1.4,
+                        (true, false) => 2.,
+                        (false, true) => 2.1,
+                        _ => 2.5,
+                    });
+                if dashed {
+                    pen.line_dash = canvas::LineDash {
+                        segments: if self.small { &[4., 3.] } else { &[5.5, 3.5] },
+                        offset: 0,
+                    };
+                }
+                if start < end {
+                    f.stroke(
+                        &canvas::Path::new(|b| {
+                            b.move_to(line[0]);
+                            for &p in &line[1..] {
+                                b.line_to(p)
+                            }
+                        }),
+                        pen,
+                    );
+                }
+                if (start == end || end + 1 == rows.len()) && (!self.small || !dashed) {
+                    let p = line[line.len() - 1];
+                    if end + 1 == rows.len() {
+                        f.fill(
+                            &canvas::Path::circle(p, if self.small { 5. } else { 8.5 }),
+                            color.scale_alpha(0.22),
+                        );
+                    }
+                    if !self.small {
+                        f.fill(&canvas::Path::circle(p, 5.3), PANEL)
+                    }
+                    f.fill(
+                        &canvas::Path::circle(p, if self.small { 2.7 } else { 3.6 }),
+                        color,
+                    );
+                }
+            }
+            start = end + 1;
         }
         if !self.small
             && let Some(pos) = cursor.position_in(bounds)
             && pos.x >= left
             && pos.x <= right
         {
-            let i = (((pos.x - left) / (right - left)) * (rows.len() - 1) as f32).round() as usize;
+            let i = (0..rows.len())
+                .min_by(|&i, &j| (x(i) - pos.x).abs().total_cmp(&(x(j) - pos.x).abs()))
+                .unwrap();
             let (date, price) = &rows[i];
+            let mut cross = canvas::Stroke::default().with_color(MUTED.scale_alpha(0.7));
+            cross.line_dash = canvas::LineDash {
+                segments: &[3., 3.],
+                offset: 0,
+            };
             f.stroke(
                 &canvas::Path::line(Point::new(x(i), y0), Point::new(x(i), y1)),
-                canvas::Stroke::default().with_color(MUTED),
+                cross,
             );
             let tip = format!(
                 "{}    {}    {}",
@@ -782,8 +918,182 @@ impl canvas::Program<Msg> for Chart<'_> {
                     .map(|p| fmt(p, self.gold))
                     .unwrap_or_default()
             );
-            f.fill_text(txt(tip, x(i).min(right - 175.), 6., FG))
+            f.fill_text(txt(tip, x(i).min(right - 175.).max(left), 6., FG))
+        } else if !self.small && rows.len() > 1 {
+            let extremes = rows.iter().enumerate().map(|(i, (_, p))| {
+                (
+                    i,
+                    if self.gold {
+                        p.secondary.unwrap_or(p.primary)
+                    } else {
+                        p.primary
+                    },
+                )
+            });
+            let (lo, hi) = extremes
+                .clone()
+                .fold(((0, i64::MAX), (0, i64::MIN)), |(lo, hi), v| {
+                    (
+                        if v.1 < lo.1 { v } else { lo },
+                        if v.1 >= hi.1 { v } else { hi },
+                    )
+                });
+            if lo.1 != hi.1 {
+                for (arrow, (i, value), dy) in [("▼", lo, 6.), ("▲", hi, -25.)] {
+                    let t = if self.gold {
+                        format!("{:.1}", value as f64 / factor).replace('.', ",")
+                    } else {
+                        format_number(value)
+                    };
+                    let t = format!("{arrow} {t}");
+                    let w = t.chars().count() as f32 * 6.5 + 9.;
+                    let cx = x(i).min(right - w).max(left);
+                    let cy = (y(value as f64 / factor) + dy).clamp(2., y1 - 19.);
+                    let badge = canvas::Path::rounded_rectangle(
+                        Point::new(cx, cy),
+                        Size::new(w, 18.),
+                        4_f32.into(),
+                    );
+                    f.fill(&badge, PANEL);
+                    f.stroke(
+                        &badge,
+                        canvas::Stroke::default().with_color(solid.scale_alpha(0.6)),
+                    );
+                    let mut tag = txt(t, cx + 4., cy + 2., FG);
+                    tag.size = 10.5.into();
+                    tag.font = face(true);
+                    f.fill_text(tag);
+                }
+            }
         }
         vec![f.into_geometry()]
+    }
+}
+
+// Use elapsed time rather than the row index so gaps remain visible.
+struct Timeline {
+    at: Vec<i32>,
+    daily: bool,
+}
+impl Timeline {
+    fn new(rows: &[(String, Price)]) -> Self {
+        let daily = rows.first().is_some_and(|r| r.0.contains('-'));
+        let parse = |s: &str| -> Option<i32> {
+            if daily {
+                let mut parts = s.split('-');
+                let (y, m, d) = (
+                    parts.next()?.parse().ok()?,
+                    parts.next()?.parse::<u8>().ok()?,
+                    parts.next()?.parse().ok()?,
+                );
+                Some(
+                    time::Date::from_calendar_date(y, time::Month::try_from(m).ok()?, d)
+                        .ok()?
+                        .to_julian_day(),
+                )
+            } else {
+                let (h, m) = s.split_once(':')?;
+                let t = time::Time::from_hms(h.parse().ok()?, m.parse().ok()?, 0).ok()?;
+                Some(t.hour() as i32 * 60 + t.minute() as i32)
+            }
+        };
+        let mut at = Vec::with_capacity(rows.len());
+        for (s, _) in rows {
+            let previous = at.last().copied().unwrap_or(0);
+            let mut v = parse(s).unwrap_or(previous + 1);
+            if !daily && v < previous % 1440 {
+                v += 1440;
+            }
+            if !daily {
+                v += (previous / 1440) * 1440;
+            }
+            at.push(v.max(previous));
+        }
+        Self { at, daily }
+    }
+    fn ratio(&self, i: usize) -> f32 {
+        let duration = self.at[self.at.len() - 1] - self.at[0];
+        if duration == 0 {
+            0.5
+        } else {
+            (self.at[i] - self.at[0]) as f32 / duration as f32
+        }
+    }
+    fn continuous(&self, i: usize) -> bool {
+        i > 0 && self.at[i] - self.at[i - 1] <= if self.daily { 1 } else { 15 }
+    }
+    fn tick(&self, ratio: f32) -> String {
+        let duration = self.at[self.at.len() - 1] - self.at[0];
+        let value = self.at[0] + (duration as f32 * ratio).floor() as i32;
+        if !self.daily {
+            return format!("{:02}:{:02}", value / 60 % 24, value % 60);
+        }
+        let Ok(d) = time::Date::from_julian_day(value) else {
+            return String::new();
+        };
+        if duration > 90 {
+            format!("{:02}/{}", d.month() as u8, d.year())
+        } else {
+            format!("{:02}/{:02}", d.day(), d.month() as u8)
+        }
+    }
+}
+
+fn limits(min: f64, max: f64, gold: bool, small: bool) -> (f64, f64, f64) {
+    let pad = ((max - min) * if small { 0.12 } else { 0.045 }).max(if gold { 0.01 } else { 150. });
+    if small {
+        return (min - pad, max + pad, 1.);
+    }
+    let rough = (max - min + 2. * pad) / 5.;
+    let scale = 10f64.powf(rough.log10().floor());
+    let stride = [1., 2., 2.5, 5., 10.]
+        .into_iter()
+        .map(|n| n * scale)
+        .find(|s| *s >= rough)
+        .unwrap_or(rough);
+    (
+        ((min - pad) / stride).floor() * stride,
+        ((max + pad) / stride).ceil() * stride,
+        stride,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn clock(values: &[&str]) -> Timeline {
+        Timeline::new(
+            &values
+                .iter()
+                .map(|s| {
+                    (
+                        s.to_string(),
+                        Price {
+                            primary: 1,
+                            secondary: None,
+                        },
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+    #[test]
+    fn do_not_connect_missing_quotes() {
+        let daily = clock(&["2024-02-28", "2024-02-29", "2024-03-02"]);
+        assert!(daily.continuous(1));
+        assert!(!daily.continuous(2));
+        assert!((daily.ratio(1) - 1. / 3.).abs() < 0.0001);
+        assert_eq!(daily.tick(1.), "02/03");
+        let minute = clock(&["23:55", "00:10", "00:26"]);
+        assert!(minute.continuous(1));
+        assert!(!minute.continuous(2));
+        assert_eq!(minute.tick(1.), "00:26");
+        assert_eq!(clock(&["12:30"]).ratio(0), 0.5);
+    }
+    #[test]
+    fn chart_scale_reserves_space_for_both_series() {
+        assert_eq!(limits(130.55, 136., true, false), (130., 138., 2.));
+        let (low, high, _) = limits(132., 132., true, true);
+        assert!(low < 132. && high > 132.);
     }
 }
