@@ -191,10 +191,13 @@ final class GoldWidgetPanel: NSObject, NSWindowDelegate {
 
   func show(_ snapshot: [String: Any]) {
     let topmost = (snapshot["topmost"] as? Bool) ?? true
-    panel.level = topmost ? .floating : .normal
+    let level: NSWindow.Level = topmost ? .floating : .normal
+    if panel.level != level { panel.level = level }
     cardView.update(snapshot)
-    positionIfNeeded()
-    panel.orderFrontRegardless()
+    if !panel.isVisible {
+      positionIfNeeded()
+      panel.orderFrontRegardless()
+    }
   }
 
   func hide() {

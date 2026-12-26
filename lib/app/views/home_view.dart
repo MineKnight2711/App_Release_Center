@@ -221,13 +221,13 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
                 SafeArea(
                   child: Column(
                     children: [
-                      const _ShellTopBar(),
+                      const RepaintBoundary(child: _ShellTopBar()),
                       const _ProPreviewBanner(),
                       Expanded(
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const _ActivityRail(),
+                            const RepaintBoundary(child: _ActivityRail()),
                             Expanded(
                               child: _ShellWorkspaceHost(
                                 shell: shell,
@@ -574,7 +574,7 @@ class _ShellWorkspaceHostState extends State<_ShellWorkspaceHost> {
           child: FocusScope(
             canRequestFocus: isActive,
             descendantsAreFocusable: isActive,
-            child: child,
+            child: RepaintBoundary(child: child),
           ),
         ),
       ),

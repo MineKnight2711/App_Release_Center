@@ -130,6 +130,18 @@ class _GoldDialogState extends State<GoldDialog> {
     }
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _updateMarketVisibility();
+  }
+
+  void _updateMarketVisibility() {
+    final active = TickerMode.of(context);
+    widget.controller.setVisible(active && _asset == MarketAsset.gold);
+    widget.fuelController?.setVisible(active && _asset == MarketAsset.fuel);
+  }
+
   GoldWidgetService get _effectiveWidgetService {
     if (widget.widgetService != null) return widget.widgetService!;
     final global = GoldWidgetService.ensureRegistered(
@@ -151,6 +163,7 @@ class _GoldDialogState extends State<GoldDialog> {
   void _selectAsset(MarketAsset next) {
     if (!_hasFuel || _asset == next) return;
     setState(() => _asset = next);
+    _updateMarketVisibility();
   }
 
   @override

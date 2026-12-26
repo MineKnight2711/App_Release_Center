@@ -8,7 +8,35 @@ Bản thử native trong [rust/](../rust/README.md) dùng Iced cho giao diện v
 
 Đã có thể chạy thử riêng trên máy. Tiếp tục dùng Flutter cho dữ liệu thật, phát hành ứng dụng, quản lý khóa và tác vụ cần độ tin cậy. Bản Rust sử dụng hồ sơ SQLite khác. Không dùng bí mật thật hoặc chuyển két cũ vào bản thử.
 
-## Độ trễ Windows
+## Bản Flutter đã tối ưu để thử trước
+
+Chạy `flutter run -d windows --release` hoặc `flutter run -d macos --release` từ thư mục gốc. Không cần cài Rust cho bản Flutter. Khởi động lại ứng dụng để nạp thay đổi native. Chưa deploy Cloudflare.
+
+### Kết quả Flutter Windows
+
+Hai lượt profile trên cùng máy và cùng kịch bản 165 thao tác, cửa sổ 2.240 × 1.260 pixel, Console, tỉ lệ 175%, 240 Hz, giá mẫu 365 ngày. Mỗi cột p95 được tính độc lập trên từng nhóm. Cột giảm so sánh p95, làm tròn. Số liệu không bao gồm thời gian mạng hoặc D1.
+
+| Thao tác | Mẫu mỗi lượt | p95 cũ (ms) | p95 mới (ms) | Giảm |
+|---|---:|---:|---:|---:|
+| Quay lại Dự án | 20 | 289,71 | 115,37 | 60% |
+| Mở lại Trung tâm công cụ | 20 | 318,91 | 122,43 | 62% |
+| Mở lại Giá vàng & xăng | 20 | 502,07 | 110,98 | 78% |
+| Đổi kỳ biểu đồ | 21 | 165,76 | 37,17 | 78% |
+| Hiện lại widget | 20 | 33,73 | 13,12 | 61% |
+| Ẩn widget | 21 | 322,57 | 70,88 | 78% |
+| Về Công cụ khi widget còn hiện | 20 | 329,34 | 93,10 | 72% |
+
+Bật widget lần đầu giảm từ 2.066,03 xuống 1.093,82 ms. Mỗi bản chỉ có một lần bật đầu. Vẫn có độ trễ do mở cửa sổ Flutter riêng. Kịch bản bấm widget để mở rộng biểu đồ có chèn thời gian chờ cố định nên chưa có số trực tiếp cho thao tác đó. Raster p95 giảm từ 220,59 xuống 69,86 ms. Chưa đạt ngân sách 4,17 ms mỗi khung ở 240 Hz.
+
+Bộ chạy Flutter Windows release vẫn gồm 44 tệp, tăng từ 49.579.407 lên 49.596.303 byte, chênh 16,5 KiB. Bản build tại máy gồm cả các thay đổi Flutter có sẵn trong thư mục làm việc. Commit tối ưu chỉ chứa các thay đổi liên quan tới đợt này.
+
+- Tách vùng vẽ của thanh trên, thanh bên và từng trang. Giữ nguyên bố cục, trạng thái và thao tác khóa khi rời công cụ nhạy cảm.
+- Chỉ mở bộ hẹn giờ cho mục giá đang xem. Tab ẩn dừng tải định kỳ. Khi quay lại hoặc hiện widget, dùng lại giá vừa tải thành công trong một phút. Nút làm mới vẫn gửi yêu cầu. Widget có lịch riêng khi hiển thị.
+- Bỏ các lần gửi trùng dữ liệu biểu đồ qua kênh native. Trên Windows giảm gọi đổi vị trí, đổi kích thước và ép vẽ lại. Trên macOS tránh đưa cửa sổ nổi lên trước ở mỗi lần cập nhật dữ liệu.
+- 55 kiểm thử giá vàng, xăng và lịch vẽ đã qua. Khi mở widget từ biểu đồ đã có giá, kiểm thử xác nhận chỉ một lần gửi trạng thái hiển thị và không thêm lần gọi API. Thử chuyển từ vàng sang xăng và trở lại đã xác nhận tab ẩn không tiếp tục tải theo chu kỳ.
+- Lượt profile mới ghi đủ 165 thao tác, 1.711 khung, không có lỗi Flutter được ghi nhận. Cả hai lần trình đo đều kết thúc với mã Windows `-1073740771` sau khi lưu JSON. Có một phiên AMC Debug đang mở trong lúc đo. Mỗi bản đo một lượt, chưa chứng minh mức cải thiện trên máy khác. Bản Release bổ sung bỏ một lần ép vẽ sau khi widget báo đã vẽ xong. Chưa đo lại thay đổi cuối này, chưa đo trên Mac.
+
+## Mốc trước khi tối ưu Flutter và số đo Rust
 
 Windows 11, i9-14900HX, màn hình 240 Hz, tỉ lệ hiển thị 175%. Kịch bản dùng dự án mẫu, lịch sử 365 ngày, không chờ mạng. Flutter có 1 lượt 165 thao tác. Rust có 6 lượt hoàn tất, tổng 990 thao tác, gồm 3 lượt bấm ngay và 3 lượt có thời gian chờ để chuẩn bị cửa sổ trước lần bật widget đầu tiên. p95 là giá trị ở vị trí làm tròn lên của 95% số mẫu đã sắp xếp. Các số dưới đây tính bằng mili giây. Hiệu năng có thể đổi khi chạy trên máy khác, dùng dự án lớn hoặc có dịch vụ nền.
 
@@ -97,7 +125,7 @@ Chênh lệch bộ chạy mặc định là **28,24 MiB, khoảng 59,7%**. Bản
 
 ## Cách chạy
 
-**Flutter** chỉ đã đo mốc ban đầu. Các commit Rust không thay đổi mã Flutter trong `lib/`. Nếu muốn tự kiểm tra bản Flutter đang có trên Windows, từ gốc dự án chạy `flutter run -d windows --profile`. Trên Mac dùng `flutter run -d macos --profile`. Với dữ liệu chưa commit ở máy phát triển, hai bản checkout có thể khác nhau.
+**Flutter** đã có bản sửa sau khi đo mốc ban đầu. Để đo lại bằng profile trên Windows, từ gốc dự án chạy `flutter run -d windows --profile`. Trên Mac dùng `flutter run -d macos --profile`. Với dữ liệu chưa commit ở máy phát triển, hai bản checkout có thể khác nhau.
 
 **Rust** trên Mac cần Rust stable và Xcode Command Line Tools. Từ thư mục gốc của bản clone, chọn nhánh `codex/amc-rust`. Nếu đang ở nhánh này thì cập nhật bằng `git pull --ff-only`.
 

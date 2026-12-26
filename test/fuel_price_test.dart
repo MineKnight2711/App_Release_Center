@@ -324,6 +324,7 @@ void main() {
       await mountCombined(tester, gc, fc);
 
       // Starts on Gold, switcher is visible.
+      expect(fuelRequests, 0, reason: 'fuel is still offstage');
       expect(find.text('Giá vàng'), findsOneWidget);
       expect(find.byKey(const Key('market-asset-fuel')), findsOneWidget);
 
@@ -391,6 +392,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Giá vàng'), findsOneWidget);
 
+      await tester.pump(const Duration(minutes: 5));
+      await tester.pumpAndSettle();
+      expect(fuelRequests, 2, reason: 'the hidden fuel tab must not poll');
+      await tester.tap(find.byKey(const Key('market-asset-fuel')));
+      await tester.pumpAndSettle();
+      expect(find.text('23.800'), findsOneWidget);
+      await fc.reload();
+      await tester.pumpAndSettle();
+      expect(fuelRequests, 3, reason: 'manual refresh still fetches');
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

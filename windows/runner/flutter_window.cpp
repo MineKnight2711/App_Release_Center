@@ -429,8 +429,9 @@ void FlutterWindow::SetUpGoldWidget() {
     }
     if (method == "rendered") {
       gold_widget_ready_ = true;
-      ShowGoldWidget();
-      if (flutter_controller_) flutter_controller_->ForceRedraw();
+      // Dart sends this after painting every snapshot. A visible widget has
+      // already presented that frame and does not need a second redraw.
+      if (!IsWindowVisible(GetHandle())) ShowGoldWidget();
       result->Success();
       return;
     }
@@ -484,10 +485,17 @@ void FlutterWindow::SetUpGoldWidgetHost() {
         }
         gold_widget_popup_->SetQuitOnClose(false);
       } else if (gold_widget_popup_->gold_widget_) {
-        gold_widget_popup_->ShowGoldWidget();
+        const bool was_visible =
+            IsWindowVisible(gold_widget_popup_->GetHandle()) != FALSE;
+        // A new price only changes Dart content. Avoid resizing and repainting
+        // the native child unless visibility or the window level changed.
+        if (!was_visible || gold_widget_popup_->gold_widget_topmost_ !=
+                                TopmostFromSnapshot(gold_widget_snapshot_)) {
+          gold_widget_popup_->ShowGoldWidget();
+        }
         gold_widget_popup_->gold_widget_->InvokeMethod(
             "snapshot", std::make_unique<Value>(gold_widget_snapshot_));
-        if (gold_widget_popup_->flutter_controller_) {
+        if (!was_visible && gold_widget_popup_->flutter_controller_) {
           gold_widget_popup_->flutter_controller_->ForceRedraw();
         }
       }
