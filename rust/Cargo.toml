@@ -1,0 +1,37 @@
+[workspace]
+members = ["core"]
+resolver = "3"
+
+[package]
+name = "amc-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = ["gpu"]
+gpu = ["iced/wgpu"]
+
+[dependencies]
+png = "0.18"
+amc-core = { path = "core" }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "canvas", "crisp", "advanced-shaping", "x11", "image-without-codecs"] }
+image = {version = "0.25", default-features = false, features = ["png"]}
+rfd = "0.15"
+tokio = { version = "1", features = ["process", "io-util", "time", "rt-multi-thread", "macros", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+serde_json = "1"
+ring = "0.17"
+base64 = "0.22"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+dirs = "6"
+rusqlite = { version = "0.37", features = ["bundled"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[profile.release]
+strip = "symbols"
+codegen-units = 8
+
+[profile.dev]
+debug = 0
