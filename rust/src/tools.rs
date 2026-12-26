@@ -230,3 +230,21 @@ fn catalog_fixture() {
     assert_eq!(p.commands[0].title(), "bash auto/release.sh");
     fs::remove_dir_all(dir).unwrap();
 }
+#[derive(Clone, Debug)]
+pub struct Drive {
+    pub root: PathBuf,
+    pub total: u64,
+    pub free: u64,
+}
+pub fn drives() -> Vec<Drive> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| d.total_space() > 0)
+        .map(|d| Drive {
+            root: d.mount_point().into(),
+            total: d.total_space(),
+            free: d.available_space(),
+        })
+        .collect()
+}

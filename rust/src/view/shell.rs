@@ -95,6 +95,12 @@ impl App {
                 Projects => self.projects(size),
                 Tools => self.catalog(size),
                 Prices => self.market(),
+                Http | Monitor | Bundle | Git => self.developer(),
+                Plan if self.project.is_some() => self.kanban(),
+                Disk => self.disks(),
+                Account => self.settings_view(),
+                Finance => self.finance(),
+                Safe | Mail | Guard | Ledger => self.personal(),
                 _ => self.other(),
             };
             let shell = column![
@@ -270,7 +276,7 @@ impl App {
                     ]
                     .align_y(Alignment::Center)
                     .spacing(6),
-                    Some(Msg::Go(Account)),
+                    Some(Msg::Settings(1)),
                     iced::color!(0x36272a),
                     YELLOW,
                     18.,

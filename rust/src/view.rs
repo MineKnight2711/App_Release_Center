@@ -4,9 +4,12 @@ use iced::{
     Background, Border, Font, font,
     widget::{image, responsive},
 };
+mod developer;
+mod personal;
 mod prices;
 mod projects;
 mod shell;
+mod workspace;
 use iced::{
     Alignment, Color, Element, Fill, Length, Point, Rectangle, Renderer, mouse,
     widget::{
@@ -92,7 +95,7 @@ impl App {
         text_input(hint, self.value(f))
             .padding(11)
             .on_input(move |v| Msg::Type(f, v))
-            .secure(f == Field::Password)
+            .secure(matches!(f, Field::Password | Field::FlowPassword))
             .into()
     }
     fn other(&self) -> El<'_> {
@@ -106,12 +109,10 @@ impl App {
             content = content.push(line("Đang xử lý…"))
         }
         content = content.push(match self.page {
-            Projects | Tools | Prices => unreachable!(),
-            Monitor => self.http(),
-            Ledger => tile(column![line("Phiên hiện tại"),text(self.output.get(&Projects).map(AsRef::as_ref).unwrap_or("Chưa có output"))].spacing(8)).into(),
-            Mail | Guard | Safe | Finance => tile(column![text("Chức năng này đang được chuyển sang Rust. Dữ liệu của phiên bản Flutter vẫn giữ nguyên."),action("Trở về Trung tâm công cụ",Msg::Go(Tools))].spacing(14)).into(),
-            Account => column![choice("Đổi giao diện",false,Msg::Theme),self.account()].spacing(12).into(),
-            Plan | Git | Disk if self.project.is_none() || self.demo => tile(
+            Projects | Tools | Prices | Monitor | Http | Git | Bundle | Ledger | Mail | Guard
+            | Safe | Account | Disk => unreachable!(),
+            Finance => unreachable!(),
+            Plan if self.project.is_none() => tile(
                 column![
                     text(if self.demo {
                         "Chạy lại AMC không kèm --demo để dùng dự án thật."
@@ -123,25 +124,12 @@ impl App {
                 .spacing(14),
             )
             .into(),
-            Git => self.git(),
-            Plan => self.plan(),
-            Http => self.http(),
-            Disk => tile(
+
+            Plan => self.board_editor(),
+
+            Hash => tile(
                 column![
-                    line(self.path()),
-                    text("Đọc kích thước tệp, bỏ qua liên kết và không xóa dữ liệu."),
-                    action("Quét thư mục", Msg::Disk)
-                ]
-                .spacing(16),
-            )
-            .into(),
-            Bundle | Hash => tile(
-                column![
-                    text(if self.page == Bundle {
-                        "Đọc danh mục tệp mà không giải nén."
-                    } else {
-                        "Tính mã kiểm tra tệp trên máy."
-                    }),
+                    text("Tính mã kiểm tra tệp trên máy."),
                     action("Chọn tệp", Msg::PickFile(self.page))
                 ]
                 .spacing(14),
@@ -186,29 +174,18 @@ impl App {
             .map(|p| p.path.display().to_string())
             .unwrap_or_default()
     }
-    fn git(&self) -> El<'_> {
-        let mut r = Row::new().spacing(6);
-        for (i, (name, _)) in tools::GIT.iter().enumerate() {
-            r = r.push(action(*name, Msg::Git(i)).padding(7));
-        }
-        column![line(self.path()), r].spacing(16).into()
-    }
-    fn plan(&self) -> El<'_> {
+    fn board_editor(&self) -> El<'_> {
         let mut editor = column![
             line(self.path()),
             self.input(Field::Title, "Tiêu đề"),
             self.input(Field::Body, "Mô tả")
         ]
         .spacing(10);
-        if let Some(item) = &self.edit {
-            let mut states = Row::new().spacing(4);
-            for (i, (id, title)) in store::STATES.iter().enumerate() {
-                states = states.push(
-                    choice(*title, item.status == *id, Msg::Status(item.clone(), i)).padding(7),
-                );
-            }
-            editor = editor.push(states)
+        let mut states = Row::new().spacing(4);
+        for (i, (_, title)) in store::STATES.iter().enumerate() {
+            states = states.push(choice(*title, self.stage == i, Msg::Status(i)).padding(7));
         }
+        editor = editor.push(states);
         editor = editor.push(
             row![
                 action(
@@ -224,50 +201,7 @@ impl App {
             ]
             .spacing(7),
         );
-        let mut list =
-            column![tile(editor), self.input(Field::Filter, "Tìm theo tiêu đề")].spacing(9);
-        let needle = self.value(Field::Filter).to_lowercase();
-        for t in self
-            .board
-            .tickets
-            .iter()
-            .filter(|t| t.title.to_lowercase().contains(&needle))
-        {
-            let state = store::STATES
-                .iter()
-                .find(|(k, _)| *k == t.status)
-                .map(|(_, v)| *v)
-                .unwrap_or("");
-            list = list.push(
-                choice(
-                    format!("#{}    {state}     {}", t.number, t.title),
-                    self.edit.as_ref().is_some_and(|edit| t.id == edit.id),
-                    Msg::Edit(Some(t.clone())),
-                )
-                .width(Fill),
-            )
-        }
-        list.into()
-    }
-    fn http(&self) -> El<'_> {
-        let mut r = Row::new().spacing(7);
-        for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"] {
-            r = r.push(choice(m, m == self.method, Msg::Method(m)))
-        }
-        tile(
-            column![
-                r,
-                self.input(Field::Url, "https://…"),
-                self.input(
-                    Field::Headers,
-                    "Header, ví dụ Content-Type: application/json"
-                ),
-                self.input(Field::Request, "Body"),
-                action("Gửi yêu cầu", Msg::Send)
-            ]
-            .spacing(12),
-        )
-        .into()
+        tile(editor).into()
     }
     fn account(&self) -> El<'_> {
         if self.demo {

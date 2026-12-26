@@ -28,7 +28,7 @@ pub const STATES: [(&str, &str); 6] = [
 #[derive(Debug, Clone)]
 pub enum Edit {
     Read,
-    Add(String, String),
+    Add(String, String, usize),
     Update(Ticket),
 }
 #[derive(Debug, Clone, Default)]
@@ -68,7 +68,7 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
     params![Uuid::new_v4().to_string(),path, project.file_name().unwrap_or_default().to_string_lossy(),now],|r|r.get(0)).map_err(err)?;
         match edit {
             Edit::Read => {}
-            Edit::Add(title, body) => {
+            Edit::Add(title, body, status) => {
                 if title.trim().is_empty() {
                     return Err("Vui lòng nhập tiêu đề".into());
                 }
@@ -79,7 +79,7 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
                     })
                     .map_err(err)?;
                 let item = json!({"id":id,"number":number,"projectId":project_id,"title":title.trim(),"body":body,
-        "status":"backlog","priority":"P2","type":"task","order":number,"revision":1,"blockedReason":"",
+        "status":STATES[status].0,"priority":"P2","type":"task","order":number,"revision":1,"blockedReason":"",
         "archived":false,"createdAt":now,"updatedAt":now,"labels":[],"checklist":[],"notes":[],"activity":[],"versions":[],"dueHistory":[],"dueAllDay":false});
                 tx.execute(
                     "INSERT INTO tickets VALUES (?1,?2,?3)",
@@ -145,10 +145,14 @@ fn query(db: &mut Connection, project: Option<PathBuf>, edit: Edit) -> Result<Bo
 fn independent_projects_and_conflicts() {
     let mut db = Connection::open_in_memory().unwrap();
     let path = Some(PathBuf::from("a"));
-    let row = query(&mut db, path.clone(), Edit::Add("abc".into(), "def".into()))
-        .unwrap()
-        .tickets
-        .remove(0);
+    let row = query(
+        &mut db,
+        path.clone(),
+        Edit::Add("abc".into(), "def".into(), 0),
+    )
+    .unwrap()
+    .tickets
+    .remove(0);
     assert!(
         query(&mut db, Some(PathBuf::from("b")), Edit::Read)
             .unwrap()

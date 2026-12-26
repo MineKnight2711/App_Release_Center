@@ -1,3 +1,4 @@
+import { featureSql, validDays } from './report';
 import type { AuthContext } from './auth';
 import { ApiError, json } from './http';
 import { requireMember } from './teams';
@@ -138,29 +139,11 @@ export async function analyticsFeatures(request: Request, env: Env, auth: AuthCo
   } else if (!await isGlobalAdmin(env, auth.uid)) throw new ApiError(403, 'permission-denied', 'Global analytics access is required.');
   const days = Number(params.get('days') ?? 30);
   const platform = params.get('platform') || null;
-  if (![7, 30, 90].includes(days) || (platform && !['windows', 'macos', 'linux'].includes(platform))) throw new ApiError(400, 'invalid-filter', 'Unsupported filter.');
+  if (!validDays(days) || (platform && !['windows', 'macos', 'linux'].includes(platform))) throw new ApiError(400, 'invalid-filter', 'Unsupported filter.');
   const start = new Date(); start.setUTCHours(0, 0, 0, 0); start.setUTCDate(start.getUTCDate() - days + 1);
   const now = new Date().toISOString();
   const bindings = [start.toISOString(), now, team, platform];
-  const rows = await env.DB.prepare(`WITH selected AS (
-      SELECT * FROM analytics_events WHERE occurred_at>=?1 AND occurred_at<=?2 AND (?3 IS NULL OR team_id=?3) AND (?4 IS NULL OR platform=?4)
-    ), per_user AS (
-      SELECT feature_id,subject_id,COUNT(DISTINCT day) AS active_days FROM selected WHERE event_name='action.started' GROUP BY feature_id,subject_id
-    ) SELECT feature_id,
-      COUNT(DISTINCT CASE WHEN event_name IN ('feature.eligible_day','action.started') THEN subject_id END) AS eligible_users,
-      COUNT(DISTINCT CASE WHEN event_name='action.started' THEN subject_id END) AS users,
-      SUM(event_name='feature.opened') AS opens, SUM(event_name='action.started') AS uses,
-      SUM(event_name='action.started' AND EXISTS(SELECT 1 FROM analytics_events e WHERE e.subject_id=selected.subject_id AND e.operation_id=selected.operation_id AND e.event_name='action.completed' AND e.result_category!='verification_required' AND e.occurred_at<=?2)) AS completed,
-      SUM(event_name='action.started' AND EXISTS(SELECT 1 FROM analytics_events e WHERE e.subject_id=selected.subject_id AND e.operation_id=selected.operation_id AND e.event_name='action.failed' AND e.occurred_at<=?2)) AS failed,
-      SUM(event_name='action.started' AND EXISTS(SELECT 1 FROM analytics_events e WHERE e.subject_id=selected.subject_id AND e.operation_id=selected.operation_id AND e.event_name='action.cancelled' AND e.occurred_at<=?2)) AS cancelled,
-      (SELECT COUNT(*) FROM per_user u WHERE u.feature_id=selected.feature_id AND active_days>=2) AS returning_users,
-      MAX(received_at) AS last_received_at
-      FROM selected GROUP BY feature_id`).bind(...bindings).all<Record<string, unknown>>();
-  // Match outcomes across the window boundary; never infer failures from missing events.
-  const pending = await env.DB.prepare(`SELECT s.feature_id,COUNT(*) AS unresolved FROM analytics_events s
-    WHERE s.event_name='action.started' AND s.occurred_at>=?1 AND s.occurred_at<=?2 AND (?3 IS NULL OR s.team_id=?3) AND (?4 IS NULL OR s.platform=?4)
-    AND NOT EXISTS(SELECT 1 FROM analytics_events e WHERE e.subject_id=s.subject_id AND e.operation_id=s.operation_id AND e.phase='terminal' AND (e.result_category IS NULL OR e.result_category!='verification_required') AND e.occurred_at<=?2)
-    GROUP BY s.feature_id`).bind(...bindings).all<{ feature_id: string; unresolved: number }>();
+  const rows = await env.DB.prepare(featureSql(team)).bind(...bindings).all<Record<string, unknown>>();
   const activeCount = await env.DB.prepare(`SELECT COUNT(DISTINCT subject_id) AS count FROM analytics_events WHERE event_name='app.active_day'
     AND occurred_at>=?1 AND occurred_at<=?2 AND (?3 IS NULL OR team_id=?3) AND (?4 IS NULL OR platform=?4)`).bind(...bindings).first<{ count: number }>();
   return json({ days, timezone: 'UTC', generated_at: now, active_users: activeCount?.count ?? 0,
@@ -169,7 +152,7 @@ export async function analyticsFeatures(request: Request, env: Env, auth: AuthCo
       const r = rows.results.find(r => r.feature_id === f.id);
       const applicable = !f.id.startsWith('release.ios.') || !platform || platform === 'macos';
       return { ...f, applicable, tracking_version: f.version ?? null, eligible_users: 0, users: 0, opens: 0, uses: 0, completed: 0, failed: 0, cancelled: 0, returning_users: 0,
-        last_received_at: null, ...r, unresolved: pending.results.find(p => p.feature_id === f.id)?.unresolved ?? 0 };
+        last_received_at: null, unresolved: 0, ...r };
     }), last_received_at: rows.results.reduce<string | null>((latest, r) => typeof r.last_received_at === 'string' && (!latest || r.last_received_at > latest) ? r.last_received_at : latest, null) });
 }
 

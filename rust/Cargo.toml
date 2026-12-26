@@ -1,5 +1,5 @@
 [workspace]
-members = ["core"]
+members = ["core", "api"]
 resolver = "3"
 
 [package]
@@ -13,6 +13,11 @@ default = ["gpu"]
 gpu = ["iced/wgpu"]
 
 [dependencies]
+argon2 = { version = "0.5", features = ["zeroize"] }
+zeroize = "1"
+imap = { version = "2.4", default-features = false }
+native-tls = "0.2"
+sysinfo = { version = "0.37", default-features=false, features = ["disk"] }
 png = "0.18"
 amc-core = { path = "core" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "tokio", "canvas", "crisp", "advanced-shaping", "x11", "image-without-codecs"] }

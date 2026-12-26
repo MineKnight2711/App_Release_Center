@@ -1,6 +1,9 @@
 //! Render real widgets against offline data for comparison with Flutter captures.
 use super::*;
-const SCREENS: [&str; 4] = ["projects", "tools", "gold", "popup"];
+const SCREENS: [&str; 16] = [
+    "projects", "tools", "gold", "popup", "git", "api", "monitor", "aab", "ledger", "plan", "disk",
+    "mail", "safe", "guard", "flowfin", "settings",
+];
 pub fn later(path: PathBuf, step: usize) -> Job {
     Job::perform(tokio::time::sleep(Duration::from_millis(650)), move |_| {
         Msg::Capture(path.clone(), step)
@@ -35,6 +38,21 @@ impl App {
             0 => Msg::Go(Page::Tools),
             1 => Msg::Go(Page::Prices),
             2 => Msg::Popup,
+            3 => {
+                let hide = self.toggle();
+                return Job::batch([hide, self.update(Msg::Go(Page::Git)), later(path, 4)]);
+            }
+            4 => Msg::Go(Page::Http),
+            5 => Msg::Go(Page::Monitor),
+            6 => Msg::Go(Page::Bundle),
+            7 => Msg::Go(Page::Ledger),
+            8 => Msg::Go(Page::Plan),
+            9 => Msg::Go(Page::Disk),
+            10 => Msg::Go(Page::Mail),
+            11 => Msg::Go(Page::Safe),
+            12 => Msg::Go(Page::Guard),
+            13 => Msg::Go(Page::Finance),
+            14 => Msg::Go(Page::Account),
             _ => return iced::exit(),
         };
         Job::batch([self.update(next), later(path, step + 1)])

@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:rust": "cargo build --locked --release --manifest-path ../../rust/Cargo.toml -p amc-api-report --target wasm32-unknown-unknown --target-dir .wrangler/rust",
+    "pretest": "npm run build:rust",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "vitest run",

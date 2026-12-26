@@ -154,3 +154,164 @@ pub async fn send(
         data.len()
     ))
 }
+
+use crate::Field;
+use std::collections::HashMap;
+#[derive(Clone, PartialEq, Eq)]
+pub struct Request {
+    pub fields: HashMap<Field, String>,
+    pub method: &'static str,
+}
+impl Request {
+    pub const FIELDS: [Field; 7] = [
+        Field::RequestName,
+        Field::Url,
+        Field::Headers,
+        Field::Request,
+        Field::ParamKey,
+        Field::ParamValue,
+        Field::Bearer,
+    ];
+    pub fn empty() -> Self {
+        Self {
+            fields: HashMap::new(),
+            method: "GET",
+        }
+    }
+    pub fn get(&self, k: Field) -> &str {
+        self.fields.get(&k).map(String::as_str).unwrap_or("")
+    }
+    pub fn url(&self) -> Result<Url> {
+        let mut url = Url::parse(self.get(Field::Url).trim()).map_err(|e| e.to_string())?;
+        if !self.get(Field::ParamKey).is_empty() {
+            url.query_pairs_mut()
+                .append_pair(self.get(Field::ParamKey), self.get(Field::ParamValue));
+        }
+        Ok(url)
+    }
+    pub async fn execute(self) -> Result<String> {
+        let mut headers = self.get(Field::Headers).to_owned();
+        if !self.get(Field::Bearer).is_empty() {
+            if headers
+                .lines()
+                .any(|l| l.trim().to_lowercase().starts_with("authorization:"))
+            {
+                return Err("Đã có Authorization trong Headers.".into());
+            }
+            headers.push_str("\nAuthorization: Bearer ");
+            headers.push_str(self.get(Field::Bearer));
+        }
+        send(
+            self.method,
+            self.url()?.to_string(),
+            headers,
+            self.get(Field::Request).to_owned(),
+        )
+        .await
+    }
+}
+pub const FLOW_ENV: [(&str, &str); 3] = [
+    ("Production", "https://qlct-api.huynhphuocdat2.workers.dev"),
+    (
+        "Staging",
+        "https://qlct-api-staging.huynhphuocdat2.workers.dev",
+    ),
+    ("Local", "http://127.0.0.1:8787"),
+];
+#[derive(Clone)]
+pub struct FlowSession {
+    pub env: usize,
+    pub access: zeroize::Zeroizing<String>,
+    pub refresh: zeroize::Zeroizing<String>,
+}
+pub async fn flow_login(
+    client: Client,
+    env: usize,
+    email: String,
+    password: zeroize::Zeroizing<String>,
+) -> Result<FlowSession> {
+    let res = client
+        .post(format!("{}/v1/auth/login", FLOW_ENV[env].1))
+        .json(&json!({"email":email.trim(),"password":password.as_str()}))
+        .send()
+        .await
+        .map_err(|_| "Không kết nối được FlowFin")?
+        .error_for_status()
+        .map_err(|_| "Không đăng nhập được FlowFin")?;
+    let mut data: Value = serde_json::from_slice(&limited(res, 262144).await?)
+        .map_err(|_| "Phản hồi không hợp lệ")?;
+    let mut get = |key: &str| match data[key].take() {
+        Value::String(s) if !s.is_empty() => Ok(zeroize::Zeroizing::new(s)),
+        _ => Err("Thiếu phiên FlowFin"),
+    };
+    Ok(FlowSession {
+        env,
+        access: get("accessToken")?,
+        refresh: get("refreshToken")?,
+    })
+}
+pub async fn flow_get(
+    client: Client,
+    env: usize,
+    path: &'static str,
+    session: Option<FlowSession>,
+) -> Result<String> {
+    let url = format!("{}{}", FLOW_ENV[env].1, path);
+    let mut req = client.get(&url);
+    if path != "/health" {
+        let s = session
+            .filter(|s| s.env == env)
+            .ok_or("Đăng nhập FlowFin trước.")?;
+        if path == "/v1/auth/logout" {
+            req = client
+                .post(url)
+                .json(&json!({"refreshToken":s.refresh.as_str(),"allDevices":false}))
+        }
+        req = req.bearer_auth(s.access.as_str());
+    }
+    let response = req
+        .send()
+        .await
+        .map_err(|_| "Không kết nối được FlowFin")?
+        .error_for_status()
+        .map_err(|e| e.without_url().to_string())?;
+    if path == "/v1/auth/logout" {
+        return Ok("Đã đăng xuất FlowFin.".into());
+    }
+    let value: Value = serde_json::from_slice(&limited(response, 1024 * 1024).await?)
+        .map_err(|_| "Phản hồi FlowFin không hợp lệ")?;
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn query_keeps_existing_fields() {
+        let mut req = Request::empty();
+        req.fields
+            .insert(Field::Url, "https://example.org/?foo=x".into());
+        req.fields.insert(Field::ParamKey, "hello".into());
+        req.fields.insert(Field::ParamValue, "a & b".into());
+        assert_eq!(req.url().unwrap().query(), Some("foo=x&hello=a+%26+b"));
+    }
+    #[tokio::test]
+    async fn get_uses_local_fixture() {
+        use std::io::{Read, Write};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/fixture", socket.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            let mut buf = [0; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).starts_with("GET /fixture "));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+        });
+        let reply = send("GET", url, String::new(), String::new())
+            .await
+            .unwrap();
+        assert!(reply.starts_with("200 OK") && reply.ends_with("ok"));
+        task.join().unwrap();
+    }
+}

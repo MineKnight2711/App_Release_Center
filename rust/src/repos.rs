@@ -1,0 +1,135 @@
+//! Mirrors the 21 repository entries in git_catalog_seed.dart.
+pub struct Repo {
+    pub name: &'static str,
+    pub group: &'static str,
+    pub url: &'static str,
+    pub deployed: bool,
+}
+pub static REPOS: [Repo; 21] = [
+    Repo {
+        name: "AutoBis",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/autobis_app",
+        deployed: false,
+    },
+    Repo {
+        name: "MP Car",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/mp_car_app",
+        deployed: false,
+    },
+    Repo {
+        name: "Numbala",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/numbala",
+        deployed: false,
+    },
+    Repo {
+        name: "VNeCheck HKD",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/vnecheck_hkd_app",
+        deployed: false,
+    },
+    Repo {
+        name: "VNeCheck",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/vnecheck_mobile_new.git",
+        deployed: false,
+    },
+    Repo {
+        name: "VMed Pro",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/vmed_pro.git",
+        deployed: false,
+    },
+    Repo {
+        name: "Ký số CCCD",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/kysocccd",
+        deployed: false,
+    },
+    Repo {
+        name: "SIGLand",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/sigland_mobile.git",
+        deployed: false,
+    },
+    Repo {
+        name: "CheckR",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/checkr_mobile.git",
+        deployed: false,
+    },
+    Repo {
+        name: "eMed Plus",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/emed_plus_new",
+        deployed: true,
+    },
+    Repo {
+        name: "VNetrip 4.0",
+        group: "Mobile App",
+        url: "https://github.com/MineKnight2711/VNetrip_4_0",
+        deployed: false,
+    },
+    Repo {
+        name: "FizaHUB Mobile",
+        group: "Mobile App",
+        url: "https://github.com/escovietnam-vn/fizahub_app.git",
+        deployed: false,
+    },
+    Repo {
+        name: "FizaHUB Mini App",
+        group: "Mini App",
+        url: "https://github.com/escovietnam-vn/fizahub_miniapp.git",
+        deployed: false,
+    },
+    Repo {
+        name: "VNetrip Mini App",
+        group: "Mini App",
+        url: "https://github.com/escovietnam-vn/vnetrip_miniapp",
+        deployed: false,
+    },
+    Repo {
+        name: "eMed Mini App",
+        group: "Mini App",
+        url: "https://github.com/escovietnam-vn/emed_miniapp",
+        deployed: false,
+    },
+    Repo {
+        name: "GEMR Kiosk",
+        group: "Kiosk",
+        url: "https://github.com/escovietnam-vn/GEMR_Kiosk",
+        deployed: false,
+    },
+    Repo {
+        name: "eMed Kiosk",
+        group: "Kiosk",
+        url: "https://github.com/escovietnam-vn/kios_emed",
+        deployed: false,
+    },
+    Repo {
+        name: "VNeCheck Legacy",
+        group: "Legacy",
+        url: "https://github.com/escovietnam-vn/echeck",
+        deployed: false,
+    },
+    Repo {
+        name: "FizaHUB Legacy",
+        group: "Legacy",
+        url: "https://github.com/escovietnam-vn/fizahub_mobile",
+        deployed: false,
+    },
+    Repo {
+        name: "eMed Go",
+        group: "Legacy",
+        url: "https://github.com/escovietnam-vn/emed_go",
+        deployed: true,
+    },
+    Repo {
+        name: "VNetrip Shop",
+        group: "Extended",
+        url: "https://github.com/escovietnam-vn/vnetrip_shop",
+        deployed: false,
+    },
+];

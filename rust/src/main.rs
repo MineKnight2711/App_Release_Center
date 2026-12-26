@@ -3,8 +3,11 @@ mod bench;
 mod capture;
 mod icons;
 mod net;
+mod private;
+mod repos;
 mod store;
 mod tools;
+mod vault;
 mod view;
 
 use amc_core::{
@@ -35,13 +38,7 @@ fn main() -> iced::Result {
                 "AMC   /   Giá vàng & xăng".into()
             }
         })
-        .theme(|app: &App, _| {
-            if app.dark {
-                view::theme()
-            } else {
-                Theme::Light
-            }
-        })
+        .theme(|_: &App, _| view::theme())
         .subscription(App::events)
         .default_font(iced::Font::with_name(if cfg!(windows) {
             "Segoe UI Variable"
@@ -66,10 +63,37 @@ enum Field {
     Request,
     Search,
     ReleaseNote,
+    Code,
+    Repeat,
+    Secret,
+    ItemName,
+    Username,
+    Host,
+    MailUser,
+    MailPassword,
+    FlowEmail,
+    FlowPassword,
+    ParamKey,
+    ParamValue,
+    Bearer,
+    RequestName,
+    MonitorUrl,
+    RepoSearch,
+    CollectionFilter,
 }
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Msg {
+    Private(private::Private),
+    VaultTick,
     Idle,
+    FlowEnv(usize),
+    FlowSignIn,
+    FlowSession(Result<net::FlowSession>),
+    FlowFetch(&'static str),
+    SelectRepo(usize),
+    OpenLink(&'static str),
+    Deployed,
+    CloneRepo(usize),
     Pin(Page),
     ExpandRail,
     ToggleLeft,
@@ -85,7 +109,7 @@ enum Msg {
     Closed(window::Id),
     Go(Page),
     Type(Field, String),
-    Theme,
+    Settings(usize),
     Popup,
     Expand,
     Select(Product),
@@ -103,7 +127,13 @@ enum Msg {
     Opened(Result<(Project, Board)>),
     Board(Result<Board>),
     Edit(Option<Ticket>),
-    Status(Ticket, usize),
+    Status(usize),
+    NewTicket(usize),
+    Collapse(usize),
+    DriveList(Vec<tools::Drive>),
+    ChooseDisk,
+    DiskPath(Option<PathBuf>),
+    RefreshDisks,
     Save,
     Reload,
     Run(CommandSpec),
@@ -115,6 +145,11 @@ enum Msg {
     Disk,
     Method(&'static str),
     Send,
+    ApiTab(usize),
+    History(usize),
+    NewRequest,
+    SaveRequest,
+    MethodMenu,
     Done(Page, u64, Output),
     Copy,
     Tick,
@@ -124,7 +159,15 @@ enum Msg {
     Timeout,
 }
 
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::mem::discriminant(self).fmt(f)
+    }
+}
 struct App {
+    vault: vault::State,
+    flow_session: Option<net::FlowSession>,
+    flow_env: usize,
     main: window::Id,
     popup: Option<window::Id>,
     shown: bool,
@@ -138,16 +181,26 @@ struct App {
     options: usize,
     upload: usize,
     topmost: bool,
-    dark: bool,
+    settings: usize,
     demo: bool,
     fields: HashMap<Field, String>,
     pending: HashSet<Page>,
     output: HashMap<Page, Arc<str>>,
     board: Board,
     edit: Option<Ticket>,
+    editing: bool,
+    stage: usize,
+    collapsed: [bool; 6],
+    drives: Vec<tools::Drive>,
+    scan_path: Option<PathBuf>,
     project: Option<Project>,
     confirm: Option<CommandSpec>,
+    repo: Option<usize>,
+    deployed_only: bool,
     method: &'static str,
+    tab: usize,
+    history: Vec<net::Request>,
+    methods: bool,
     client: reqwest::Client,
     token: String,
     user: String,
@@ -198,6 +251,9 @@ impl App {
             .map(|v| PathBuf::from(&v[1]));
         let demo = captures.is_some() || bench.is_some() || args.iter().any(|a| a == "--demo");
         let mut app = Self {
+            vault: vault::State::default(),
+            flow_session: None,
+            flow_env: 0,
             main,
             popup: None,
             shown: false,
@@ -219,7 +275,7 @@ impl App {
             options: 0,
             upload: 0,
             topmost: true,
-            dark: true,
+            settings: 0,
             demo,
             fields: HashMap::new(),
             output: HashMap::new(),
@@ -227,8 +283,18 @@ impl App {
             project: None,
             board: Board::default(),
             edit: None,
+            editing: false,
+            stage: 0,
+            collapsed: [false; 6],
+            drives: vec![],
+            scan_path: None,
             confirm: None,
+            repo: Some(0),
+            deployed_only: false,
             method: "GET",
+            tab: 0,
+            history: vec![],
+            methods: false,
             client: net::client(),
             token: String::new(),
             user: String::new(),
@@ -240,6 +306,8 @@ impl App {
             failures: HashMap::new(),
             bench,
         };
+        app.fields
+            .insert(Field::Host, "pro216.emailserver.vn".into());
         let start = if demo {
             app.project = Some(Project {
                 path: PathBuf::from("AMC/demo_app"),
@@ -273,6 +341,14 @@ impl App {
             _ => None,
         });
         let mut subs = vec![closed, keys];
+        if self.page == Page::Bundle {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Window(window::Event::FileDropped(path)) => {
+                    Some(Msg::File(Page::Bundle, Some(path)))
+                }
+                _ => None,
+            }))
+        }
         if self.bench.as_ref().is_some_and(bench::Bench::waiting) {
             subs.push(iced::event::listen_raw(|event, _, id| match event {
                 iced::Event::Window(window::Event::RedrawRequested(t)) => Some(Msg::Frame(id, t)),
@@ -281,6 +357,9 @@ impl App {
         } else if !self.demo && !self.token.is_empty() && (self.shown || self.page == Page::Prices)
         {
             subs.push(iced::time::every(Duration::from_secs(60)).map(|_| Msg::Refresh));
+        }
+        if self.vault.session.is_some() {
+            subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Msg::VaultTick))
         }
         Subscription::batch(subs)
     }
@@ -371,10 +450,173 @@ impl App {
             Msg::Done(page, epoch, v.map(Arc::from))
         })
     }
+    fn request(&self) -> net::Request {
+        net::Request {
+            method: self.method,
+            fields: self
+                .fields
+                .iter()
+                .filter(|(key, _)| net::Request::FIELDS.contains(key))
+                .map(|(k, s)| (*k, s.clone()))
+                .collect(),
+        }
+    }
+    fn save_request(&mut self) {
+        let req = self.request();
+        if self.value(Field::Url).trim().is_empty() {
+            return;
+        }
+        self.history.retain(|prev| prev != &req);
+        self.history.insert(0, req);
+        self.history.truncate(50);
+    }
     fn update(&mut self, msg: Msg) -> Job {
+        let previous = self.page;
+        if previous == Page::Safe && matches!(&msg, Msg::Type(..) | Msg::Private(_)) {
+            self.vault.last = Some(Instant::now())
+        }
+        let job = self.dispatch(msg);
+        if previous != self.page {
+            if previous == Page::Finance {
+                use zeroize::Zeroize;
+                self.take(Field::FlowPassword).zeroize();
+            }
+            if previous == Page::Safe {
+                self.lock()
+            }
+            if previous == Page::Mail {
+                use zeroize::Zeroize;
+                self.take(Field::MailPassword).zeroize();
+            }
+            if self.page == Page::Safe {
+                return Job::batch([job, self.private(private::Private::Check)]);
+            }
+        }
+        job
+    }
+    fn dispatch(&mut self, msg: Msg) -> Job {
         use Page::*;
         match msg {
             Msg::Idle => {}
+            Msg::FlowEnv(env) => {
+                if self.flow_session.is_none() && !self.busy(Finance) {
+                    self.flow_env = env;
+                    self.output.remove(&Finance);
+                    {
+                        use zeroize::Zeroize;
+                        self.take(Field::FlowPassword).zeroize();
+                    }
+                }
+            }
+            Msg::FlowSignIn => {
+                if self.demo || !self.pending.insert(Finance) {
+                    return Job::none();
+                }
+                return Job::perform(
+                    net::flow_login(
+                        self.client.clone(),
+                        self.flow_env,
+                        self.value(Field::FlowEmail).to_string(),
+                        zeroize::Zeroizing::new(self.take(Field::FlowPassword)),
+                    ),
+                    Msg::FlowSession,
+                );
+            }
+            Msg::FlowSession(r) => {
+                self.pending.remove(&Finance);
+                match r {
+                    Ok(session) => {
+                        self.flow_session = Some(session);
+                        return self.update(Msg::FlowFetch("/v1/bootstrap"));
+                    }
+                    Err(e) => self.note(Finance, e),
+                }
+            }
+            Msg::FlowFetch(path) => {
+                if self.demo || !self.pending.insert(Finance) {
+                    return Job::none();
+                }
+                let session = if path == "/v1/auth/logout" {
+                    self.output.remove(&Finance);
+                    self.flow_session.take()
+                } else {
+                    self.flow_session.clone()
+                };
+                return Job::perform(
+                    net::flow_get(self.client.clone(), self.flow_env, path, session),
+                    |r| Msg::Done(Finance, 0, r.map(Arc::from)),
+                );
+            }
+            Msg::Private(event) => return self.private(event),
+            Msg::VaultTick => {
+                if self
+                    .vault
+                    .last
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(120))
+                {
+                    self.lock()
+                }
+            }
+            Msg::SelectRepo(i) => {
+                self.repo = Some(i);
+                self.output.remove(&Git);
+            }
+            Msg::Deployed => self.deployed_only = !self.deployed_only,
+            Msg::OpenLink(url) => {
+                if !url.starts_with("https://") {
+                    return Job::none();
+                }
+                let page = self.page;
+                return Job::perform(
+                    async move {
+                        #[cfg(windows)]
+                        let program = "explorer.exe";
+                        #[cfg(target_os = "macos")]
+                        let program = "open";
+                        #[cfg(target_os = "linux")]
+                        let program = "xdg-open";
+                        tokio::process::Command::new(program)
+                            .arg(url)
+                            .spawn()
+                            .map_err(|e| e.to_string())
+                            .map(|_| ())
+                    },
+                    move |result| match result {
+                        Ok(()) => Msg::Idle,
+                        Err(e) => Msg::Done(page, 0, Err(e)),
+                    },
+                );
+            }
+            Msg::CloneRepo(i) => {
+                if self.demo || self.busy(Git) {
+                    return Job::none();
+                }
+                let url = repos::REPOS[i].url;
+                return Job::perform(
+                    async move {
+                        let Some(parent) = rfd::AsyncFileDialog::new()
+                            .set_title("Chọn thư mục cha để clone")
+                            .pick_folder()
+                            .await
+                        else {
+                            return Msg::Idle;
+                        };
+                        let name = url.rsplit('/').next().unwrap().trim_end_matches(".git");
+                        let root = parent.path().join(name);
+                        if root.exists() {
+                            return Msg::Done(Git, 0, Err("Thư mục đích đã tồn tại".into()));
+                        }
+                        let spec = CommandSpec {
+                            program: "git",
+                            directory: parent.path().to_owned(),
+                            args: vec!["clone".into(), "--".into(), url.into(), name.into()],
+                            description: String::new(),
+                        };
+                        Msg::Run(spec)
+                    },
+                    |m| m,
+                );
+            }
             Msg::Pin(page) => {
                 if self.pins.contains(&page) {
                     self.pins.retain(|p| *p != page)
@@ -449,19 +691,28 @@ impl App {
                 }
             }
             Msg::Go(page) => {
+                if page == Account {
+                    self.settings = 0;
+                }
                 self.confirm = None;
                 self.page = page;
                 if !matches!(page, Projects | Tools | Account) && !self.opened.contains(&page) {
                     self.opened.push(page);
                 }
+                if page == Disk && self.drives.is_empty() {
+                    return self.update(Msg::RefreshDisks);
+                }
                 if page == Prices {
                     return self.prices(false);
                 }
-                if page == Git && !self.output.contains_key(&Git) {
+                if page == Git && self.repo.is_none() && !self.output.contains_key(&Git) {
                     return self.update(Msg::Git(0));
                 }
             }
-            Msg::Theme => self.dark = !self.dark,
+            Msg::Settings(i) => {
+                self.settings = i;
+                self.page = Account;
+            }
             Msg::Type(f, v) => {
                 self.fields.insert(f, v);
             }
@@ -543,6 +794,9 @@ impl App {
                 self.failures.clear();
                 self.loading.clear();
                 self.output.remove(&Account);
+                self.output.remove(&Http);
+                self.history.clear();
+                self.fields.retain(|f, _| !net::Request::FIELDS.contains(f));
                 let close = if self.shown {
                     self.toggle()
                 } else {
@@ -611,8 +865,12 @@ impl App {
                         }
                         self.project = Some(p);
                         self.board = b;
+                        self.repo = None;
                         for page in [Projects, Plan, Git, Disk] {
                             self.output.remove(&page);
+                        }
+                        if self.page == Git {
+                            return self.update(Msg::Git(0));
                         }
                     }
                     Err(e) => self.note(Projects, e),
@@ -641,24 +899,39 @@ impl App {
                     Field::Body,
                     ticket.as_ref().map(|t| t.body.clone()).unwrap_or_default(),
                 );
+                self.editing = ticket.is_some();
+                self.stage = ticket
+                    .as_ref()
+                    .and_then(|item| store::STATES.iter().position(|(id, _)| *id == item.status))
+                    .unwrap_or_default();
                 self.edit = ticket;
             }
             Msg::Save => {
                 let title = self.value(Field::Title).to_owned();
                 let body = self.value(Field::Body).to_owned();
                 return self.board(if let Some(t) = self.edit.clone() {
-                    Edit::Update(Ticket { title, body, ..t })
+                    Edit::Update(Ticket {
+                        title,
+                        body,
+                        status: store::STATES[self.stage].0.to_string(),
+                        ..t
+                    })
                 } else {
-                    Edit::Add(title, body)
+                    Edit::Add(title, body, self.stage)
                 });
             }
-            Msg::Status(mut t, i) => {
-                t.status = store::STATES[i].0.into();
-                self.edit = Some(t);
-                return Job::none();
+            Msg::Status(i) => self.stage = i,
+            Msg::NewTicket(i) => {
+                let _ = self.update(Msg::Edit(None));
+                self.editing = true;
+                self.stage = i;
             }
+            Msg::Collapse(i) => self.collapsed[i] = !self.collapsed[i],
             Msg::Reload => return self.board(Edit::Read),
-            Msg::Run(spec) => self.confirm = Some(spec),
+            Msg::Run(spec) => {
+                self.page = Projects;
+                self.confirm = Some(spec);
+            }
             Msg::Cancel => self.confirm = None,
             Msg::Confirm => {
                 if let Some(s) = self.confirm.take() {
@@ -685,9 +958,50 @@ impl App {
                     move |f| Msg::File(p, f),
                 );
             }
+            Msg::DriveList(drives) => self.drives = drives,
+            Msg::RefreshDisks => {
+                if !self.demo {
+                    return Job::perform(
+                        async {
+                            tokio::task::spawn_blocking(tools::drives)
+                                .await
+                                .unwrap_or_default()
+                        },
+                        Msg::DriveList,
+                    );
+                }
+            }
+            Msg::ChooseDisk => {
+                if !self.demo {
+                    return Job::perform(
+                        async {
+                            rfd::AsyncFileDialog::new()
+                                .pick_folder()
+                                .await
+                                .map(|f| f.path().to_owned())
+                        },
+                        Msg::DiskPath,
+                    );
+                }
+            }
+            Msg::DiskPath(path) => {
+                if path.is_some() && !self.busy(Disk) {
+                    self.scan_path = path;
+                    self.output.remove(&Disk);
+                }
+            }
             Msg::Disk => {
-                if let Some(p) = &self.project {
-                    return self.update(Msg::File(Disk, Some(p.path.clone())));
+                if self.demo {
+                    return Job::none();
+                }
+                if let Some(path) = self
+                    .scan_path
+                    .clone()
+                    .or_else(|| self.project.as_ref().map(|p| p.path.clone()))
+                {
+                    return self.update(Msg::File(Disk, Some(path)));
+                } else {
+                    return self.update(Msg::ChooseDisk);
                 }
             }
             Msg::File(page, Some(path)) => {
@@ -708,26 +1022,46 @@ impl App {
                     move |r| Msg::Done(page, epoch, r.map(Arc::from)),
                 );
             }
-            Msg::Method(m) => self.method = m,
+            Msg::ApiTab(i) => self.tab = i,
+            Msg::MethodMenu => self.methods = !self.methods,
+            Msg::Method(m) => {
+                self.method = m;
+                self.methods = false
+            }
+            Msg::SaveRequest => self.save_request(),
+            Msg::NewRequest | Msg::History(_) => {
+                let form = match msg {
+                    Msg::History(i) => self.history[i].clone(),
+                    _ => net::Request::empty(),
+                };
+                self.fields.retain(|f, _| !net::Request::FIELDS.contains(f));
+                self.fields.extend(form.fields);
+                self.method = form.method;
+                self.methods = false;
+                self.output.remove(&Http);
+            }
             Msg::Send => {
                 let page = self.page;
                 if !self.pending.insert(page) {
                     return Job::none();
                 }
                 let epoch = self.epoch;
-                return Job::perform(
-                    net::send(
-                        self.method,
-                        self.value(Field::Url).into(),
-                        self.value(Field::Headers).into(),
-                        self.value(Field::Request).into(),
-                    ),
-                    move |r| Msg::Done(page, epoch, r.map(Arc::from)),
-                );
+                let request = if page == Monitor {
+                    let mut req = net::Request::empty();
+                    req.fields
+                        .insert(Field::Url, self.value(Field::MonitorUrl).to_string());
+                    req
+                } else {
+                    self.save_request();
+                    self.request()
+                };
+                return Job::perform(request.execute(), move |r| {
+                    Msg::Done(page, epoch, r.map(Arc::from))
+                });
             }
             Msg::Done(page, epoch, r) => {
                 self.pending.remove(&page);
-                if page != Account || epoch == self.epoch {
+                if !matches!(page, Account | Http) || epoch == self.epoch {
                     self.note(page, r.unwrap_or_else(Arc::from));
                 }
             }

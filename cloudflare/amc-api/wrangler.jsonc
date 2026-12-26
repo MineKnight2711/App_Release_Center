@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "amc-api",
   "main": "src/index.ts",
+  "build": { "command": "npm run build:rust" },
   "compatibility_date": "2026-09-01",
   "observability": { "enabled": true },
   "triggers": { "crons": ["17 * * * *", "*/5 * * * *"] },

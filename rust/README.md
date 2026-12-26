@@ -30,3 +30,26 @@ Dữ liệu công việc nằm trong `amc-rust/studio.sqlite3` thuộc thư mụ
 ## Ghi công
 
 Các ký hiệu trong `assets/amc-icons.otf` là tập con của Material Icons do Google cung cấp cùng Flutter SDK, tạo bằng font-subset. [Giấy phép CC BY 4.0](assets/materialicons_license.txt).
+
+## Báo cáo Cloudflare D1
+
+Worker `cloudflare/amc-api` dùng `api/` để chọn truy vấn theo phạm vi team và kiểm tra số ngày báo cáo. Cài đích Wasm cho Rust stable trước khi chạy Worker. Wrangler tự build module trong `.wrangler/rust`. Lệnh sau chạy từ thư mục `rust/`.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cd ../cloudflare/amc-api
+npm ci
+npm run typecheck
+npm test
+npx wrangler deploy --dry-run
+```
+
+Relay thông báo có [nhánh riêng](https://github.com/MineKnight2711/AppReleaseCenterNotification/tree/codex/amc-rust). Cần build và phát hành từng Worker riêng. Không thay đổi schema của D1.
+
+## Giới hạn bản thử
+
+- Chỉ dùng dữ liệu giả khi thử Két sắt. Dữ liệu thử thuộc `amc-rust/vault.sqlite3`. Chưa kiểm tra việc trao đổi két giữa hai phiên bản. Đóng trang sẽ khóa két. Chưa có bảo vệ bằng App Guard.
+- IMAP chỉ đọc UID và kích thước của tối đa 500 thư. Chưa kiểm thử máy chủ thật. API Tool giữ request, header và token trong RAM của phiên. Tránh dùng bí mật thật trong bản thử.
+- Danh mục, lọc và thao tác Git hỗ trợ kiểm tra cục bộ. Máy cần có Git trong PATH. Để clone, chọn thư mục cha rồi kiểm tra lệnh trước khi xác nhận.
+- `--screenshots` chụp 16 trạng thái với dữ liệu mẫu. Không cung cấp quyền phát hành, kết nối IMAP, mã két hoặc thông tin người dùng cho kịch bản này.
+- `--demo` dùng dữ liệu giá mẫu và khóa các thao tác liên quan đến hồ sơ. API Tool và nút mở liên kết vẫn có thể truy cập mạng khi người dùng chủ động chọn.
