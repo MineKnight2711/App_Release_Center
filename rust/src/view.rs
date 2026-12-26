@@ -307,6 +307,17 @@ fn shaded<'a>(
     border: Color,
     radius: f32,
 ) -> iced::widget::Container<'a, Msg> {
+    // A full-window gradient forces tiny-skia to rasterize every visible
+    // pixel during navigation. The software-only build uses its midpoint.
+    if !cfg!(feature = "gpu") {
+        let mid = Color::from_rgba(
+            (start.r + end.r) * 0.5,
+            (start.g + end.g) * 0.5,
+            (start.b + end.b) * 0.5,
+            (start.a + end.a) * 0.5,
+        );
+        return surface(content, mid, border, radius);
+    }
     container(content).style(move |_| container::Style {
         background: Some(
             iced::gradient::Linear::new(iced::Degrees(122.))

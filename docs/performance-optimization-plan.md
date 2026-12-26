@@ -1,5 +1,7 @@
 # Kế hoạch chuyển AMC sang Rust
 
+[Xem kết quả đo, tình trạng từng màn hình và cách chạy thử](rust-performance-report.md). Bản Rust đang phát triển song song. Flutter hiện mới được đo làm mốc.
+
 Chuyển toàn bộ mã ứng dụng AMC sang Rust theo từng giai đoạn. Ưu tiên desktop vì thao tác chuyển trang và bấm widget bị khựng trên **cả Windows và macOS**. Phạm vi tiếp theo gồm AMC Remote trên Android/iOS và hai dịch vụ Cloudflare. Đo hiệu năng từng phần để xác nhận mức cải thiện trong lúc chuyển.
 
 ## Phạm vi chuyển đổi

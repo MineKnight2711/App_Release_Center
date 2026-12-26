@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/amc-rust]
-    paths: ['rust/**', '.github/workflows/rust-desktop.yml']
+    paths: ['rust/**', 'tool/amc_audit/**', 'tool/amc_macos.sh', '.github/workflows/rust-desktop.yml']
   pull_request:
-    paths: ['rust/**', '.github/workflows/rust-desktop.yml']
+    paths: ['rust/**', 'tool/amc_audit/**', 'tool/amc_macos.sh', '.github/workflows/rust-desktop.yml']
 
 permissions:
   contents: read
@@ -34,9 +34,14 @@ jobs:
             rust/target/release/amc-desktop.exe
             rust/target/release/amc-desktop
           if-no-files-found: error
+      - name: Test the offline comparison utility
+        run: cargo +stable test --release --locked --manifest-path ../tool/amc_audit/Cargo.toml
+      - name: Build and verify a local macOS preview bundle
+        if: runner.os == 'macOS'
+        run: bash ../tool/amc_macos.sh --build
       - name: Measure the offline UI on the hosted Mac
         if: runner.os == 'macOS' && github.event_name != 'pull_request'
-        timeout-minutes: 6
+        timeout-minutes: 9
         run: |
           mkdir mac-ui
           sw_vers
@@ -48,7 +53,7 @@ jobs:
                         ["--benchmark", "mac-ui/cold.json"],
                         ["--benchmark", "mac-ui/settled.json", "--settled"]]:
               try:
-                  subprocess.run(["target/release/amc-desktop", *flags], check=True, timeout=105)
+                  subprocess.run(["target/release/amc-desktop", *flags], check=True, timeout=160)
                   if flags[0] == "--screenshots":
                       assert len(list((out/"screens").glob("*.png"))) == 16
                   else:

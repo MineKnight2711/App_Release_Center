@@ -11,6 +11,8 @@ cd rust
 cargo run --locked --release -- --demo
 ```
 
+Trên Mac cũng có thể chạy `bash tool/amc_macos.sh` **từ thư mục gốc**. Lệnh build một gói `.app` ký ad hoc trong thư mục mới ở `rust/target/` và chạy chế độ mẫu. Dùng `bash tool/amc_macos.sh --measure` để ghi hai lượt đo, hai bảng Markdown và 16 ảnh vào thư mục riêng. Đây là gói thử trên máy phát triển. Chưa ký Developer ID hay công chứng để phát hành.
+
 Bỏ `--demo` để mở thư mục thật hoặc đăng nhập. Bản mẫu dùng dữ liệu giả lập về giá và ổ đĩa, không đọc hồ sơ thật. Chỉ chạy lệnh release của dự án bạn tin tưởng. Script chạy trong thư mục dự án và phải hỗ trợ chế độ không tương tác. Các công cụ ngoài như git, bash, dart và fastlane cần có trong PATH cho tác vụ liên quan. Chỉ chạy các công cụ khi đã cấu hình môi trường phù hợp.
 
 ## So sánh giao diện và hiệu năng
@@ -22,7 +24,7 @@ cargo run --locked --release -- --benchmark amc-times.json
 cargo run --locked --release -- --benchmark amc-settled.json --settled
 ```
 
-Dùng thư mục ảnh trống, tên JSON mới. Để cửa sổ hiện cho đến khi ứng dụng tự thoát. Bài đo dùng dữ liệu mẫu. Cần kiểm tra `complete` và 165 phần tử `samples`. `redrawUs` tính đến lúc bắt đầu xử lý redraw, `handledUs` tính đến khi ứng dụng nhận lại sự kiện vẽ. Cả hai đều tính từ lúc gửi thông điệp Rust. Không đo thời gian từ chuột vật lý tới màn hình. Bài `--settled` chờ thêm trước khi bấm widget để kiểm tra cửa sổ đã chuẩn bị sau khi đã ổn định ở trang giá 1,2 giây. Trường `widgetPrepared` cho biết cửa sổ đã được yêu cầu tạo trước lúc bấm. Thêm `--no-default-features` trước `--` để so sánh khi chỉ dùng CPU.
+Dùng thư mục ảnh trống, tên JSON mới. Để cửa sổ hiện cho đến khi ứng dụng tự thoát. Bài đo dùng dữ liệu mẫu. Cần kiểm tra `complete` và 165 phần tử `samples`. `redrawUs` tính đến lúc bắt đầu xử lý redraw, `handledUs` tính đến khi ứng dụng nhận lại sự kiện vẽ. Cả hai đều tính từ lúc gửi thông điệp Rust. Không đo thời gian từ chuột vật lý tới màn hình. Bài `--settled` chờ thêm trước khi bấm widget để kiểm tra cửa sổ đã chuẩn bị sau khi đã ổn định ở trang giá 1,2 giây. Trường `widgetPrepared` cho biết cửa sổ đã được yêu cầu tạo trước lúc bấm. Thêm `--no-default-features` trước `--` để so sánh khi chỉ dùng CPU. Bản build riêng cho CPU dùng màu nền trung bình trên các khung lớn để giảm chi phí vẽ. Bản mặc định giữ nền chuyển màu. Dùng [tiện ích đối chiếu](../tool/amc_audit/README.md) để đọc JSON và tạo trang so sánh ảnh.
 
 Dữ liệu công việc, trạng thái repo, các mục ghim, trạng thái mở rộng thanh bên và cấu hình xem trước mặt kính nằm trong `amc-rust/studio.sqlite3` thuộc thư mục dữ liệu cục bộ của người dùng. Phiên AMC chỉ giữ trong RAM. Biến `AMC_API_BASE_URL` dành cho máy chủ thử nghiệm tin cậy. Mặc định dùng máy chủ AMC. Tránh gửi thông tin thật khi thử nghiệm.
 
