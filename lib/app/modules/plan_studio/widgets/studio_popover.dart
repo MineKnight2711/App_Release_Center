@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/studio_surfaces.dart';
 import '../theme/studio_tokens.dart';
 
 /// Global rect of [context]'s render box, used to anchor a popover.
@@ -8,8 +9,8 @@ Rect? rectOf(BuildContext context) {
   return box.localToGlobal(Offset.zero) & box.size;
 }
 
-/// A light popover below [anchor] (above when there is no room), or centered
-/// without one. Dismissed by clicking outside or Esc.
+/// A theme-matched popover below [anchor] (above when there is no room), or
+/// centered without one. Dismissed by clicking outside or Esc.
 Future<T?> showStudioPopover<T>(
   BuildContext context, {
   required WidgetBuilder builder,
@@ -19,23 +20,16 @@ Future<T?> showStudioPopover<T>(
   context: context,
   barrierDismissible: true,
   barrierLabel: 'Đóng',
-  barrierColor: Colors.black.withValues(alpha: 0.08),
+  barrierColor: Colors.black.withValues(alpha: 0.14),
   transitionDuration: const Duration(milliseconds: 140),
   pageBuilder: (context, _, _) {
-    final scheme = Theme.of(context).colorScheme;
+    final tokens = StudioTokens.of(context);
     return CustomSingleChildLayout(
       delegate: _PopoverLayout(anchor),
       child: SizedBox(
         width: width,
-        child: Material(
-          color: scheme.surfaceContainerHigh,
-          elevation: 10,
-          shadowColor: Colors.black54,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(StudioTokens.panelRadius),
-            side: BorderSide(color: scheme.outlineVariant),
-          ),
-          clipBehavior: Clip.antiAlias,
+        child: StudioOverlaySurface(
+          radius: tokens.radiusPanel,
           child: SingleChildScrollView(child: Builder(builder: builder)),
         ),
       ),

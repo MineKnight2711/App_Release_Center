@@ -392,10 +392,7 @@ class LocalPlanRepository implements PlanRepository {
   int _endOrder(List<WorkItem> all, WorkItem item) =>
       all
           .where(
-            (i) =>
-                i.id != item.id &&
-                i.projectId == item.projectId &&
-                i.status == item.status,
+            (i) => i.id != item.id && i.status == item.status && !i.archived,
           )
           .fold<int>(
             -1,
@@ -420,13 +417,7 @@ class LocalPlanRepository implements PlanRepository {
         if (beforeId == id) return;
         final previous = item.status;
         final column = all
-            .where(
-              (e) =>
-                  e.id != id &&
-                  e.projectId == item.projectId &&
-                  e.status == status &&
-                  !e.archived,
-            )
+            .where((e) => e.id != id && e.status == status && !e.archived)
             .toList();
         var index = beforeId == null
             ? column.length
@@ -439,14 +430,17 @@ class LocalPlanRepository implements PlanRepository {
         _validate(all);
         for (var n = 0; n < column.length; n++) {
           final entry = column[n];
-          if (entry.order != n || entry.id == id) {
+          if (entry.id == id) {
             entry.order = n;
             _touch(
               entry,
-              entry.id == id && previous != status
+              previous != status
                   ? '${previous.label} → ${status.label}'
                   : 'Sắp xếp vị trí',
             );
+            await _write(tx, entry);
+          } else if (entry.order != n) {
+            entry.order = n;
             await _write(tx, entry);
           }
         }

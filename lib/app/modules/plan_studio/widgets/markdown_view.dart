@@ -44,8 +44,8 @@ class MarkdownView extends StatelessWidget {
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: tokens.column,
-                borderRadius: BorderRadius.circular(StudioTokens.chipRadius),
+                color: tokens.inputWell,
+                borderRadius: BorderRadius.circular(tokens.radiusChip),
                 border: Border.all(color: tokens.line),
               ),
               child: Text(code.join('\n'), style: mono),

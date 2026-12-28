@@ -286,4 +286,40 @@ void main() {
       );
     },
   );
+
+  test(
+    'cross-project reorder persists globally without touching bystander revision',
+    () async {
+      final other = await repository.ensureProject('${directory.path}/other');
+      final a = await create(type: WorkType.plan);
+      final b = await repository.save(
+        WorkItem(
+          id: 'ticket-other',
+          projectId: other.id,
+          title: 'Other project task',
+          type: WorkType.task,
+          status: WorkStatus.backlog,
+        ),
+      );
+      final aRevisionBefore = a.revision;
+      final aActivityBefore = a.activity.length;
+
+      // Move b (project B) before a (project A) in the same status column.
+      await repository.move(
+        b.id,
+        b.revision,
+        WorkStatus.backlog,
+        beforeId: a.id,
+      );
+      await repository.close();
+      repository = await LocalPlanRepository.open(
+        path: '${directory.path}/studio.sqlite',
+      );
+      final all = await repository.items();
+      expect(all.map((i) => i.id), [b.id, a.id]);
+      expect(all.first.activity.last['text'], 'Sắp xếp vị trí');
+      expect(all.last.revision, aRevisionBefore);
+      expect(all.last.activity.length, aActivityBefore);
+    },
+  );
 }

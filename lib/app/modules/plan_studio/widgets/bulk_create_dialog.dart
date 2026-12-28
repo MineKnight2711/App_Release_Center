@@ -24,11 +24,18 @@ Future<List<WorkItem>?> showBulkCreateDialog(
   BuildContext context, {
   required String projectId,
   required List<WorkItem> items,
+  List<StudioProject> projects = const [],
   WorkStatus status = WorkStatus.backlog,
+  String initialText = '',
 }) => showDialog<List<WorkItem>>(
   context: context,
-  builder: (_) =>
-      BulkCreateDialog(projectId: projectId, items: items, status: status),
+  builder: (_) => BulkCreateDialog(
+    projectId: projectId,
+    projects: projects,
+    items: items,
+    status: status,
+    initialText: initialText,
+  ),
 );
 
 /// The tasks [lines] describe, repeated titles dropped. A line's own deadline
@@ -72,33 +79,44 @@ class BulkCreateDialog extends StatefulWidget {
     super.key,
     required this.projectId,
     required this.items,
+    this.projects = const [],
     this.status = WorkStatus.backlog,
+    this.initialText = '',
   });
   final String projectId;
+  final List<StudioProject> projects;
 
-  /// The project's tickets: plans to attach to and titles already on the board.
+  /// All tickets (or the project's tickets): plans to attach to and existing titles.
   final List<WorkItem> items;
   final WorkStatus status;
+  final String initialText;
+
   @override
   State<BulkCreateDialog> createState() => _BulkCreateDialogState();
 }
 
 class _BulkCreateDialogState extends State<BulkCreateDialog> {
-  final input = BulkAddController();
+  late final input = BulkAddController(text: widget.initialText);
+  late String selectedProjectId = widget.projectId;
   late WorkStatus status = bulkStatuses.contains(widget.status)
       ? widget.status
       : WorkStatus.backlog;
   String? planId;
   bool inheritDue = false;
-  late final plans = widget.items
+
+  List<WorkItem> get _scopedItems =>
+      widget.items.where((i) => i.projectId == selectedProjectId).toList();
+
+  List<WorkItem> get _plans => _scopedItems
       .where((i) => i.type == WorkType.plan && !i.archived)
       .toList();
-  late final existing = {
-    for (final i in widget.items)
+
+  Map<String, String> get _existing => {
+    for (final i in _scopedItems)
       if (!i.archived) i.title.toLowerCase(): i.code,
   };
 
-  WorkItem? get plan => plans.where((p) => p.id == planId).firstOrNull;
+  WorkItem? get plan => _plans.where((p) => p.id == planId).firstOrNull;
 
   @override
   void dispose() {
@@ -114,7 +132,7 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
       context,
       bulkDrafts(
         lines,
-        projectId: widget.projectId,
+        projectId: selectedProjectId,
         status: status,
         plan: plan,
         inheritDue: inheritDue,
@@ -131,10 +149,14 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
     final count = lines.where((l) => !l.duplicate).length;
     final repeats = lines.length - count;
     final over = count > bulkAddLimit;
+    final plans = _plans;
+    final existing = _existing;
     final plan = this.plan;
+
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): _submit,
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): _submit,
       },
       child: AlertDialog(
         title: const Text('Tạo task hàng loạt'),
@@ -144,6 +166,34 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.projects.length > 1) ...[
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('bulk-project'),
+                  initialValue: selectedProjectId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Dự án',
+                    isDense: true,
+                    prefixIcon: Icon(Icons.folder_outlined, size: 18),
+                  ),
+                  items: [
+                    for (final p in widget.projects)
+                      DropdownMenuItem(
+                        value: p.id,
+                        child: Text(p.name, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: (id) {
+                    if (id == null) return;
+                    setState(() {
+                      selectedProjectId = id;
+                      planId = null;
+                      inheritDue = false;
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 key: const ValueKey('bulk-input'),
                 controller: input,
@@ -159,7 +209,6 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
                       'Thiết kế màn đăng nhập !p1 #mobile\n'
                       '➡️ 🔴 Cao – Sửa lỗi chụp CCCD trên iOS ^t6\n'
                       '⏳ Chờ phản hồi – Đối tác nghiệm thu luồng BHXH',
-                  border: OutlineInputBorder(),
                 ),
               ),
               const SizedBox(height: 12),
@@ -172,7 +221,6 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
                       decoration: const InputDecoration(
                         labelText: 'Cột',
                         isDense: true,
-                        border: OutlineInputBorder(),
                       ),
                       items: [
                         for (final s in bulkStatuses)
@@ -190,7 +238,6 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
                       decoration: const InputDecoration(
                         labelText: 'Thuộc plan',
                         isDense: true,
-                        border: OutlineInputBorder(),
                       ),
                       items: [
                         const DropdownMenuItem(
@@ -235,14 +282,26 @@ class _BulkCreateDialogState extends State<BulkCreateDialog> {
               if (lines.isNotEmpty)
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 220),
-                  child: ListView.builder(
-                    key: const ValueKey('bulk-preview'),
-                    shrinkWrap: true,
-                    itemCount: lines.length,
-                    itemBuilder: (_, n) => _PreviewRow(
-                      index: n,
-                      line: lines[n],
-                      existing: existing[lines[n].parsed.title.toLowerCase()],
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tokens.inputWell,
+                      borderRadius: BorderRadius.circular(tokens.radiusCard),
+                      border: Border.all(color: tokens.line),
+                    ),
+                    child: ListView.builder(
+                      key: const ValueKey('bulk-preview'),
+                      shrinkWrap: true,
+                      itemCount: lines.length,
+                      itemBuilder: (_, n) => _PreviewRow(
+                        index: n,
+                        line: lines[n],
+                        existing: existing[lines[n].parsed.title.toLowerCase()],
+                      ),
                     ),
                   ),
                 ),

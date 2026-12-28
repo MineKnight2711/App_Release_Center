@@ -327,23 +327,20 @@ class _Pill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final fg = selected ? scheme.primary : scheme.onSurface;
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    final fg = selected ? palette.accent : palette.textPrimary;
     final pill = Material(
-      color: selected
-          ? scheme.primary.withValues(alpha: 0.14)
-          : Colors.transparent,
+      color: selected ? palette.accentSoft : Colors.transparent,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(StudioTokens.chipRadius),
+        borderRadius: BorderRadius.circular(tokens.radiusChip),
         side: BorderSide(
-          color: selected
-              ? scheme.primary.withValues(alpha: 0.5)
-              : scheme.outlineVariant,
+          color: selected ? palette.accentBorder : tokens.line,
         ),
       ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(StudioTokens.chipRadius),
+        borderRadius: BorderRadius.circular(tokens.radiusChip),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
           child: Row(

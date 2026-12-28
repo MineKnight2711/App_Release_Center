@@ -130,27 +130,46 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('all-projects board labels cards and still offers move', (
-    tester,
-  ) async {
-    final repository = TwoProjects();
-    await mount(tester, PlanStudioView(repository: repository));
-    expect(find.textContaining('MPS-004 · Mobile App'), findsOneWidget);
-    await tester.tap(
-      find.byKey(const ValueKey('ticket-note')),
-      buttons: kSecondaryButton,
-    );
-    await tester.pumpAndSettle();
-    // Read-only here: no status or deadline actions, but moving works.
-    expect(find.text('Đặt hạn…'), findsNothing);
-    await tester.tap(find.text('Chuyển sang dự án…'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('move-to-web')));
-    await tester.pump();
-    await tester.tap(find.text('Chuyển'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('MPS-007 · Note · Web Admin'), findsOneWidget);
-  });
+  testWidgets(
+    'all-projects board labels cards, supports drag & actions, and moves projects',
+    (tester) async {
+      final repository = TwoProjects();
+      await mount(tester, PlanStudioView(repository: repository));
+      expect(find.textContaining('MPS-004 · Mobile App'), findsOneWidget);
+
+      // Drag & drop works directly in All Projects view (Trello-style).
+      final from = tester.getCenter(find.byKey(const ValueKey('ticket-note')));
+      final readyCol = tester.getRect(
+        find.byKey(const ValueKey('column-ready')),
+      );
+      final drag = await tester.startGesture(from);
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pump();
+      await drag.moveTo(Offset(readyCol.center.dx, readyCol.bottom - 70));
+      await tester.pump(const Duration(milliseconds: 200));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(
+        repository.rows.firstWhere((i) => i.id == 'note').status,
+        WorkStatus.ready,
+      );
+
+      // Context menu offers full status, deadline AND move-to-project actions.
+      await tester.tap(
+        find.byKey(const ValueKey('ticket-note')),
+        buttons: kSecondaryButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Đặt hạn…'), findsOneWidget);
+      await tester.tap(find.text('Chuyển sang dự án…'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('move-to-web')));
+      await tester.pump();
+      await tester.tap(find.text('Chuyển'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('MPS-007 · Note · Web Admin'), findsOneWidget);
+    },
+  );
 
   testWidgets('editor moves a task and warns it leaves its plan', (
     tester,

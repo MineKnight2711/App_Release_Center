@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/quick_add_parser.dart';
+import '../theme/studio_surfaces.dart';
 import '../theme/studio_tokens.dart';
 
 class PaletteEntry {
@@ -92,14 +93,8 @@ class _PaletteState extends State<_Palette> {
       alignment: const Alignment(0, -0.55),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 600, maxHeight: 460),
-        child: Material(
-          color: theme.colorScheme.surfaceContainerHigh,
-          elevation: 12,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(StudioTokens.panelRadius),
-            side: BorderSide(color: theme.colorScheme.outlineVariant),
-          ),
-          clipBehavior: Clip.antiAlias,
+        child: StudioOverlaySurface(
+          radius: tokens.radiusPanel,
           child: CallbackShortcuts(
             bindings: {
               const SingleActivator(LogicalKeyboardKey.arrowDown): () =>
@@ -160,11 +155,11 @@ class _PaletteState extends State<_Palette> {
                                 ),
                                 decoration: BoxDecoration(
                                   color: active
-                                      ? theme.colorScheme.primary.withValues(
-                                          alpha: 0.14,
-                                        )
+                                      ? tokens.palette.accentSoft
                                       : null,
-                                  borderRadius: BorderRadius.circular(8),
+                                  borderRadius: BorderRadius.circular(
+                                    tokens.radiusControl,
+                                  ),
                                 ),
                                 child: Row(
                                   children: [
@@ -172,7 +167,7 @@ class _PaletteState extends State<_Palette> {
                                       e.icon,
                                       size: 18,
                                       color: active
-                                          ? theme.colorScheme.primary
+                                          ? tokens.palette.accent
                                           : tokens.muted,
                                     ),
                                     const SizedBox(width: 12),
@@ -243,15 +238,20 @@ class KeyCap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final tokens = StudioTokens.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       decoration: BoxDecoration(
+        color: tokens.inputWell,
         borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
+        border: Border.all(color: tokens.line),
       ),
       child: Text(
         label,
-        style: theme.textTheme.bodySmall?.copyWith(fontSize: 11),
+        style: theme.textTheme.bodySmall?.copyWith(
+          fontSize: 11,
+          color: tokens.muted,
+        ),
       ),
     );
   }

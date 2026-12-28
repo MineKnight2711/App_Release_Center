@@ -7,6 +7,7 @@ import '../models/plan_reminder.dart';
 import '../models/work_item.dart';
 import '../repositories/local_plan_repository.dart';
 import '../services/plan_studio_runtime.dart';
+import '../theme/studio_tokens.dart';
 import 'deadline_picker.dart';
 import 'due_field.dart';
 
@@ -161,6 +162,8 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
         .toList();
     final active = current.where((r) => r.active).length;
     final scheme = Theme.of(context).colorScheme;
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     final due = item.dueAtUtc == null ? null : DateTime.parse(item.dueAtUtc!);
     final previewAt =
         mode == ScheduleMode.at || mode == ScheduleMode.repeat && customStart
@@ -172,9 +175,9 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
       margin: const EdgeInsets.symmetric(vertical: 16),
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: scheme.outlineVariant),
+        color: tokens.columnFill,
+        borderRadius: BorderRadius.circular(tokens.radiusPanel),
+        border: Border.all(color: tokens.line),
       ),
       child: Material(
         color: Colors.transparent,
@@ -185,7 +188,7 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
               children: [
                 Icon(
                   Icons.notifications_active_outlined,
-                  color: scheme.primary,
+                  color: palette.accent,
                 ),
                 const SizedBox(width: 10),
                 const Expanded(
@@ -196,7 +199,7 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
                 ),
                 Text(
                   '$active/3 lịch',
-                  style: TextStyle(color: scheme.onSurfaceVariant),
+                  style: TextStyle(color: tokens.muted),
                 ),
               ],
             ),
@@ -215,12 +218,20 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
                   ScheduleMode.repeat: 'Lặp định kỳ',
                 }.entries)
                   ChoiceChip(
-                    selectedColor: scheme.primaryContainer,
-                    checkmarkColor: scheme.onPrimaryContainer,
+                    selectedColor: palette.accentSoft,
+                    checkmarkColor: palette.accent,
+                    side: BorderSide(
+                      color: mode == entry.key
+                          ? palette.accentBorder
+                          : tokens.line,
+                    ),
                     labelStyle: TextStyle(
                       color: mode == entry.key
-                          ? scheme.onPrimaryContainer
-                          : scheme.onSurfaceVariant,
+                          ? palette.accent
+                          : tokens.muted,
+                      fontWeight: mode == entry.key
+                          ? FontWeight.w700
+                          : FontWeight.w500,
                     ),
                     label: Text(entry.value),
                     selected: mode == entry.key,
@@ -331,12 +342,16 @@ class _ReminderScheduleEditorState extends State<ReminderScheduleEditor> {
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: scheme.primaryContainer,
-                  borderRadius: BorderRadius.circular(10),
+                  color: palette.accentSoft,
+                  borderRadius: BorderRadius.circular(tokens.radiusControl),
+                  border: Border.all(color: palette.accentBorder),
                 ),
                 child: Text(
                   '${mode == ScheduleMode.repeat ? 'Lần đầu' : 'Sẽ nhắc'}: ${studioDate(previewAt)}${mode == ScheduleMode.repeat && minutes != null ? ' · sau đó mỗi ${reminderDuration(minutes!)}' : ''}',
-                  style: TextStyle(color: scheme.onPrimaryContainer),
+                  style: TextStyle(
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             if (mode == ScheduleMode.repeat)

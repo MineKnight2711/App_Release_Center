@@ -11,7 +11,9 @@ import '../models/work_item.dart';
 import '../repositories/plan_repository.dart';
 import '../repositories/local_plan_repository.dart';
 import '../services/deadline.dart';
+import '../theme/studio_surfaces.dart';
 import '../theme/studio_tokens.dart';
+import '../../../theme/cyber_theme.dart';
 import '../widgets/due_field.dart';
 import '../widgets/label_editor.dart';
 import '../widgets/markdown_view.dart';
@@ -29,21 +31,33 @@ Future<void> showTicketEditor(
   context: context,
   barrierDismissible: false,
   barrierLabel: 'Chi tiết ticket',
+  barrierColor: Colors.black.withValues(
+    alpha: (AppCyberTheme.activePalette.scrimAlpha * 0.72).clamp(0.18, 0.58),
+  ),
   transitionDuration: const Duration(milliseconds: 180),
   pageBuilder: (context, _, _) {
     final width = MediaQuery.sizeOf(context).width;
+    final tokens = StudioTokens.of(context);
+    final isDrawer = width >= 760;
     return Align(
       alignment: Alignment.centerRight,
       child: SizedBox(
-        width: width < 760
+        width: !isDrawer
             ? double.infinity
             : width >= 1280
             ? 1000
             : 760,
-        child: TicketEditor(
-          repository: repository,
-          item: item,
-          compose: compose,
+        child: StudioOverlaySurface(
+          borderRadius: isDrawer
+              ? BorderRadius.horizontal(
+                  left: Radius.circular(tokens.radiusPanel),
+                )
+              : BorderRadius.zero,
+          child: TicketEditor(
+            repository: repository,
+            item: item,
+            compose: compose,
+          ),
         ),
       ),
     );
@@ -436,17 +450,40 @@ class _TicketEditorState extends State<TicketEditor>
                 editor.flush,
           },
           child: Scaffold(
+            backgroundColor: tokens.palette.isGlass
+                ? Colors.transparent
+                : tokens.palette.panelStrong,
             appBar: AppBar(
               automaticallyImplyLeading: false,
+              backgroundColor: tokens.palette.isGlass
+                  ? Colors.transparent
+                  : tokens.palette.panel,
+              shape: Border(bottom: BorderSide(color: tokens.line)),
               titleSpacing: 20,
               title: Row(
                 children: [
-                  Icon(
-                    workTypeIcon(item.type),
-                    size: 18,
-                    color: tokens.status(item.status),
+                  Container(
+                    width: 26,
+                    height: 26,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: tokens.workTypeColor(item.type).withValues(
+                        alpha: tokens.palette.isDark ? 0.18 : 0.12,
+                      ),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: tokens.workTypeColor(item.type).withValues(
+                          alpha: 0.4,
+                        ),
+                      ),
+                    ),
+                    child: Icon(
+                      workTypeIcon(item.type),
+                      size: 15,
+                      color: tokens.workTypeColor(item.type),
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 9),
                   Flexible(
                     child: Text(
                       '${item.code} · ${workTypeLabels[item.type]}',
@@ -545,14 +582,20 @@ class _TicketEditorState extends State<TicketEditor>
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
-                    color: theme.colorScheme.errorContainer,
+                    decoration: BoxDecoration(
+                      color: tokens.palette.dangerSoft,
+                      border: Border(
+                        bottom: BorderSide(color: tokens.palette.dangerBorder),
+                      ),
+                    ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         SelectableText(
                           editor.error!,
                           style: TextStyle(
-                            color: theme.colorScheme.onErrorContainer,
+                            color: tokens.palette.danger,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                         if (editor.dirty && !editor.saving && !disabled)
@@ -635,7 +678,9 @@ class _TicketEditorState extends State<TicketEditor>
             Container(
               width: 290,
               decoration: BoxDecoration(
-                color: tokens.column.withValues(alpha: 0.55),
+                color: tokens.columnFill.withValues(
+                  alpha: tokens.palette.isGlass ? 0.45 : 0.72,
+                ),
                 border: Border(left: BorderSide(color: tokens.line)),
               ),
               child: ListView(
@@ -654,7 +699,10 @@ class _TicketEditorState extends State<TicketEditor>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(StudioTokens.cardRadius),
+              color: tokens.columnFill.withValues(
+                alpha: tokens.palette.isGlass ? 0.45 : 0.72,
+              ),
+              borderRadius: BorderRadius.circular(tokens.radiusCard),
               border: Border.all(color: tokens.line),
             ),
             child: Column(children: rail),
@@ -755,7 +803,8 @@ class _TicketEditorState extends State<TicketEditor>
           constraints: const BoxConstraints(minHeight: 90),
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(StudioTokens.cardRadius),
+            color: tokens.inputWell,
+            borderRadius: BorderRadius.circular(tokens.radiusCard),
             border: Border.all(color: tokens.line),
           ),
           child: item.body.trim().isEmpty
@@ -966,8 +1015,8 @@ class _TicketEditorState extends State<TicketEditor>
             margin: const EdgeInsets.symmetric(vertical: 5),
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             decoration: BoxDecoration(
-              color: tokens.column,
-              borderRadius: BorderRadius.circular(StudioTokens.cardRadius),
+              color: tokens.inputWell,
+              borderRadius: BorderRadius.circular(tokens.radiusCard),
               border: Border.all(color: tokens.line),
             ),
             child: Column(

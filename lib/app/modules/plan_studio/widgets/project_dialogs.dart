@@ -180,11 +180,9 @@ class _MoveDialogState extends State<_MoveDialog> {
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 300),
                 child: Material(
-                  color: Colors.transparent,
+                  color: tokens.inputWell,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(
-                      StudioTokens.cardRadius,
-                    ),
+                    borderRadius: BorderRadius.circular(tokens.radiusCard),
                     side: BorderSide(color: tokens.line),
                   ),
                   clipBehavior: Clip.antiAlias,
@@ -196,13 +194,15 @@ class _MoveDialogState extends State<_MoveDialog> {
                           key: ValueKey('move-to-${p.id}'),
                           dense: true,
                           selected: target == p.id,
-                          selectedTileColor: theme.colorScheme.primary
-                              .withValues(alpha: 0.12),
+                          selectedTileColor: tokens.palette.accentSoft,
                           leading: Icon(
                             target == p.id
                                 ? Icons.radio_button_checked
                                 : Icons.radio_button_unchecked,
                             size: 20,
+                            color: target == p.id
+                                ? tokens.palette.accent
+                                : tokens.muted,
                           ),
                           title: Text(p.name),
                           subtitle: Text(

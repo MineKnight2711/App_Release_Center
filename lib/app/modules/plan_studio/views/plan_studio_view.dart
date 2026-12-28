@@ -2,20 +2,25 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/controllers/home_controller.dart';
 import 'package:app_management_center/app/l10n/app_l10n.dart';
-import 'package:get/get.dart';
-import '../../analytics/feature_analytics_service.dart';
+import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
+import '../../analytics/feature_analytics_service.dart';
 import '../controllers/plan_board_controller.dart';
 import '../models/work_item.dart';
 import '../repositories/local_plan_repository.dart';
 import '../repositories/plan_repository.dart';
+import '../services/bulk_add_parser.dart';
 import '../services/deadline.dart';
-import '../services/quick_add_parser.dart';
+import '../services/plan_studio_runtime.dart';
+import '../theme/studio_surfaces.dart';
 import '../theme/studio_tokens.dart';
 import '../widgets/bulk_create_dialog.dart';
 import '../widgets/deadline_picker.dart';
@@ -24,9 +29,8 @@ import '../widgets/project_dialogs.dart';
 import '../widgets/quick_add_field.dart';
 import '../widgets/studio_palette.dart';
 import '../widgets/studio_popover.dart';
-import 'ticket_editor.dart';
-import '../services/plan_studio_runtime.dart';
 import 'reminder_settings_view.dart';
+import 'ticket_editor.dart';
 import 'today_view.dart';
 
 Future<void> showPlanStudio(
@@ -78,6 +82,7 @@ class PlanStudioView extends StatefulWidget {
   final PlanRepository? repository;
   final bool embedded;
   final VoidCallback? onClose;
+
   @override
   State<PlanStudioView> createState() => _PlanStudioViewState();
 }
@@ -85,15 +90,25 @@ class PlanStudioView extends StatefulWidget {
 class _PlanStudioViewState extends State<PlanStudioView> {
   static const _collapsedKey = 'plan_studio.collapsed_columns';
   PlanBoardController? board;
-  String? projectId, initError, label, priority;
+  String? projectId, lastCreateProjectId, initError, label, priority;
   String query = '';
   WorkType? type;
   DueFilter? dueFilter;
   BoardSort sort = BoardSort.manual;
   bool archived = false, onlyBlocked = false;
   Set<String> collapsed = {};
+
   final search = TextEditingController();
   final searchFocus = FocusNode();
+  final quickCapture = QuickAddController();
+  final quickCaptureFocus = FocusNode();
+  WorkType quickCaptureType = WorkType.task;
+  WorkStatus quickCaptureStatus = WorkStatus.backlog;
+  String? quickCapturePriority;
+  DuePick? quickCaptureDue;
+  String? quickCaptureProjectId;
+  bool quickCaptureBusy = false;
+
   final scroll = ScrollController();
   final viewport = GlobalKey();
   final dragPosition = ValueNotifier<Offset?>(null);
@@ -110,6 +125,8 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         feature: AnalyticsFeature.planCreate,
       );
     }
+    quickCapture.addListener(_quickCaptureChanged);
+    quickCaptureFocus.addListener(_quickCaptureChanged);
     _init();
     _loadCollapsed();
     clockTicker = Timer.periodic(const Duration(minutes: 1), (_) {
@@ -122,6 +139,10 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         unawaited(_applyShellOpenRequest(shell));
       });
     }
+  }
+
+  void _quickCaptureChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _applyShellOpenRequest(AppShellController shell) async {
@@ -148,6 +169,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         projectId = (await repository.ensureProject(
           widget.initialProjectPath!,
         )).id;
+        lastCreateProjectId = projectId;
       }
       final controller = PlanBoardController(
         repository,
@@ -189,14 +211,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     } catch (_) {}
   }
 
-  String _columnKey(WorkStatus status) => '${projectId ?? '*'}|${status.name}';
-
-  void _toggleColumn(WorkStatus status) {
-    final key = _columnKey(status);
-    setState(
-      () =>
-          collapsed.contains(key) ? collapsed.remove(key) : collapsed.add(key),
-    );
+  void _persistCollapsed() {
     unawaited(() async {
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -205,20 +220,59 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     }());
   }
 
+  String _columnKey(WorkStatus status) => '${projectId ?? '*'}|${status.name}';
+
+  void _toggleColumn(WorkStatus status) {
+    final key = _columnKey(status);
+    setState(
+      () => collapsed.contains(key) ? collapsed.remove(key) : collapsed.add(key),
+    );
+    _persistCollapsed();
+  }
+
+  void _toggleEmptyColumns(List<WorkItem> visibleItems) {
+    final emptyStatuses = [
+      for (final s in WorkStatus.values)
+        if (!visibleItems.any((i) => i.status == s)) s,
+    ];
+    final anyCollapsed = WorkStatus.values.any(
+      (s) => collapsed.contains(_columnKey(s)),
+    );
+    setState(() {
+      if (anyCollapsed) {
+        for (final s in WorkStatus.values) {
+          collapsed.remove(_columnKey(s));
+        }
+      } else {
+        for (final s in emptyStatuses) {
+          collapsed.add(_columnKey(s));
+        }
+      }
+    });
+    _persistCollapsed();
+  }
+
   void _dragChanged() {
     ticker?.cancel();
     if (dragPosition.value != null) {
-      ticker = Timer.periodic(const Duration(milliseconds: 30), (_) {
+      ticker = Timer.periodic(const Duration(milliseconds: 24), (_) {
         final box = viewport.currentContext?.findRenderObject() as RenderBox?;
         if (box == null || dragPosition.value == null || !scroll.hasClients) {
           return;
         }
         final local = box.globalToLocal(dragPosition.value!);
-        final delta = local.dx < 65
-            ? -16.0
-            : local.dx > box.size.width - 65
-            ? 16.0
-            : 0.0;
+        const zone = 76.0;
+        double delta = 0;
+        if (local.dx < zone) {
+          final strength = ((zone - local.dx) / zone).clamp(0.25, 1.0);
+          delta = -18.0 * strength;
+        } else if (local.dx > box.size.width - zone) {
+          final strength = ((local.dx - (box.size.width - zone)) / zone).clamp(
+            0.25,
+            1.0,
+          );
+          delta = 18.0 * strength;
+        }
         if (delta != 0) {
           scroll.jumpTo(
             (scroll.offset + delta).clamp(0, scroll.position.maxScrollExtent),
@@ -237,6 +291,10 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     scroll.dispose();
     search.dispose();
     searchFocus.dispose();
+    quickCapture.removeListener(_quickCaptureChanged);
+    quickCapture.dispose();
+    quickCaptureFocus.removeListener(_quickCaptureChanged);
+    quickCaptureFocus.dispose();
     changes?.cancel();
     clockTicker?.cancel();
     board?.dispose();
@@ -272,21 +330,65 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         r.offsetMinutes!,
   };
 
+  /// Smart default project so users can create tickets in 1 step even when
+  /// viewing "Tất cả dự án". Priority order:
+  /// 1) explicitly selected board project, 2) explicit override,
+  /// 3) last created-in project, 4) active AMC Home project, 5) first project.
+  String? _resolveTargetProjectId(
+    PlanBoardController board, {
+    String? overrideId,
+  }) {
+    final ids = {for (final proj in board.projects) proj.id};
+    if (overrideId != null && ids.contains(overrideId)) return overrideId;
+    if (projectId != null && ids.contains(projectId)) return projectId;
+    if (lastCreateProjectId != null && ids.contains(lastCreateProjectId)) {
+      return lastCreateProjectId;
+    }
+    if (Get.isRegistered<HomeController>()) {
+      final homePath = Get.find<HomeController>().project.value?.path;
+      if (homePath != null && homePath.isNotEmpty) {
+        final norm = p.normalize(p.absolute(homePath)).toLowerCase();
+        final match = board.projects
+            .where((proj) => p.normalize(proj.path).toLowerCase() == norm)
+            .firstOrNull;
+        if (match != null) return match.id;
+      }
+    }
+    return board.projects.firstOrNull?.id;
+  }
+
   /// Saves a new ticket; blocked needs its reason before the first commit.
   Future<WorkItem?> _insert(
     String title,
     WorkType type,
     WorkStatus status, {
+    String? targetProjectId,
     DuePick? due,
     String? priority,
     List<String> labels = const [],
+    String blockedReason = '',
     AnalyticsSource source = AnalyticsSource.module,
   }) async {
-    if (projectId == null) {
-      _message('Chọn một dự án trước khi tạo ticket.');
-      return null;
+    final resolvedId = _resolveTargetProjectId(
+      board!,
+      overrideId: targetProjectId,
+    );
+    if (resolvedId == null) {
+      final linked = await _linkFolder();
+      if (linked == null || !mounted) return null;
+      return _insert(
+        title,
+        type,
+        status,
+        targetProjectId: linked.id,
+        due: due,
+        priority: priority,
+        labels: labels,
+        blockedReason: blockedReason,
+        source: source,
+      );
     }
-    final project = board!.projects.firstWhere((p) => p.id == projectId);
+    final project = board!.projects.firstWhere((p) => p.id == resolvedId);
     final item = WorkItem(
       id: const Uuid().v4(),
       projectId: project.id,
@@ -295,12 +397,13 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       status: status,
       priority: priority ?? 'P2',
       labels: labels,
+      blockedReason: blockedReason,
       draft: type == WorkType.plan
           ? {'context': '${project.name}\n${project.path}'}
           : {},
     );
     if (due?.at != null) setDue(item, due!.at, allDay: due.allDay);
-    if (status == WorkStatus.blocked) {
+    if (status == WorkStatus.blocked && item.blockedReason.trim().isEmpty) {
       final reason = await _textDialog(
         'Lý do bị chặn',
         'Điều gì cần giải quyết để tiếp tục?',
@@ -309,6 +412,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       item.blockedReason = reason;
     }
     final saved = await board!.create(item, source: source);
+    lastCreateProjectId = project.id;
     if (due != null && due.offsets.isNotEmpty) {
       final errors = await board!.commit(
         () => addDueReminders(board!.repository, saved, due.offsets),
@@ -318,24 +422,104 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     return saved;
   }
 
+  /// 1-step focus into the always-ready Quick-Capture bar (zero popups!).
+  void _focusQuickCapture({
+    WorkType initialType = WorkType.task,
+    WorkStatus? status,
+  }) {
+    if (archived) return;
+    setState(() {
+      quickCaptureType = initialType;
+      if (status != null) quickCaptureStatus = status;
+    });
+    quickCaptureFocus.requestFocus();
+  }
+
+  Future<void> _submitQuickCapture({bool openAfter = false}) async {
+    final board = this.board;
+    if (board == null || quickCaptureBusy || archived) return;
+
+    // Multi-line paste -> seamlessly offer/create bulk batch!
+    final raw = quickCapture.text;
+    if (raw.contains('\n')) {
+      final bulkLines = parseBulkAdd(raw, DateTime.now());
+      final uniqueCount = bulkLines.where((l) => !l.duplicate).length;
+      if (uniqueCount > 1) {
+        quickCapture.clear();
+        await _bulkCreate(status: quickCaptureStatus, initialText: raw);
+        return;
+      }
+    }
+
+    final parsed = quickCapture.parsed;
+    if (parsed.title.isEmpty) return;
+
+    setState(() => quickCaptureBusy = true);
+    try {
+      final due =
+          quickCaptureDue ??
+          (parsed.due == null
+              ? null
+              : DuePick(parsed.due, allDay: parsed.allDay));
+      final saved = await _insert(
+        parsed.title,
+        quickCaptureType,
+        quickCaptureStatus,
+        targetProjectId: quickCaptureProjectId,
+        due: due,
+        priority: parsed.priority ?? quickCapturePriority,
+        labels: parsed.labels,
+        source: AnalyticsSource.quickAdd,
+      );
+      if (saved != null && mounted) {
+        quickCapture.clear();
+        quickCaptureDue = null;
+        quickCapturePriority = null;
+        // Make sure target column is visible if it was collapsed
+        collapsed.remove(_columnKey(saved.status));
+        if (openAfter || saved.type == WorkType.plan) {
+          await _open(saved, compose: saved.type == WorkType.plan);
+        } else {
+          quickCaptureFocus.requestFocus();
+        }
+      }
+    } catch (e) {
+      _message('$e');
+    } finally {
+      if (mounted) setState(() => quickCaptureBusy = false);
+    }
+  }
+
+  /// Full modal create dialog (kept for explicit detailed creation / AI plan).
   Future<void> _create({
     WorkType initialType = WorkType.task,
     WorkStatus status = WorkStatus.backlog,
   }) => _run(() async {
-    if (projectId == null) {
-      _message('Chọn một dự án trước khi tạo ticket.');
-      return;
+    final defaultProjectId = _resolveTargetProjectId(board!);
+    if (defaultProjectId == null) {
+      final linked = await _linkFolder();
+      if (linked == null || !mounted) return;
+      setState(() {
+        projectId = linked.id;
+        lastCreateProjectId = linked.id;
+      });
     }
+    if (!mounted) return;
     final result = await showDialog<_NewTicket>(
       context: context,
-      builder: (_) =>
-          _CreateTicketDialog(type: initialType, reminders: _reminders),
+      builder: (_) => _CreateTicketDialog(
+        type: initialType,
+        reminders: _reminders,
+        projects: projectId == null ? board!.projects : const [],
+        initialProjectId: _resolveTargetProjectId(board!),
+      ),
     );
     if (result == null) return;
     final saved = await _insert(
       result.title,
       result.type,
       status,
+      targetProjectId: result.projectId,
       due: result.due,
       priority: result.priority,
       labels: result.labels,
@@ -347,41 +531,59 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     }
   });
 
-  Future<void> _quickAdd(QuickAdd parsed, WorkStatus status) async {
+  Future<void> _quickAdd(QuickCreateDraft draft, WorkStatus status) async {
     try {
-      await _insert(
-        parsed.title,
-        WorkType.task,
+      final due =
+          draft.due ??
+          (draft.parsed.due == null
+              ? null
+              : DuePick(draft.parsed.due, allDay: draft.parsed.allDay));
+      final saved = await _insert(
+        draft.parsed.title,
+        draft.type,
         status,
+        targetProjectId: draft.projectId,
         source: AnalyticsSource.quickAdd,
-        priority: parsed.priority,
-        labels: parsed.labels,
-        due: parsed.due == null
-            ? null
-            : DuePick(parsed.due, allDay: parsed.allDay),
+        priority: draft.parsed.priority ?? draft.priority,
+        labels: draft.parsed.labels,
+        blockedReason: draft.blockedReason,
+        due: due,
       );
+      if (saved != null &&
+          mounted &&
+          (draft.openAfter || saved.type == WorkType.plan)) {
+        await _open(saved, compose: saved.type == WorkType.plan);
+      }
     } catch (e) {
       _message('$e');
     }
   }
 
-  Future<void> _bulkCreate({WorkStatus status = WorkStatus.backlog}) =>
-      _run(() async {
-        final projectId = this.projectId;
-        if (projectId == null) {
-          _message('Chọn một dự án trước khi tạo ticket.');
-          return;
-        }
-        final drafts = await showBulkCreateDialog(
-          context,
-          projectId: projectId,
-          items: board!.items.where((i) => i.projectId == projectId).toList(),
-          status: status,
-        );
-        if (drafts == null || drafts.isEmpty) return;
-        final created = await board!.createMany(drafts);
-        _message('Đã tạo ${created.length} task.');
-      });
+  Future<void> _bulkCreate({
+    WorkStatus status = WorkStatus.backlog,
+    String initialText = '',
+  }) => _run(() async {
+    var targetProjectId = _resolveTargetProjectId(board!);
+    if (targetProjectId == null) {
+      final linked = await _linkFolder();
+      if (linked == null || !mounted) return;
+      targetProjectId = linked.id;
+      setState(() => lastCreateProjectId = linked.id);
+    }
+    if (!mounted) return;
+    final drafts = await showBulkCreateDialog(
+      context,
+      projectId: targetProjectId,
+      projects: projectId == null ? board!.projects : const [],
+      items: board!.items,
+      status: status,
+      initialText: initialText,
+    );
+    if (drafts == null || drafts.isEmpty) return;
+    final created = await board!.createMany(drafts);
+    if (created.isNotEmpty) lastCreateProjectId = created.first.projectId;
+    _message('Đã tạo ${created.length} task.');
+  });
 
   Future<void> _setDue(WorkItem item, Rect? anchor) => _run(() async {
     final pick = await showDeadlinePicker(
@@ -441,7 +643,12 @@ class _PlanStudioViewState extends State<PlanStudioView> {
 
   Future<void> _addProject() => _run(() async {
     final project = await _linkFolder();
-    if (project != null && mounted) setState(() => projectId = project.id);
+    if (project != null && mounted) {
+      setState(() {
+        projectId = project.id;
+        lastCreateProjectId = project.id;
+      });
+    }
   });
 
   Future<void> _renameProject() => _run(() async {
@@ -558,8 +765,9 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         _message('Đã nhập $added ticket.');
       }
     } else if (action == 'markdown') {
-      if (projectId == null) {
-        _message('Chọn dự án trước khi nhập plan.');
+      final targetProject = _resolveTargetProjectId(board!);
+      if (targetProject == null) {
+        _message('Thêm dự án trước khi nhập plan.');
         return;
       }
       final file = await openFile(
@@ -571,7 +779,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       final body = await file.readAsString();
       final item = WorkItem(
         id: const Uuid().v4(),
-        projectId: projectId!,
+        projectId: targetProject,
         title: file.name,
         type: WorkType.plan,
         body: body,
@@ -623,13 +831,13 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         board.projects.where((p) => p.id == id).firstOrNull?.name ?? '';
     showStudioPalette(context, [
       PaletteEntry(
-        icon: Icons.add,
+        icon: Icons.add_rounded,
         title: 'Tạo task',
         shortcut: 'N',
-        run: () => _create(),
+        run: () => _focusQuickCapture(initialType: WorkType.task),
       ),
       PaletteEntry(
-        icon: Icons.playlist_add,
+        icon: Icons.playlist_add_rounded,
         title: 'Tạo task hàng loạt',
         shortcut: 'Shift+N',
         run: () => _bulkCreate(),
@@ -637,10 +845,10 @@ class _PlanStudioViewState extends State<PlanStudioView> {
       PaletteEntry(
         icon: Icons.sticky_note_2_outlined,
         title: 'Tạo note',
-        run: () => _create(initialType: WorkType.note),
+        run: () => _focusQuickCapture(initialType: WorkType.note),
       ),
       PaletteEntry(
-        icon: Icons.auto_awesome,
+        icon: Icons.auto_awesome_outlined,
         title: 'Tạo plan bằng AI',
         run: () => _create(initialType: WorkType.plan),
       ),
@@ -656,17 +864,17 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         run: () => setState(() => dueFilter = DueFilter.overdue),
       ),
       PaletteEntry(
-        icon: Icons.schedule,
+        icon: Icons.schedule_rounded,
         title: 'Lọc: đến hạn 7 ngày tới',
         run: () => setState(() => dueFilter = DueFilter.week),
       ),
       PaletteEntry(
-        icon: Icons.block,
+        icon: Icons.block_rounded,
         title: 'Lọc: bị chặn',
         run: () => setState(() => onlyBlocked = true),
       ),
       PaletteEntry(
-        icon: Icons.swap_vert,
+        icon: Icons.swap_vert_rounded,
         title: 'Sắp theo hạn',
         run: () => setState(() => sort = BoardSort.due),
       ),
@@ -751,7 +959,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         if (keys.isShiftPressed) {
           _bulkCreate();
         } else {
-          _create();
+          _focusQuickCapture(initialType: WorkType.task);
         }
         return KeyEventResult.handled;
     }
@@ -759,36 +967,46 @@ class _PlanStudioViewState extends State<PlanStudioView> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: board == null
-          ? Center(
-              child: initError == null
-                  ? const CircularProgressIndicator()
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Không mở được kho Plan Studio:\n$initError',
-                          textAlign: TextAlign.center,
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.activePalette;
+    return Scaffold(
+      backgroundColor: widget.embedded ? Colors.transparent : palette.base,
+      body: SafeArea(
+        top: !widget.embedded,
+        bottom: !widget.embedded,
+        child: board == null
+            ? Center(
+                child: initError == null
+                    ? const CircularProgressIndicator()
+                    : StudioSurface(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Không mở được kho Plan Studio:\n$initError',
+                              textAlign: TextAlign.center,
+                            ),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: _init,
+                              child: const Text('Thử lại'),
+                            ),
+                          ],
                         ),
-                        TextButton(
-                          onPressed: _init,
-                          child: const Text('Thử lại'),
-                        ),
-                      ],
-                    ),
-            )
-          : Focus(
-              autofocus: true,
-              onKeyEvent: _key,
-              child: AnimatedBuilder(
-                animation: board!,
-                builder: (context, _) => _content(),
+                      ),
+              )
+            : Focus(
+                autofocus: true,
+                onKeyEvent: _key,
+                child: AnimatedBuilder(
+                  animation: board!,
+                  builder: (context, _) => _content(),
+                ),
               ),
-            ),
-    ),
-  );
+      ),
+    );
+  }
 
   List<WorkItem> _sorted(List<WorkItem> items) {
     int rank(String p) => ['P0', 'P1', 'P2', 'P3'].indexOf(p);
@@ -813,7 +1031,9 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     final board = this.board!;
     final scheme = Theme.of(context).colorScheme;
     final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     final now = DateTime.now();
+
     final inProject = board.items
         .where((i) => projectId == null || i.projectId == projectId)
         .toList();
@@ -833,6 +1053,7 @@ class _PlanStudioViewState extends State<PlanStudioView> {
                   .contains(q),
         )
         .toList();
+
     final filtering =
         query.isNotEmpty ||
         label != null ||
@@ -840,9 +1061,11 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         priority != null ||
         dueFilter != null ||
         onlyBlocked;
-    final reorder = !filtering && sort == BoardSort.manual;
-    final canMove =
-        projectId != null && !archived && !board.writing && !board.loading;
+
+    // Drag & drop + quick-create work in both single-project and All Projects!
+    final canMove = !archived && !board.writing && !board.loading;
+    final reorder = sort == BoardSort.manual && canMove;
+
     final overdue = open
         .where((i) => dueState(i, now) == DueState.overdue)
         .length;
@@ -851,141 +1074,205 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         .length;
     final blocked = open.where((i) => i.status == WorkStatus.blocked).length;
     final labels = {for (final i in open) ...i.labels}.toList()..sort();
+    final anyCollapsed = WorkStatus.values.any(
+      (s) => collapsed.contains(_columnKey(s)),
+    );
+    final emptyColumnCount = WorkStatus.values
+        .where((s) => !filtered.any((i) => i.status == s))
+        .length;
+    final defaultCreateProjectId = _resolveTargetProjectId(board);
+    final hPad = widget.embedded ? 14.0 : 18.0;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _toolbar(
-          board,
-          dueSoon:
-              overdue +
-              open.where((i) => dueState(i, now) == DueState.today).length,
-        ),
-        SizedBox(
-          height: 2,
-          child: board.writing || board.loading
-              ? const LinearProgressIndicator(minHeight: 2)
-              : null,
-        ),
-        if (runtime != null) _runtimeBanner(scheme),
+        // 1. Unified Command Header
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
-          child: Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (overdue > 0 || dueFilter == DueFilter.overdue)
-                _Pill(
-                  key: const ValueKey('health-overdue'),
-                  icon: Icons.warning_amber_rounded,
-                  text: '$overdue quá hạn',
-                  tone: tokens.due(DueState.overdue),
-                  selected: dueFilter == DueFilter.overdue,
-                  onTap: () => setState(
-                    () => dueFilter = dueFilter == DueFilter.overdue
-                        ? null
-                        : DueFilter.overdue,
-                  ),
-                ),
-              if (week > 0 || dueFilter == DueFilter.week)
-                _Pill(
-                  key: const ValueKey('health-week'),
-                  icon: Icons.schedule,
-                  text: '$week đến hạn 7 ngày',
-                  tone: tokens.due(DueState.today),
-                  selected: dueFilter == DueFilter.week,
-                  onTap: () => setState(
-                    () => dueFilter = dueFilter == DueFilter.week
-                        ? null
-                        : DueFilter.week,
-                  ),
-                ),
-              if (blocked > 0 || onlyBlocked)
-                _Pill(
-                  key: const ValueKey('health-blocked'),
-                  icon: Icons.block,
-                  text: '$blocked bị chặn',
-                  tone: tokens.tone(tokens.status(WorkStatus.blocked)),
-                  selected: onlyBlocked,
-                  onTap: () => setState(() => onlyBlocked = !onlyBlocked),
-                ),
-              if (overdue + week + blocked > 0 ||
-                  dueFilter != null ||
-                  onlyBlocked)
-                Container(
-                  width: 1,
-                  height: 20,
-                  margin: const EdgeInsets.symmetric(horizontal: 6),
-                  color: tokens.line,
-                ),
-              _FilterMenu<WorkType>(
-                label: 'Loại',
-                value: type,
-                options: workTypeLabels,
-                onChanged: (v) => setState(() => type = v),
-              ),
-              _FilterMenu<String>(
-                label: 'Ưu tiên',
-                value: priority,
-                options: const {'P0': 'P0', 'P1': 'P1', 'P2': 'P2', 'P3': 'P3'},
-                onChanged: (v) => setState(() => priority = v),
-              ),
-              _FilterMenu<String>(
-                label: 'Nhãn',
-                value: label,
-                options: {for (final l in labels) l: l},
-                empty: 'Chưa có nhãn nào',
-                onChanged: (v) => setState(() => label = v),
-              ),
-              _FilterMenu<DueFilter>(
-                label: 'Hạn',
-                value: dueFilter,
-                options: {for (final f in DueFilter.values) f: f.label},
-                onChanged: (v) => setState(() => dueFilter = v),
-              ),
-              _FilterMenu<BoardSort>(
-                label: 'Sắp',
-                value: sort,
-                options: {for (final s in BoardSort.values) s: s.label},
-                clearable: false,
-                icon: Icons.swap_vert,
-                onChanged: (v) => setState(() => sort = v!),
-              ),
-              _Pill(
-                icon: Icons.inventory_2_outlined,
-                text: 'Lưu trữ',
-                selected: archived,
-                onTap: () => setState(() => archived = !archived),
-              ),
-              if (filtering)
-                TextButton(
-                  onPressed: _clearFilters,
-                  child: const Text('Xóa lọc'),
-                ),
-              Padding(
-                padding: const EdgeInsets.only(left: 6),
-                child: Text(
-                  projectId == null
-                      ? 'Chọn một dự án để tạo và kéo thả ticket.'
-                      : archived
-                      ? 'Đang xem lưu trữ · mở ticket để khôi phục.'
-                      : reorder
-                      ? ''
-                      : 'Đang lọc/sắp · kéo chỉ để đổi cột.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
-            ],
+          padding: EdgeInsets.fromLTRB(hPad, widget.embedded ? 10 : 8, hPad, 0),
+          child: _toolbar(
+            board,
+            totalVisible: filtered.length,
+            dueSoon:
+                overdue +
+                open.where((i) => dueState(i, now) == DueState.today).length,
           ),
         ),
+
+        // Subtle writing/loading progress bar
+        SizedBox(
+          height: 3,
+          child: board.writing || board.loading
+              ? Padding(
+                  padding: EdgeInsets.symmetric(horizontal: hPad + 4),
+                  child: const LinearProgressIndicator(minHeight: 2),
+                )
+              : null,
+        ),
+
+        // Runtime banner (only on Windows or on genuine errors)
+        if (runtime != null) _runtimeBanner(scheme, hPad),
+
+        // 2. Always-ready 1-step Quick-Capture Bar (zero popups!)
+        if (!archived)
+          Padding(
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 0),
+            child: _quickCaptureBar(
+              board,
+              defaultProjectId: defaultCreateProjectId,
+            ),
+          ),
+
+        // 3. Compact Health + Filter + Board Controls Strip
+        Padding(
+          padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 10),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (constraints.maxWidth < 1040) ...[
+                  _TypeQuickFilter(
+                    value: type,
+                    onChanged: (v) => setState(() => type = v),
+                  ),
+                  _stripDivider(tokens),
+                ],
+                if (overdue > 0 || dueFilter == DueFilter.overdue)
+                  _Pill(
+                    key: const ValueKey('health-overdue'),
+                    icon: Icons.warning_amber_rounded,
+                    text: '$overdue quá hạn',
+                    tone: tokens.due(DueState.overdue),
+                    selected: dueFilter == DueFilter.overdue,
+                    onTap: () => setState(
+                      () => dueFilter = dueFilter == DueFilter.overdue
+                          ? null
+                          : DueFilter.overdue,
+                    ),
+                  ),
+                if (week > 0 || dueFilter == DueFilter.week)
+                  _Pill(
+                    key: const ValueKey('health-week'),
+                    icon: Icons.schedule_rounded,
+                    text: '$week đến hạn 7 ngày',
+                    tone: tokens.due(DueState.today),
+                    selected: dueFilter == DueFilter.week,
+                    onTap: () => setState(
+                      () => dueFilter = dueFilter == DueFilter.week
+                          ? null
+                          : DueFilter.week,
+                    ),
+                  ),
+                if (blocked > 0 || onlyBlocked)
+                  _Pill(
+                    key: const ValueKey('health-blocked'),
+                    icon: Icons.block_rounded,
+                    text: '$blocked bị chặn',
+                    tone: tokens.tone(tokens.status(WorkStatus.blocked)),
+                    selected: onlyBlocked,
+                    onTap: () => setState(() => onlyBlocked = !onlyBlocked),
+                  ),
+                if (overdue + week + blocked > 0 ||
+                    dueFilter != null ||
+                    onlyBlocked)
+                  _stripDivider(tokens),
+                _FilterMenu<String>(
+                  label: 'Ưu tiên',
+                  value: priority,
+                  options: const {
+                    'P0': 'P0 · Khẩn cấp',
+                    'P1': 'P1 · Cao',
+                    'P2': 'P2 · Bình thường',
+                    'P3': 'P3 · Thấp',
+                  },
+                  onChanged: (v) => setState(() => priority = v),
+                ),
+                _FilterMenu<String>(
+                  label: 'Nhãn',
+                  value: label,
+                  options: {for (final l in labels) l: '#$l'},
+                  empty: 'Chưa có nhãn nào',
+                  onChanged: (v) => setState(() => label = v),
+                ),
+                _FilterMenu<DueFilter>(
+                  label: 'Hạn',
+                  value: dueFilter,
+                  options: {for (final f in DueFilter.values) f: f.label},
+                  onChanged: (v) => setState(() => dueFilter = v),
+                ),
+                _FilterMenu<BoardSort>(
+                  label: 'Sắp',
+                  value: sort,
+                  options: {for (final s in BoardSort.values) s: s.label},
+                  clearable: false,
+                  icon: Icons.swap_vert_rounded,
+                  onChanged: (v) => setState(() => sort = v!),
+                ),
+                _Pill(
+                  icon: Icons.inventory_2_outlined,
+                  text: 'Lưu trữ',
+                  selected: archived,
+                  onTap: () => setState(() => archived = !archived),
+                ),
+                if (anyCollapsed || emptyColumnCount > 0)
+                  _Pill(
+                    icon: anyCollapsed
+                        ? Icons.unfold_more_rounded
+                        : Icons.compress_rounded,
+                    text: anyCollapsed
+                        ? 'Mở tất cả cột'
+                        : 'Gọn $emptyColumnCount cột trống',
+                    onTap: () => _toggleEmptyColumns(filtered),
+                  ),
+                if (filtering)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                    ),
+                    onPressed: _clearFilters,
+                    icon: const Icon(Icons.filter_alt_off_outlined, size: 15),
+                    label: const Text('Xóa lọc'),
+                  ),
+                if (archived)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      'Đang xem lưu trữ · mở thẻ để khôi phục',
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: palette.textMuted),
+                    ),
+                  )
+                else if (sort != BoardSort.manual)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Text(
+                      'Đang sắp ${sort.label.toLowerCase()} · kéo để đổi cột',
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: palette.textMuted),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+
         if (board.error != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 8),
             child: SelectableText(
               board.error!,
               style: TextStyle(color: scheme.error),
             ),
           ),
+
+        // 4. Trello-style Kanban Board
         Expanded(
           child: SizedBox(
             key: viewport,
@@ -995,13 +1282,13 @@ class _PlanStudioViewState extends State<PlanStudioView> {
               child: SingleChildScrollView(
                 controller: scroll,
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 16),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final status in WorkStatus.values)
                       Padding(
-                        padding: const EdgeInsets.only(right: 10),
+                        padding: const EdgeInsets.only(right: 12),
                         child: KanbanColumn(
                           status: status,
                           items: _sorted(
@@ -1009,6 +1296,11 @@ class _PlanStudioViewState extends State<PlanStudioView> {
                           ),
                           all: board.items,
                           reminders: board.reminders,
+                          projects: board.projects,
+                          defaultProjectId: defaultCreateProjectId,
+                          showProjectPicker:
+                              projectId == null && board.projects.length > 1,
+                          remindersEnabled: _reminders,
                           collapsed: collapsed.contains(_columnKey(status)),
                           onToggleCollapse: () => _toggleColumn(status),
                           onOpen: (i) => _open(i),
@@ -1028,11 +1320,11 @@ class _PlanStudioViewState extends State<PlanStudioView> {
                               ? () => _create(status: status)
                               : null,
                           onQuickAdd: canMove
-                              ? (parsed) => _quickAdd(parsed, status)
+                              ? (draft) => _quickAdd(draft, status)
                               : null,
                           dragPosition: dragPosition,
                           enabled: canMove,
-                          reorder: reorder && canMove,
+                          reorder: reorder,
                         ),
                       ),
                   ],
@@ -1045,62 +1337,479 @@ class _PlanStudioViewState extends State<PlanStudioView> {
     );
   }
 
-  Widget _runtimeBanner(ColorScheme scheme) => ListenableBuilder(
+  Widget _stripDivider(StudioTokens tokens) => Container(
+    width: 1,
+    height: 18,
+    margin: const EdgeInsets.symmetric(horizontal: 4),
+    color: tokens.line,
+  );
+
+  /// Always-ready 1-step Quick-Capture Bar: click or press N -> type -> Enter!
+  Widget _quickCaptureBar(
+    PlanBoardController board, {
+    required String? defaultProjectId,
+  }) {
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    final theme = Theme.of(context);
+
+    if (board.projects.isEmpty) {
+      return StudioSurface(
+        radius: tokens.radiusControl,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        enableBlur: false,
+        child: Row(
+          children: [
+            Icon(
+              Icons.create_new_folder_outlined,
+              size: 17,
+              color: palette.accent,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Chưa có thư mục dự án nào — gắn 1 dự án để bắt đầu tạo & kéo thả task.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: palette.textMuted,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: _addProject,
+              icon: const Icon(Icons.add_rounded, size: 16),
+              label: const Text('Thêm dự án'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final parsed = quickCapture.parsed;
+    final hasText = quickCapture.text.trim().isNotEmpty;
+    final multiLineCount = quickCapture.text.contains('\n')
+        ? parseBulkAdd(
+            quickCapture.text,
+            DateTime.now(),
+          ).where((l) => !l.duplicate).length
+        : 0;
+    final effectiveProjectId = quickCaptureProjectId ?? defaultProjectId;
+    final targetProject = board.projects
+        .where((p) => p.id == effectiveProjectId)
+        .firstOrNull;
+    final typeColor = tokens.workTypeColor(quickCaptureType);
+    final statusColor = tokens.status(quickCaptureStatus);
+    final priorityColor = quickCapturePriority == null
+        ? null
+        : tokens.priority(quickCapturePriority!);
+    final isFocused = quickCaptureFocus.hasFocus;
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          quickCapture.clear();
+          quickCaptureFocus.unfocus();
+        },
+        const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            _submitQuickCapture(openAfter: true),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
+            _submitQuickCapture(openAfter: true),
+      },
+      child: StudioSurface(
+        radius: tokens.radiusControl + 2,
+        active: isFocused,
+        accentColor: typeColor,
+        enableBlur: false,
+        fillOverride: palette.isGlass
+            ? AppCyberTheme.glassCardFill(palette)
+            : (palette.isClay
+                  ? palette.panelStrong
+                  : (palette.isDark ? palette.panelStrong : Colors.white)),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                // 1-click Type Switcher inside Quick-Capture
+                PopupMenuButton<WorkType>(
+                  tooltip: 'Đổi loại thẻ nhanh',
+                  onSelected: (t) {
+                    setState(() => quickCaptureType = t);
+                    quickCaptureFocus.requestFocus();
+                  },
+                  itemBuilder: (_) => [
+                    for (final t in const [
+                      WorkType.task,
+                      WorkType.note,
+                      WorkType.plan,
+                    ])
+                      CheckedPopupMenuItem(
+                        value: t,
+                        checked: quickCaptureType == t,
+                        child: Row(
+                          children: [
+                            Icon(
+                              workTypeIcon(t),
+                              size: 16,
+                              color: tokens.workTypeColor(t),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              t == WorkType.plan
+                                  ? 'Plan (AI)'
+                                  : workTypeLabels[t]!,
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: typeColor.withValues(
+                        alpha: palette.isDark ? 0.16 : 0.11,
+                      ),
+                      borderRadius: BorderRadius.circular(tokens.radiusChip),
+                      border: Border.all(
+                        color: typeColor.withValues(alpha: 0.42),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          workTypeIcon(quickCaptureType),
+                          size: 14,
+                          color: typeColor,
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          workTypeLabels[quickCaptureType]!,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: typeColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Icon(Icons.expand_more, size: 14, color: typeColor),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+
+                // Main 1-step input field
+                Expanded(
+                  child: TextField(
+                    key: const ValueKey('quick-capture'),
+                    controller: quickCapture,
+                    focusNode: quickCaptureFocus,
+                    enabled: !quickCaptureBusy && !board.writing,
+                    minLines: 1,
+                    maxLines: 3,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _submitQuickCapture(),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w500,
+                    ),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                      hintText:
+                          'Thêm nhanh ${workTypeLabels[quickCaptureType]!.toLowerCase()}… gõ rồi Enter  ($quickAddHint)',
+                      hintStyle: theme.textTheme.bodySmall?.copyWith(
+                        color: tokens.faint,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Compact inline 1-click selectors (shown cleanly without modals)
+                LayoutBuilder(
+                  builder: (context, _) {
+                    final wide = MediaQuery.sizeOf(context).width >= 820;
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (projectId == null &&
+                            board.projects.length > 1 &&
+                            (wide || isFocused || hasText)) ...[
+                          PopupMenuButton<String>(
+                            tooltip: 'Dự án lưu thẻ mới',
+                            onSelected: (id) {
+                              setState(() {
+                                quickCaptureProjectId = id;
+                                lastCreateProjectId = id;
+                              });
+                              quickCaptureFocus.requestFocus();
+                            },
+                            itemBuilder: (_) => [
+                              for (final p in board.projects)
+                                CheckedPopupMenuItem(
+                                  value: p.id,
+                                  checked: p.id == effectiveProjectId,
+                                  child: Text(
+                                    p.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                            ],
+                            child: _QuickMetaChip(
+                              icon: Icons.folder_outlined,
+                              label: targetProject?.name ?? 'Dự án',
+                              color: palette.accent,
+                              active: true,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        if (wide || isFocused || hasText) ...[
+                          PopupMenuButton<WorkStatus>(
+                            tooltip: 'Cột đích',
+                            onSelected: (s) {
+                              setState(() => quickCaptureStatus = s);
+                              quickCaptureFocus.requestFocus();
+                            },
+                            itemBuilder: (_) => [
+                              for (final s in WorkStatus.values)
+                                CheckedPopupMenuItem(
+                                  value: s,
+                                  checked: s == quickCaptureStatus,
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.circle,
+                                        size: 8,
+                                        color: tokens.status(s),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(s.label),
+                                    ],
+                                  ),
+                                ),
+                            ],
+                            child: _QuickMetaChip(
+                              icon: Icons.circle,
+                              iconSize: 8,
+                              label: quickCaptureStatus.label,
+                              color: statusColor,
+                              active: quickCaptureStatus != WorkStatus.backlog,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(
+                              tokens.radiusChip,
+                            ),
+                            onTap: () {
+                              setState(() {
+                                quickCapturePriority =
+                                    switch (quickCapturePriority) {
+                                      null => 'P1',
+                                      'P1' => 'P0',
+                                      'P0' => 'P3',
+                                      _ => null,
+                                    };
+                              });
+                              quickCaptureFocus.requestFocus();
+                            },
+                            child: Tooltip(
+                              message: 'Đổi ưu tiên nhanh (P2 → P1 → P0)',
+                              child: _QuickMetaChip(
+                                icon: Icons.flag_outlined,
+                                label: quickCapturePriority ?? 'P2',
+                                color: priorityColor ?? tokens.muted,
+                                active: quickCapturePriority != null,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Builder(
+                            builder: (btnCtx) => InkWell(
+                              borderRadius: BorderRadius.circular(
+                                tokens.radiusChip,
+                              ),
+                              onTap: () async {
+                                final draft = WorkItem(
+                                  id: '',
+                                  projectId: '',
+                                  title: '-',
+                                );
+                                if (quickCaptureDue?.at != null) {
+                                  setDue(
+                                    draft,
+                                    quickCaptureDue!.at,
+                                    allDay: quickCaptureDue!.allDay,
+                                  );
+                                }
+                                final pick = await showDeadlinePicker(
+                                  context,
+                                  draft,
+                                  anchor: rectOf(btnCtx),
+                                  reminders: _reminders,
+                                );
+                                if (pick != null && mounted) {
+                                  setState(
+                                    () => quickCaptureDue = pick.at == null
+                                        ? null
+                                        : pick,
+                                  );
+                                  quickCaptureFocus.requestFocus();
+                                }
+                              },
+                              child: Tooltip(
+                                message: 'Đặt hạn nhanh',
+                                child: _QuickMetaChip(
+                                  icon: Icons.event_outlined,
+                                  label: quickCaptureDue?.at == null
+                                      ? 'Hạn'
+                                      : dueDate(quickCaptureDue!.at!),
+                                  color: palette.warning,
+                                  active: quickCaptureDue?.at != null,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        SizedBox(
+                          height: 30,
+                          child: FilledButton(
+                            key: const ValueKey('quick-capture-submit'),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(0, 30),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              disabledBackgroundColor: tokens.inputWell,
+                              disabledForegroundColor: tokens.muted,
+                              textStyle: const TextStyle(
+                                fontSize: 11.8,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            onPressed:
+                                (parsed.title.isNotEmpty ||
+                                        multiLineCount > 1) &&
+                                    !quickCaptureBusy
+                                ? () => _submitQuickCapture()
+                                : null,
+                            child: multiLineCount > 1
+                                ? Text('Tạo $multiLineCount task')
+                                : const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text('Thêm'),
+                                      SizedBox(width: 4),
+                                      Icon(
+                                        Icons.keyboard_return_rounded,
+                                        size: 13,
+                                      ),
+                                    ],
+                                  ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ],
+            ),
+            if (parsed.hasProperties)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, left: 4),
+                child: QuickAddSummary(parsed),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _runtimeBanner(ColorScheme scheme, double hPad) => ListenableBuilder(
     listenable: runtime!,
     builder: (context, _) {
       final message =
           runtime!.error ??
           runtime!.scheduler?.error ??
           PlanStudioRuntime.startupError.value;
+      // On macOS/Linux, the Windows reminder popup daemon is intentionally not
+      // started — do not show a noisy "Nhắc hẹn chưa khởi động." banner.
+      if (message == null && !Platform.isWindows) {
+        return const SizedBox.shrink();
+      }
       if (message == null && runtime!.scheduler != null && !runtime!.paused) {
         return const SizedBox.shrink();
       }
       return Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-        child: Row(
-          children: [
-            Icon(
-              Icons.notifications_paused_outlined,
-              size: 16,
-              color: message == null ? scheme.onSurfaceVariant : scheme.error,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                message ??
-                    (runtime!.paused
-                        ? 'Nhắc hẹn đang tạm ngưng.'
-                        : 'Nhắc hẹn chưa khởi động.'),
-                style: TextStyle(
-                  color: message == null
-                      ? scheme.onSurfaceVariant
-                      : scheme.error,
+        padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 0),
+        child: StudioSurface(
+          radius: StudioTokens.of(context).radiusControl,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          enableBlur: false,
+          child: Row(
+            children: [
+              Icon(
+                Icons.notifications_paused_outlined,
+                size: 16,
+                color: message == null ? scheme.onSurfaceVariant : scheme.error,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message ??
+                      (runtime!.paused
+                          ? 'Nhắc hẹn đang tạm ngưng.'
+                          : 'Nhắc hẹn chưa khởi động.'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: message == null
+                        ? scheme.onSurfaceVariant
+                        : scheme.error,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     },
   );
 
-  Widget _toolbar(PlanBoardController board, {required int dueSoon}) {
+  Widget _toolbar(
+    PlanBoardController board, {
+    required int totalVisible,
+    required int dueSoon,
+  }) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     final project = board.projects.where((p) => p.id == projectId).firstOrNull;
+
     final picker = PopupMenuButton<String>(
       tooltip: 'Chọn dự án',
       enabled: !board.writing,
       onSelected: (v) => switch (v) {
         '+add' => _addProject(),
         '+rename' => _renameProject(),
-        _ => setState(() => projectId = v == '' ? null : v),
+        _ => setState(() {
+          projectId = v == '' ? null : v;
+          if (projectId != null) lastCreateProjectId = projectId;
+        }),
       },
       itemBuilder: (_) => [
         CheckedPopupMenuItem(
           value: '',
           checked: projectId == null,
-          child: const Text('Tất cả dự án'),
+          child: Text('Tất cả dự án (${board.projects.length})'),
         ),
         for (final p in board.projects)
           CheckedPopupMenuItem(
@@ -1133,30 +1842,52 @@ class _PlanStudioViewState extends State<PlanStudioView> {
         ),
       ],
       child: Container(
-        height: 34,
+        height: 36,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: scheme.outlineVariant),
+          color: (palette.isClay || palette.isGlass)
+              ? palette.panelStrong
+              : tokens.inputWell,
+          borderRadius: BorderRadius.circular(tokens.radiusControl),
+          border: Border.all(color: tokens.line),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.folder_outlined, size: 16, color: scheme.primary),
-            const SizedBox(width: 8),
+            Icon(Icons.folder_outlined, size: 15, color: palette.accent),
+            const SizedBox(width: 7),
             Flexible(
               child: Text(
                 project?.name ?? 'Tất cả dự án',
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelLarge,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            const SizedBox(width: 4),
-            const Icon(Icons.expand_more, size: 18),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+              decoration: BoxDecoration(
+                color: palette.accentSoft,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '$totalVisible',
+                style: AppCyberTheme.dataTextStyle(
+                  size: 10.2,
+                  color: palette.accent,
+                  weight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(Icons.expand_more, size: 17, color: tokens.muted),
           ],
         ),
       ),
     );
+
     final searchField = SizedBox(
       height: 36,
       child: CallbackShortcuts(
@@ -1172,66 +1903,128 @@ class _PlanStudioViewState extends State<PlanStudioView> {
           focusNode: searchFocus,
           onChanged: (v) => setState(() => query = v),
           onSubmitted: (_) => searchFocus.unfocus(),
+          style: theme.textTheme.bodyMedium,
           decoration: InputDecoration(
             isDense: true,
             filled: true,
-            fillColor: scheme.surfaceContainerLow,
+            fillColor: tokens.inputWell,
             hintText: 'Tìm ticket…',
-            prefixIcon: const Icon(Icons.search, size: 18),
+            prefixIcon: Icon(
+              Icons.search_rounded,
+              size: 17,
+              color: tokens.muted,
+            ),
             contentPadding: const EdgeInsets.symmetric(vertical: 8),
             border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(color: scheme.outlineVariant),
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              borderSide: BorderSide(color: tokens.line),
             ),
             enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: BorderSide(color: scheme.outlineVariant),
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              borderSide: BorderSide(color: tokens.line),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              borderSide: BorderSide(color: palette.accent, width: 1.2),
             ),
             suffixIcon: query.isEmpty
                 ? Padding(
-                    padding: const EdgeInsets.all(9),
+                    padding: const EdgeInsets.all(8),
                     child: Container(
-                      width: 18,
+                      width: 20,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: scheme.outlineVariant),
+                        border: Border.all(color: tokens.line),
                       ),
-                      child: Text('/', style: theme.textTheme.bodySmall),
+                      child: Text(
+                        '/',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontSize: 11,
+                          color: tokens.muted,
+                        ),
+                      ),
                     ),
                   )
                 : IconButton(
                     tooltip: 'Xóa tìm kiếm',
-                    iconSize: 16,
+                    iconSize: 15,
                     onPressed: () => setState(() {
                       search.clear();
                       query = '';
                     }),
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(Icons.close_rounded),
                   ),
           ),
         ),
       ),
     );
-    final today = board.repository is LocalPlanRepository
-        ? IconButton(
-            tooltip: 'Hôm nay',
-            onPressed: _openToday,
-            icon: Badge(
-              isLabelVisible: dueSoon > 0,
-              label: Text('$dueSoon'),
-              child: const Icon(Icons.today_outlined),
+
+    Widget? buildToday(bool showLabel) {
+      if (board.repository is! LocalPlanRepository) return null;
+      return Tooltip(
+        message: 'Hôm nay',
+        child: InkWell(
+          onTap: _openToday,
+          borderRadius: BorderRadius.circular(tokens.radiusControl),
+          child: Container(
+            height: 36,
+            padding: EdgeInsets.symmetric(horizontal: showLabel ? 10 : 9),
+            decoration: BoxDecoration(
+              color: dueSoon > 0
+                  ? palette.warningSoft
+                  : ((palette.isClay || palette.isGlass)
+                        ? palette.panelStrong
+                        : Colors.transparent),
+              borderRadius: BorderRadius.circular(tokens.radiusControl),
+              border: Border.all(
+                color: dueSoon > 0 ? palette.warningBorder : tokens.line,
+              ),
             ),
-          )
-        : null;
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Badge(
+                  isLabelVisible: dueSoon > 0,
+                  label: Text('$dueSoon'),
+                  child: Icon(
+                    Icons.today_outlined,
+                    size: 17,
+                    color: dueSoon > 0 ? palette.warning : palette.textPrimary,
+                  ),
+                ),
+                if (showLabel) ...[
+                  const SizedBox(width: 7),
+                  Text(
+                    'Hôm nay',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: dueSoon > 0
+                          ? palette.warning
+                          : palette.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     final create = _CreateButton(
-      onCreate: archived ? null : (t) => _create(initialType: t),
+      onCreate: archived
+          ? null
+          : (t) => t == WorkType.plan
+                ? _create(initialType: WorkType.plan)
+                : _focusQuickCapture(initialType: t),
+      onDetailedCreate: archived ? null : () => _create(),
       onBulk: archived ? null : _bulkCreate,
     );
+
     final more = PopupMenuButton<String>(
       tooltip: 'Backup và dữ liệu',
       onSelected: _menu,
-      icon: const Icon(Icons.more_horiz),
       itemBuilder: (_) => [
         const PopupMenuItem(
           enabled: false,
@@ -1274,56 +2067,109 @@ class _PlanStudioViewState extends State<PlanStudioView> {
           ),
         ],
       ],
-    );
-    final title = Text(
-      'Plan Studio',
-      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-    );
-    final back = !widget.embedded && Navigator.of(context).canPop()
-        ? const BackButton()
-        : const SizedBox(width: 12);
-    return Container(
-      decoration: BoxDecoration(
-        color: theme.appBarTheme.backgroundColor ?? scheme.surface,
-        border: Border(
-          bottom: BorderSide(color: StudioTokens.of(context).line),
+      child: Container(
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: (palette.isClay || palette.isGlass)
+              ? palette.panelStrong
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(tokens.radiusControl),
+          border: Border.all(color: tokens.line),
         ),
+        child: Icon(Icons.more_horiz, size: 18, color: palette.textMuted),
       ),
-      padding: const EdgeInsets.fromLTRB(4, 8, 12, 8),
+    );
+
+    final brand = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (!widget.embedded && Navigator.of(context).canPop())
+          const BackButton()
+        else
+          Container(
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: palette.accentSoft,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: palette.accentBorder),
+            ),
+            child: Icon(
+              Icons.view_kanban_rounded,
+              size: 17,
+              color: palette.accent,
+            ),
+          ),
+        const SizedBox(width: 9),
+        Text(
+          'Plan Studio',
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w800,
+            color: palette.textPrimary,
+          ),
+        ),
+      ],
+    );
+
+    return StudioSurface(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       child: LayoutBuilder(
         builder: (context, constraints) {
           if (constraints.maxWidth >= 900) {
+            final showTypeInline = constraints.maxWidth >= 1040;
+            final showTodayLabel = constraints.maxWidth >= 1160;
+            final todayBtn = buildToday(showTodayLabel);
             return Row(
               children: [
-                back,
-                title,
-                const SizedBox(width: 16),
+                brand,
+                const SizedBox(width: 14),
                 Flexible(child: picker),
+                if (showTypeInline) ...[
+                  const SizedBox(width: 10),
+                  _TypeQuickFilter(
+                    value: type,
+                    onChanged: (v) => setState(() => type = v),
+                  ),
+                ],
                 const Spacer(),
-                SizedBox(width: 280, child: searchField),
-                const SizedBox(width: 8),
-                ?today,
+                SizedBox(
+                  width: constraints.maxWidth >= 1200 ? 240 : 195,
+                  child: searchField,
+                ),
+                if (todayBtn != null) ...[
+                  const SizedBox(width: 8),
+                  todayBtn,
+                ],
                 const SizedBox(width: 8),
                 create,
+                const SizedBox(width: 6),
                 more,
               ],
             );
           }
+          final todayBtn = buildToday(false);
           return Column(
             children: [
               Row(
-                children: [back, title, const Spacer(), ?today, create, more],
+                children: [
+                  brand,
+                  const Spacer(),
+                  if (todayBtn != null) ...[todayBtn, const SizedBox(width: 6)],
+                  create,
+                  const SizedBox(width: 6),
+                  more,
+                ],
               ),
               const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.only(left: 8),
-                child: Row(
-                  children: [
-                    Flexible(child: picker),
-                    const SizedBox(width: 8),
-                    Expanded(child: searchField),
-                  ],
-                ),
+              Row(
+                children: [
+                  Flexible(child: picker),
+                  const SizedBox(width: 8),
+                  Expanded(child: searchField),
+                ],
               ),
             ],
           );
@@ -1333,101 +2179,325 @@ class _PlanStudioViewState extends State<PlanStudioView> {
   }
 }
 
-/// "+ Tạo task" with a menu for the other types and bulk create.
+/// 1-click segmented switcher for All / Plan / Task / Note.
+class _TypeQuickFilter extends StatelessWidget {
+  const _TypeQuickFilter({required this.value, required this.onChanged});
+  final WorkType? value;
+  final ValueChanged<WorkType?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: tokens.inputWell,
+        borderRadius: BorderRadius.circular(tokens.radiusControl),
+        border: Border.all(color: tokens.line),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final entry in const <(WorkType?, String, IconData?)>[
+            (null, 'Tất cả', null),
+            (WorkType.plan, 'Plan', Icons.layers_outlined),
+            (WorkType.task, 'Task', Icons.check_box_outline_blank),
+            (WorkType.note, 'Note', Icons.sticky_note_2_outlined),
+          ])
+            Builder(
+              builder: (context) {
+                final selected = value == entry.$1;
+                final tint = entry.$1 == null
+                    ? palette.accent
+                    : tokens.workTypeColor(entry.$1!);
+                return InkWell(
+                  borderRadius: BorderRadius.circular(tokens.radiusControl - 2),
+                  onTap: () => onChanged(entry.$1),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 130),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? tint.withValues(alpha: palette.isDark ? 0.22 : 0.14)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(
+                        tokens.radiusControl - 2,
+                      ),
+                      border: Border.all(
+                        color: selected
+                            ? tint.withValues(alpha: 0.5)
+                            : Colors.transparent,
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (entry.$3 != null) ...[
+                          Icon(
+                            entry.$3,
+                            size: 13,
+                            color: selected ? tint : tokens.muted,
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        Text(
+                          entry.$2,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 11.8,
+                            color: selected ? tint : tokens.muted,
+                            fontWeight: selected
+                                ? FontWeight.w700
+                                : FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickMetaChip extends StatelessWidget {
+  const _QuickMetaChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.active,
+    this.iconSize = 13,
+  });
+
+  final IconData icon;
+  final double iconSize;
+  final String label;
+  final Color color;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    final fg = active ? color : tokens.muted;
+    return Container(
+      height: 28,
+      padding: const EdgeInsets.symmetric(horizontal: 7),
+      decoration: BoxDecoration(
+        color: active
+            ? color.withValues(alpha: palette.isDark ? 0.16 : 0.10)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(tokens.radiusChip),
+        border: Border.all(
+          color: active ? color.withValues(alpha: 0.45) : tokens.line,
+          width: 0.85,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: iconSize, color: fg),
+          const SizedBox(width: 4),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 96),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontSize: 11,
+                color: fg,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Cohesive, theme-matched "+ Tạo task | ▾" split button with uniform height,
+/// radius, shadow, and hover response across all 7 AMC themes.
 class _CreateButton extends StatelessWidget {
-  const _CreateButton({required this.onCreate, required this.onBulk});
+  const _CreateButton({
+    required this.onCreate,
+    required this.onDetailedCreate,
+    required this.onBulk,
+  });
   final ValueChanged<WorkType>? onCreate;
+  final VoidCallback? onDetailedCreate;
   final VoidCallback? onBulk;
 
   @override
   Widget build(BuildContext context) {
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     final scheme = Theme.of(context).colorScheme;
     final enabled = onCreate != null;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Tooltip(
-          message: 'Tạo task (N)',
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              shape: const RoundedRectangleBorder(
-                borderRadius: BorderRadius.horizontal(left: Radius.circular(8)),
+
+    final bg = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.12)
+        : palette.isClay
+        ? (palette.isDark ? const Color(0xFF3B82F6) : palette.accent)
+        : palette.isGlass
+        ? const Color(0xFF0EA5E9)
+        : palette.isDark
+        ? palette.accent
+        : palette.textPrimary;
+    final fg = !enabled
+        ? scheme.onSurface.withValues(alpha: 0.38)
+        : (palette.isClay || palette.isGlass)
+        ? Colors.white
+        : palette.isDark
+        ? const Color(0xFF06131C)
+        : Colors.white;
+    final radius = BorderRadius.circular(tokens.radiusControl);
+
+    return Container(
+      height: 36,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: radius,
+        border: palette.isGlass && enabled
+            ? Border.all(color: Colors.white.withValues(alpha: 0.32), width: 1)
+            : null,
+        boxShadow: !enabled
+            ? const []
+            : palette.hasGlow
+            ? [
+                BoxShadow(
+                  color: palette.accent.withValues(alpha: 0.32),
+                  blurRadius: 14,
+                  spreadRadius: -3,
+                ),
+              ]
+            : (palette.isClay || palette.isGlass)
+            ? [
+                BoxShadow(
+                  color: palette.accent.withValues(alpha: 0.30),
+                  blurRadius: 12,
+                  spreadRadius: -3,
+                  offset: const Offset(0, 3),
+                ),
+              ]
+            : const [],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Tooltip(
+              message: 'Tạo task nhanh (N)',
+              child: InkWell(
+                onTap: enabled ? () => onCreate!(WorkType.task) : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.add_rounded, size: 17, color: fg),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Tạo task',
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.15,
+                          color: fg,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-            onPressed: enabled ? () => onCreate!(WorkType.task) : null,
-            icon: const Icon(Icons.add, size: 18),
-            label: const Text('Tạo task'),
-          ),
-        ),
-        const SizedBox(width: 1),
-        PopupMenuButton<Object>(
-          tooltip: 'Tạo loại khác',
-          enabled: enabled,
-          onSelected: (v) =>
-              v == _bulk ? onBulk?.call() : onCreate?.call(v as WorkType),
-          itemBuilder: (_) => const [
-            PopupMenuItem(
-              value: WorkType.task,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.check_box_outline_blank, size: 18),
-                title: Text('Task'),
-              ),
+            Container(
+              width: 1,
+              height: 20,
+              color: fg.withValues(alpha: 0.24),
             ),
-            PopupMenuItem(
-              value: WorkType.note,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.sticky_note_2_outlined, size: 18),
-                title: Text('Note'),
-              ),
-            ),
-            PopupMenuItem(
-              value: WorkType.plan,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.auto_awesome, size: 18),
-                title: Text('Plan bằng AI'),
-              ),
-            ),
-            PopupMenuDivider(),
-            PopupMenuItem(
-              value: _bulk,
-              child: ListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.playlist_add, size: 18),
-                title: Text('Tạo hàng loạt'),
-                trailing: Text('Shift+N'),
+            PopupMenuButton<Object>(
+              tooltip: 'Tạo loại khác',
+              enabled: enabled,
+              onSelected: (v) {
+                if (v == _bulk) {
+                  onBulk?.call();
+                } else if (v == _detailed) {
+                  onDetailedCreate?.call();
+                } else {
+                  onCreate?.call(v as WorkType);
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: WorkType.task,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.check_box_outline_blank, size: 18),
+                    title: Text('Task nhanh'),
+                    trailing: Text('N'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: WorkType.note,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.sticky_note_2_outlined, size: 18),
+                    title: Text('Note nhanh'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: WorkType.plan,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.auto_awesome_outlined, size: 18),
+                    title: Text('Plan bằng AI'),
+                  ),
+                ),
+                PopupMenuDivider(),
+                PopupMenuItem(
+                  value: _detailed,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.tune_rounded, size: 18),
+                    title: Text('Tạo với đầy đủ thuộc tính…'),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: _bulk,
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.playlist_add_rounded, size: 18),
+                    title: Text('Tạo hàng loạt'),
+                    trailing: Text('Shift+N'),
+                  ),
+                ),
+              ],
+              child: SizedBox(
+                width: 30,
+                height: 36,
+                child: Icon(Icons.expand_more, size: 18, color: fg),
               ),
             ),
           ],
-          child: Container(
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
-              color: enabled
-                  ? scheme.primary
-                  : scheme.onSurface.withValues(alpha: 0.12),
-              borderRadius: const BorderRadius.horizontal(
-                right: Radius.circular(8),
-              ),
-            ),
-            child: Icon(
-              Icons.expand_more,
-              size: 18,
-              color: enabled
-                  ? scheme.onPrimary
-                  : scheme.onSurface.withValues(alpha: 0.38),
-            ),
-          ),
         ),
-      ],
+      ),
     );
   }
 }
@@ -1453,36 +2523,44 @@ class _Pill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final fg = tone?.fg ?? (selected ? scheme.primary : scheme.onSurface);
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    final fg = tone?.fg ?? (selected ? palette.accent : palette.textPrimary);
     final bg = selected
-        ? (tone?.fg ?? scheme.primary).withValues(alpha: 0.16)
-        : tone?.bg ?? Colors.transparent;
+        ? (tone?.fg ?? palette.accent).withValues(
+            alpha: palette.isDark ? 0.18 : 0.12,
+          )
+        : tone?.bg ??
+              ((palette.isClay || palette.isGlass)
+                  ? palette.panelStrong.withValues(alpha: 0.72)
+                  : Colors.transparent);
     final border = selected
-        ? (tone?.fg ?? scheme.primary).withValues(alpha: 0.6)
-        : tone?.border ?? scheme.outlineVariant;
+        ? (tone?.fg ?? palette.accent).withValues(alpha: 0.58)
+        : tone?.border ?? tokens.line;
+
     return Material(
       color: bg,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(tokens.radiusControl),
         side: BorderSide(color: border),
       ),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(tokens.radiusControl),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 15, color: fg),
-                const SizedBox(width: 6),
+                Icon(icon, size: 14.5, color: fg),
+                const SizedBox(width: 5.5),
               ],
               Text(
                 text,
                 style: theme.textTheme.labelMedium?.copyWith(
                   color: fg,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                   fontFeatures: StudioTokens.tabular,
                 ),
               ),
@@ -1497,7 +2575,6 @@ class _Pill extends StatelessWidget {
 
 class _FilterMenu<T> extends StatelessWidget {
   const _FilterMenu({
-    super.key,
     required this.label,
     required this.value,
     required this.options,
@@ -1539,7 +2616,7 @@ class _FilterMenu<T> extends StatelessWidget {
           selected: active,
           trailing: const Padding(
             padding: EdgeInsets.only(left: 2),
-            child: Icon(Icons.expand_more, size: 16),
+            child: Icon(Icons.expand_more, size: 15),
           ),
           onTap: () {},
         ),
@@ -1550,11 +2627,13 @@ class _FilterMenu<T> extends StatelessWidget {
 
 const _clear = Object();
 const _bulk = Object();
+const _detailed = Object();
 
 class _NewTicket {
   const _NewTicket(
     this.title,
     this.type, {
+    this.projectId,
     this.due,
     this.priority,
     this.labels = const [],
@@ -1562,6 +2641,7 @@ class _NewTicket {
   });
   final String title;
   final WorkType type;
+  final String? projectId;
   final DuePick? due;
   final String? priority;
   final List<String> labels;
@@ -1571,9 +2651,17 @@ class _NewTicket {
 }
 
 class _CreateTicketDialog extends StatefulWidget {
-  const _CreateTicketDialog({required this.type, this.reminders = false});
+  const _CreateTicketDialog({
+    required this.type,
+    this.reminders = false,
+    this.projects = const [],
+    this.initialProjectId,
+  });
   final WorkType type;
   final bool reminders;
+  final List<StudioProject> projects;
+  final String? initialProjectId;
+
   @override
   State<_CreateTicketDialog> createState() => _CreateTicketDialogState();
 }
@@ -1581,7 +2669,10 @@ class _CreateTicketDialog extends StatefulWidget {
 class _CreateTicketDialogState extends State<_CreateTicketDialog> {
   final title = QuickAddController();
   late WorkType type = widget.type;
+  late String? projectId =
+      widget.initialProjectId ?? widget.projects.firstOrNull?.id;
   DuePick? due;
+
   @override
   void dispose() {
     title.dispose();
@@ -1606,28 +2697,49 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): () =>
+            _submit(open: true),
+        const SingleActivator(LogicalKeyboardKey.enter, meta: true): () =>
             _submit(open: true),
       },
       child: AlertDialog(
         title: const Text('Tạo mới'),
         content: SizedBox(
-          width: 460,
+          width: 470,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.projects.length > 1) ...[
+                DropdownButtonFormField<String>(
+                  initialValue: projectId,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Dự án',
+                    isDense: true,
+                    prefixIcon: Icon(Icons.folder_outlined, size: 18),
+                  ),
+                  items: [
+                    for (final p in widget.projects)
+                      DropdownMenuItem(
+                        value: p.id,
+                        child: Text(p.name, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: (v) => setState(() => projectId = v),
+                ),
+                const SizedBox(height: 12),
+              ],
               SegmentedButton<WorkType>(
                 showSelectedIcon: false,
                 style: SegmentedButton.styleFrom(
-                  selectedBackgroundColor: scheme.primary.withValues(
-                    alpha: 0.16,
-                  ),
-                  selectedForegroundColor: scheme.primary,
-                  foregroundColor: scheme.onSurface,
+                  selectedBackgroundColor: palette.accentSoft,
+                  selectedForegroundColor: palette.accent,
+                  foregroundColor: palette.textPrimary,
                 ),
                 segments: [
                   for (final t in [WorkType.task, WorkType.note, WorkType.plan])
@@ -1644,7 +2756,7 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
                 selected: {type},
                 onSelectionChanged: (s) => setState(() => type = s.single),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
               TextField(
                 controller: title,
                 autofocus: true,
@@ -1653,7 +2765,6 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
                 decoration: const InputDecoration(
                   labelText: 'Tiêu đề',
                   hintText: 'Viết test thanh toán  $quickAddHint',
-                  border: OutlineInputBorder(),
                 ),
               ),
               if (title.parsed.hasProperties)
@@ -1682,7 +2793,7 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
                       tooltip: 'Bỏ hạn',
                       iconSize: 17,
                       onPressed: () => setState(() => due = null),
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(Icons.close_rounded),
                     ),
                 ],
               ),
@@ -1692,7 +2803,7 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
                 '!p0–!p3 ưu tiên · #nhãn · ^mai, ^t6, ^25/10 17h cho hạn',
                 style: Theme.of(
                   context,
-                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                ).textTheme.bodySmall?.copyWith(color: tokens.muted),
               ),
             ],
           ),
@@ -1726,6 +2837,7 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
       _NewTicket(
         parsed.title,
         type,
+        projectId: projectId,
         due:
             due ??
             (parsed.due == null
@@ -1742,12 +2854,14 @@ class _CreateTicketDialogState extends State<_CreateTicketDialog> {
 class _TextDialog extends StatefulWidget {
   const _TextDialog({required this.title, required this.hint, this.value = ''});
   final String title, hint, value;
+
   @override
   State<_TextDialog> createState() => _TextDialogState();
 }
 
 class _TextDialogState extends State<_TextDialog> {
   late final input = TextEditingController(text: widget.value);
+
   @override
   void dispose() {
     input.dispose();

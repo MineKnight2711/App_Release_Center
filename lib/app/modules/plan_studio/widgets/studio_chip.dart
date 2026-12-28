@@ -21,12 +21,13 @@ class StudioChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final tokens = StudioTokens.of(context);
     final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
         color: tone.bg,
-        borderRadius: BorderRadius.circular(StudioTokens.chipRadius),
-        border: Border.all(color: tone.border, width: 0.8),
+        borderRadius: BorderRadius.circular(tokens.radiusChip),
+        border: Border.all(color: tone.border, width: 0.9),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -44,8 +45,9 @@ class StudioChip extends StatelessWidget {
 
 TextStyle? studioChipText(BuildContext context, Color color) =>
     Theme.of(context).textTheme.labelMedium?.copyWith(
-      fontSize: 11.5,
-      height: 1.3,
+      fontSize: 11.2,
+      height: 1.25,
+      fontWeight: FontWeight.w600,
       color: color,
       fontFeatures: StudioTokens.tabular,
     );
@@ -67,8 +69,8 @@ class DeadlineChip extends StatelessWidget {
       label: dueLabel(item, at),
       tone: StudioTokens.of(context).due(state),
       icon: switch (state) {
-        DueState.doneOnTime || DueState.doneLate => Icons.check,
-        DueState.overdue => Icons.flag,
+        DueState.doneOnTime || DueState.doneLate => Icons.check_rounded,
+        DueState.overdue => Icons.flag_rounded,
         _ => Icons.flag_outlined,
       },
       tooltip:

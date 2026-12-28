@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../theme/cyber_theme.dart';
 import '../models/plan_reminder.dart';
 import '../models/work_item.dart';
 import '../services/deadline.dart';
 import '../services/plan_progress_service.dart';
+import '../theme/studio_surfaces.dart';
 import '../theme/studio_tokens.dart';
 import 'studio_chip.dart';
 import 'studio_popover.dart';
@@ -22,6 +24,8 @@ class TicketCard extends StatefulWidget {
     this.projectLabel,
     this.reminder,
     this.now,
+    this.draggable = false,
+    this.dragging = false,
   });
   final PlanReminder? reminder;
   final WorkItem item;
@@ -35,6 +39,9 @@ class TicketCard extends StatefulWidget {
   /// Shown next to the code when the board spans several projects.
   final String? projectLabel;
   final DateTime? now;
+  final bool draggable;
+  final bool dragging;
+
   @override
   State<TicketCard> createState() => _TicketCardState();
 }
@@ -149,10 +156,20 @@ class _TicketCardState extends State<TicketCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
     final item = widget.item;
     final now = widget.now ?? DateTime.now();
-    final color = tokens.status(item.status);
-    final accent = tokens.priority(item.priority);
+    final statusColor = tokens.status(item.status);
+    final typeColor = tokens.workTypeColor(item.type);
+    final priorityColor = tokens.priority(item.priority);
+    final stripeColor =
+        priorityColor ??
+        (item.type == WorkType.plan
+            ? typeColor.withValues(alpha: 0.78)
+            : item.type == WorkType.note
+            ? typeColor.withValues(alpha: 0.72)
+            : null);
+
     final progress = PlanProgress(item, widget.all);
     final parent = widget.all.where((i) => i.id == item.parentId).firstOrNull;
     final childDue = item.type == WorkType.plan && item.dueAtUtc == null
@@ -163,13 +180,20 @@ class _TicketCardState extends State<TicketCard> {
         : 0;
     final reminder = widget.reminder;
     final muted = tokens.muted;
-    final neutral = ToneColors(muted, Colors.transparent, tokens.line);
+    final neutral = ToneColors(
+      muted,
+      palette.isDark
+          ? palette.surfaceHighest.withValues(alpha: 0.45)
+          : palette.surfaceHighest,
+      tokens.line,
+    );
+
     final meta = <Widget>[
       if (item.dueAtUtc != null) DeadlineChip(item: item, now: now),
       if (childDue != null)
         StudioChip(
           label: 'Task ${dueLabel(childDue, now)}',
-          icon: Icons.subdirectory_arrow_right,
+          icon: Icons.subdirectory_arrow_right_rounded,
           tone: tokens.due(dueState(childDue, now)),
           tooltip:
               'Hạn gần nhất của task: ${childDue.code} · ${dueFull(childDue)}',
@@ -182,12 +206,10 @@ class _TicketCardState extends State<TicketCard> {
       if (reminder != null)
         StudioChip(
           label: _reminderShort(reminder.eligibleAt, now),
-          icon: reminder.intervalMinutes == null ? Icons.alarm : Icons.repeat,
-          tone: ToneColors(
-            theme.colorScheme.primary,
-            Colors.transparent,
-            theme.colorScheme.primary.withValues(alpha: 0.4),
-          ),
+          icon: reminder.intervalMinutes == null
+              ? Icons.alarm_rounded
+              : Icons.repeat_rounded,
+          tone: tokens.tone(palette.accent),
           tooltip:
               '${reminderCountdown(reminder.eligibleAt, now)} · ${studioDate(reminder.eligibleAt)}',
         ),
@@ -201,8 +223,8 @@ class _TicketCardState extends State<TicketCard> {
               value: progress.fraction,
               strokeWidth: 2,
               color: progress.done == progress.total
-                  ? tokens.palette.success
-                  : color,
+                  ? palette.success
+                  : statusColor,
               backgroundColor: tokens.line,
             ),
           ),
@@ -212,45 +234,40 @@ class _TicketCardState extends State<TicketCard> {
       if (item.notes.isNotEmpty)
         StudioChip(
           label: '${item.notes.length}',
-          icon: Icons.chat_bubble_outline,
+          icon: Icons.chat_bubble_outline_rounded,
           tone: neutral,
           tooltip: '${item.notes.length} ghi chú',
         ),
     ];
-    final showMenuButton = _actions && (hovered || focused);
+
+    final showMenuButton = _actions && (hovered || focused) && !widget.dragging;
+    final showGrip =
+        widget.draggable && (hovered || widget.dragging) && !focused;
+    final headerText = [
+      item.code,
+      if (item.type != WorkType.task) workTypeLabels[item.type],
+      ?widget.projectLabel,
+    ].join(' · ');
+
     return Semantics(
       label:
           '${item.code}, ${item.title}, ${item.status.label}'
           '${item.dueAtUtc == null ? '' : ', hạn ${dueLabel(item, now)}'}',
       button: true,
       child: MouseRegion(
+        cursor: widget.dragging
+            ? SystemMouseCursors.grabbing
+            : (widget.draggable
+                  ? SystemMouseCursors.grab
+                  : SystemMouseCursors.click),
         onEnter: (_) => setState(() => hovered = true),
         onExit: (_) => setState(() => hovered = false),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(StudioTokens.cardRadius),
-            boxShadow: hovered
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ]
-                : const [],
-          ),
-          child: Material(
-            key: ValueKey('ticket-${item.id}'),
-            color: theme.colorScheme.surface,
-            clipBehavior: Clip.antiAlias,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(StudioTokens.cardRadius),
-              side: BorderSide(
-                color: hovered ? theme.colorScheme.outline : tokens.line,
-              ),
-            ),
-            child: Stack(
+        child: StudioCardSurface(
+          cardKey: ValueKey('ticket-${item.id}'),
+          active: hovered || focused || widget.dragging,
+          elevated: widget.dragging,
+          accentColor: priorityColor ?? statusColor,
+          child: Stack(
               children: [
                 CallbackShortcuts(
                   bindings: {
@@ -274,9 +291,10 @@ class _TicketCardState extends State<TicketCard> {
                     onSecondaryTapUp: _actions
                         ? (d) => _menu(d.globalPosition)
                         : null,
+                    borderRadius: BorderRadius.circular(tokens.radiusCard),
                     child: Padding(
                       padding: EdgeInsets.fromLTRB(
-                        accent == null ? 12 : 14,
+                        stripeColor == null ? 12 : 14,
                         10,
                         10,
                         11,
@@ -284,52 +302,97 @@ class _TicketCardState extends State<TicketCard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // 1. Top meta row: type badge + code/project + priority + actions
                           Row(
                             children: [
-                              Icon(
-                                workTypeIcon(item.type),
-                                size: 14,
-                                color: color,
+                              _TypeIconBadge(
+                                type: item.type,
+                                color: item.type == WorkType.task
+                                    ? statusColor
+                                    : typeColor,
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 7),
                               Expanded(
                                 child: Text(
-                                  [
-                                    item.code,
-                                    if (item.type != WorkType.task)
-                                      workTypeLabels[item.type],
-                                    ?widget.projectLabel,
-                                  ].join(' · '),
+                                  headerText,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
+                                  style: AppCyberTheme.dataTextStyle(
+                                    size: 10.8,
                                     color: muted,
+                                    weight: FontWeight.w600,
                                   ),
                                 ),
                               ),
-                              if (accent != null)
+                              if (priorityColor != null) ...[
+                                const SizedBox(width: 4),
                                 Tooltip(
                                   message: 'Ưu tiên ${item.priority}',
-                                  child: Row(
-                                    children: [
-                                      Icon(Icons.flag, size: 13, color: accent),
-                                      Text(
-                                        item.priority,
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(color: accent),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 5.5,
+                                      vertical: 1.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: priorityColor.withValues(
+                                        alpha: palette.isDark ? 0.18 : 0.12,
                                       ),
-                                    ],
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: priorityColor.withValues(
+                                          alpha: 0.45,
+                                        ),
+                                        width: 0.8,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.flag_rounded,
+                                          size: 11,
+                                          color: priorityColor,
+                                        ),
+                                        const SizedBox(width: 2),
+                                        Text(
+                                          item.priority,
+                                          style: AppCyberTheme.dataTextStyle(
+                                            size: 10,
+                                            color: priorityColor,
+                                            weight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
+                              ],
+                              if (showGrip) ...[
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.drag_indicator_rounded,
+                                  size: 15,
+                                  color: tokens.faint,
+                                ),
+                              ],
                               SizedBox(
-                                width: showMenuButton ? 26 : 0,
+                                width: showMenuButton ? 24 : 0,
                                 height: 22,
                                 child: showMenuButton
                                     ? Builder(
                                         builder: (context) => IconButton(
                                           tooltip: 'Thao tác',
-                                          padding: EdgeInsets.zero,
-                                          iconSize: 17,
+                                          style: tokens.quietIcon.copyWith(
+                                            minimumSize:
+                                                const WidgetStatePropertyAll(
+                                                  Size(24, 22),
+                                                ),
+                                            fixedSize:
+                                                const WidgetStatePropertyAll(
+                                                  Size(24, 22),
+                                                ),
+                                          ),
+                                          iconSize: 16,
                                           onPressed: () {
                                             final r = rectOf(context);
                                             if (r != null) _menu(r.bottomLeft);
@@ -342,15 +405,21 @@ class _TicketCardState extends State<TicketCard> {
                             ],
                           ),
                           const SizedBox(height: 6),
+
+                          // 2. Title
                           Text(
                             item.title,
-                            maxLines: 2,
+                            maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleSmall?.copyWith(
                               fontWeight: FontWeight.w600,
-                              height: 1.35,
+                              fontSize: 13.2,
+                              height: 1.38,
+                              color: palette.textPrimary,
                             ),
                           ),
+
+                          // Note body preview snippet
                           if (item.type == WorkType.note &&
                               item.body.trim().isNotEmpty)
                             Padding(
@@ -360,10 +429,32 @@ class _TicketCardState extends State<TicketCard> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.bodySmall?.copyWith(
-                                  height: 1.45,
+                                  color: muted,
+                                  height: 1.4,
                                 ),
                               ),
                             ),
+
+                          // Plan visual progress bar when it has child tasks
+                          if (item.type == WorkType.plan && progress.total > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(999),
+                                child: LinearProgressIndicator(
+                                  value: progress.fraction,
+                                  minHeight: 4,
+                                  color: progress.done == progress.total
+                                      ? palette.success
+                                      : typeColor,
+                                  backgroundColor: tokens.line.withValues(
+                                    alpha: 0.45,
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                          // Blocked callout
                           if (item.status == WorkStatus.blocked &&
                               item.blockedReason.trim().isNotEmpty)
                             Container(
@@ -373,20 +464,26 @@ class _TicketCardState extends State<TicketCard> {
                                 vertical: 5,
                               ),
                               decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.12),
+                                color: statusColor.withValues(
+                                  alpha: palette.isDark ? 0.14 : 0.10,
+                                ),
                                 borderRadius: BorderRadius.circular(
-                                  StudioTokens.chipRadius,
+                                  tokens.radiusChip,
+                                ),
+                                border: Border.all(
+                                  color: statusColor.withValues(alpha: 0.35),
+                                  width: 0.8,
                                 ),
                               ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Padding(
-                                    padding: const EdgeInsets.only(top: 1),
+                                    padding: const EdgeInsets.only(top: 1.5),
                                     child: Icon(
-                                      Icons.block,
+                                      Icons.block_rounded,
                                       size: 13,
-                                      color: color,
+                                      color: statusColor,
                                     ),
                                   ),
                                   const SizedBox(width: 6),
@@ -396,35 +493,65 @@ class _TicketCardState extends State<TicketCard> {
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall
-                                          ?.copyWith(color: color),
+                                          ?.copyWith(
+                                            color: statusColor,
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+
+                          // Parent plan link
                           if (parent != null)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 6),
+                            Container(
+                              margin: const EdgeInsets.only(top: 7),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.accent.withValues(
+                                  alpha: palette.isDark ? 0.13 : 0.08,
+                                ),
+                                borderRadius: BorderRadius.circular(
+                                  tokens.radiusChip,
+                                ),
+                                border: Border.all(
+                                  color: palette.accent.withValues(
+                                    alpha: palette.isDark ? 0.28 : 0.20,
+                                  ),
+                                  width: 0.7,
+                                ),
+                              ),
                               child: Row(
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
-                                    Icons.subdirectory_arrow_right,
+                                    Icons.subdirectory_arrow_right_rounded,
                                     size: 13,
-                                    color: muted,
+                                    color: palette.accent,
                                   ),
                                   const SizedBox(width: 4),
-                                  Expanded(
+                                  Flexible(
                                     child: Text(
                                       '${parent.code} · ${parent.title}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.bodySmall
-                                          ?.copyWith(fontSize: 11.5),
+                                          ?.copyWith(
+                                            fontSize: 11.2,
+                                            color: palette.textPrimary,
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+
+                          // 3. Footer chips & styled label tags
                           if (meta.isNotEmpty || item.labels.isNotEmpty) ...[
                             const SizedBox(height: 9),
                             Wrap(
@@ -433,16 +560,13 @@ class _TicketCardState extends State<TicketCard> {
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 ...meta,
-                                for (final label in item.labels.take(2))
-                                  Text(
-                                    '#$label',
-                                    style: studioChipText(context, muted),
-                                  ),
-                                if (item.labels.length > 2)
+                                for (final label in item.labels.take(3))
+                                  _LabelTag(label: label),
+                                if (item.labels.length > 3)
                                   Tooltip(
-                                    message: item.labels.skip(2).join(', '),
+                                    message: item.labels.skip(3).join(', '),
                                     child: Text(
-                                      '+${item.labels.length - 2}',
+                                      '+${item.labels.length - 3}',
                                       style: studioChipText(context, muted),
                                     ),
                                   ),
@@ -454,19 +578,66 @@ class _TicketCardState extends State<TicketCard> {
                     ),
                   ),
                 ),
-                if (accent != null)
+                if (stripeColor != null)
                   Positioned(
                     left: 0,
                     top: 0,
                     bottom: 0,
-                    width: 3,
-                    child: IgnorePointer(child: ColoredBox(color: accent)),
+                    width: 3.2,
+                    child: IgnorePointer(child: ColoredBox(color: stripeColor)),
                   ),
               ],
             ),
           ),
         ),
+      );
+  }
+}
+
+class _TypeIconBadge extends StatelessWidget {
+  const _TypeIconBadge({required this.type, required this.color});
+  final WorkType type;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final isSpecial = type != WorkType.task;
+    if (!isSpecial) {
+      return Icon(workTypeIcon(type), size: 14, color: color);
+    }
+    return Container(
+      width: 20,
+      height: 20,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(5.5),
+        border: Border.all(color: color.withValues(alpha: 0.35), width: 0.8),
       ),
+      child: Icon(workTypeIcon(type), size: 12.5, color: color),
+    );
+  }
+}
+
+class _LabelTag extends StatelessWidget {
+  const _LabelTag({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = StudioTokens.of(context);
+    final palette = tokens.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
+      decoration: BoxDecoration(
+        color: palette.info.withValues(alpha: palette.isDark ? 0.15 : 0.10),
+        borderRadius: BorderRadius.circular(tokens.radiusChip),
+        border: Border.all(
+          color: palette.info.withValues(alpha: palette.isDark ? 0.36 : 0.28),
+          width: 0.75,
+        ),
+      ),
+      child: Text('#$label', style: studioChipText(context, palette.info)),
     );
   }
 }

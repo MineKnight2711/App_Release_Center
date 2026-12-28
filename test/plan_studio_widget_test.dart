@@ -123,7 +123,31 @@ class BoardFixture implements PlanRepository {
     String reason = '',
   }) async {
     if (failMove) throw StateError('Không ghi được dữ liệu');
-    rows.firstWhere((i) => i.id == id).status = status;
+    final item = rows.firstWhere((i) => i.id == id);
+    item.status = status;
+    if (status == WorkStatus.blocked && reason.isNotEmpty) {
+      item.blockedReason = reason;
+    }
+    final column = rows
+        .where((i) => i.id != id && i.status == status && !i.archived)
+        .toList()
+      ..sort(
+        (a, b) => a.order == b.order
+            ? a.number.compareTo(b.number)
+            : a.order.compareTo(b.order),
+      );
+    final idx = beforeId == null
+        ? column.length
+        : column.indexWhere((i) => i.id == beforeId);
+    column.insert(idx < 0 ? column.length : idx, item);
+    for (var n = 0; n < column.length; n++) {
+      column[n].order = n;
+    }
+    rows.sort(
+      (a, b) => a.order == b.order
+          ? a.number.compareTo(b.number)
+          : a.order.compareTo(b.order),
+    );
   }
 
   @override
@@ -436,10 +460,27 @@ void main() {
         final icons = FontLoader('MaterialIcons')
           ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'));
         await icons.load();
-        final font = File('C:/Windows/Fonts/segoeui.ttf');
-        if (await font.exists()) {
+        final fontCandidates = [
+          'C:/Windows/Fonts/segoeui.ttf',
+          '/System/Library/Fonts/Supplemental/Arial.ttf',
+          '/Library/Fonts/Arial.ttf',
+        ];
+        File? font;
+        for (final path in fontCandidates) {
+          final candidate = File(path);
+          if (await candidate.exists()) {
+            font = candidate;
+            break;
+          }
+        }
+        if (font != null) {
           final data = ByteData.sublistView(await font.readAsBytes());
-          for (final family in ['StudioQA', 'Segoe UI Variable', 'Segoe UI']) {
+          for (final family in [
+            'StudioQA',
+            'Segoe UI Variable',
+            'Segoe UI',
+            'JetBrains Mono',
+          ]) {
             final loader = FontLoader(family)..addFont(Future.value(data));
             await loader.load();
           }
@@ -474,4 +515,86 @@ void main() {
       await tester.pumpAndSettle();
     }
   });
+
+  testWidgets('Trello-style drag reorders cards within same column', (
+    tester,
+  ) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repository = BoardFixture();
+    await mount(tester, repository, size: const Size(1920, 1000));
+
+    // Backlog initially has [plan, note] in top-to-bottom order.
+    final planRect = tester.getRect(find.byKey(const ValueKey('ticket-plan')));
+    final noteRect = tester.getRect(find.byKey(const ValueKey('ticket-note')));
+    expect(planRect.top, lessThan(noteRect.top));
+
+    // Drag 'note' onto the top half of 'plan' to reorder before it.
+    final gesture = await tester.startGesture(noteRect.center);
+    await gesture.moveBy(const Offset(0, -18));
+    await tester.pump();
+    await gesture.moveTo(Offset(planRect.center.dx, planRect.top + 12));
+    await tester.pump(const Duration(milliseconds: 200));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    final backlogIds = repository.rows
+        .where((i) => i.status == WorkStatus.backlog)
+        .map((i) => i.id)
+        .toList();
+    expect(backlogIds, ['note', 'plan']);
+    expect(
+      tester.getRect(find.byKey(const ValueKey('ticket-note'))).top,
+      lessThan(tester.getRect(find.byKey(const ValueKey('ticket-plan'))).top),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    '1-step Quick-Capture creates tasks with zero popup even in All Projects',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final repository = BoardFixture();
+      tester.view.physicalSize = const Size(1440, 950);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppCyberTheme.themeData(AppThemeChoice.glassDark),
+          home: PlanStudioView(repository: repository, embedded: true),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Press N -> focuses Quick-Capture directly without any modal dialog.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const ValueKey('quick-capture')),
+        'Dọn lại header Plan Studio !p1 #ui',
+      );
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+
+      final created = repository.rows.firstWhere(
+        (i) => i.title == 'Dọn lại header Plan Studio',
+      );
+      expect(created.priority, 'P1');
+      expect(created.labels, ['ui']);
+      expect(created.projectId, 'project');
+      expect(created.status, WorkStatus.backlog);
+      // Stays cleared and ready for immediate next task.
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('quick-capture')))
+            .controller!
+            .text,
+        isEmpty,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
