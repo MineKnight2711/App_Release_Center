@@ -15,13 +15,18 @@ class ReleaseNoteGenerationService extends GetxService {
   final ReleaseNoteFallbackModel? quotaFallback;
   final Uri _geminiEndpoint;
 
+  /// Whether a fallback AI provider (e.g. Workers AI) is wired in.
+  bool get hasFallbackModel => quotaFallback != null;
+
   Future<GeneratedReleaseNotes> generate({
     required ReleaseProject project,
     required String apiKey,
     required String customPrompt,
+    String? releaseVersionName,
   }) async {
     final trimmedKey = apiKey.trim();
-    if (trimmedKey.isEmpty) {
+    final hasGeminiKey = trimmedKey.isNotEmpty;
+    if (!hasGeminiKey && quotaFallback == null) {
       throw const ReleaseNoteGenerationException('Phải có Gemini API key.');
     }
 
@@ -34,14 +39,19 @@ class ReleaseNoteGenerationService extends GetxService {
 
     final appDisplayName = await resolveReleaseNoteAppName(project);
     final version = project.pubspecVersion?.trim();
+    final displayVersionName = normalizeReleaseVersionName(
+      releaseVersionName ?? version,
+    );
     final input = _buildGeminiInput(
       project: project,
       history: history,
       customPrompt: customPrompt,
       appDisplayName: appDisplayName,
+      displayVersionName: displayVersionName,
     );
-    // Once Gemini's quota is spent, the retry goes to the fallback as well.
-    var usedQuotaFallback = false;
+    // Once Gemini's quota is spent — or when no Gemini key is set and Workers
+    // AI is available — both the first attempt and any retry go to Workers AI.
+    var usedQuotaFallback = !hasGeminiKey;
     Future<String> ask(String prompt) async {
       if (!usedQuotaFallback) {
         try {
@@ -60,9 +70,19 @@ class ReleaseNoteGenerationService extends GetxService {
 
     var notes = await ask(input);
     if (_shouldRetryReleaseNote(notes, appDisplayName)) {
-      notes = await ask(_buildRetryInput(input, notes));
+      notes = await ask(
+        _buildRetryInput(
+          input,
+          notes,
+          appDisplayName: appDisplayName,
+          displayVersionName: displayVersionName,
+        ),
+      );
       if (_shouldRetryReleaseNote(notes, appDisplayName)) {
-        notes = _fallbackReleaseNote(appDisplayName);
+        notes = buildSafeFallbackReleaseNote(
+          appDisplayName,
+          versionName: displayVersionName,
+        );
       }
     }
 
@@ -110,24 +130,180 @@ class ReleaseNoteGenerationService extends GetxService {
     ], allowFailure: true);
     final latestTag = tagResult.output.trim();
     final hasTag = tagResult.exitCode == 0 && latestTag.isNotEmpty;
+
+    final releaseCommitBoundary = await _findLatestReleaseCommitBoundary(
+      projectPath,
+    );
+
+    String? boundary;
+    String? boundaryLabel;
+    if (hasTag && releaseCommitBoundary != null) {
+      final tagIsOlder = await _isStrictAncestor(
+        projectPath,
+        latestTag,
+        releaseCommitBoundary.hash,
+      );
+      if (tagIsOlder) {
+        boundary = releaseCommitBoundary.hash;
+        boundaryLabel = '${releaseCommitBoundary.label}..HEAD';
+      } else {
+        boundary = latestTag;
+        boundaryLabel = '$latestTag..HEAD';
+      }
+    } else if (hasTag) {
+      boundary = latestTag;
+      boundaryLabel = '$latestTag..HEAD';
+    } else if (releaseCommitBoundary != null) {
+      boundary = releaseCommitBoundary.hash;
+      boundaryLabel = '${releaseCommitBoundary.label}..HEAD';
+    }
+
+    List<_GitCommit> commits = const [];
+    var usedFallbackRange = boundary == null;
+    var rangeLabel = boundaryLabel ?? 'latest 20 commits';
+
+    if (boundary != null) {
+      commits = await _readCommits(
+        projectPath,
+        range: '$boundary..HEAD',
+        limit: 80,
+        noMerges: true,
+      );
+      if (commits.isEmpty) {
+        commits = await _readCommits(
+          projectPath,
+          range: '$boundary..HEAD',
+          limit: 80,
+          noMerges: false,
+        );
+      }
+    }
+
+    if (commits.isEmpty) {
+      usedFallbackRange = true;
+      rangeLabel = 'latest 20 commits';
+      commits = await _readCommits(
+        projectPath,
+        limit: 20,
+        noMerges: true,
+      );
+      if (commits.isEmpty) {
+        commits = await _readCommits(
+          projectPath,
+          limit: 20,
+          noMerges: false,
+        );
+      }
+    }
+
+    return _GitHistory(
+      rangeLabel: rangeLabel,
+      commits: _filterCommitsForReleaseNotes(commits),
+      usedFallbackRange: usedFallbackRange,
+    );
+  }
+
+  Future<({String hash, String label})?> _findLatestReleaseCommitBoundary(
+    String projectPath,
+  ) async {
+    final result = await _runGit(projectPath, const [
+      'log',
+      '-n',
+      '2',
+      '--format=%H%x1f%h%x1f%s',
+      '--grep=^chore(release): v',
+    ], allowFailure: true);
+    if (result.exitCode != 0 || result.output.trim().isEmpty) return null;
+
+    final headResult = await _runGit(projectPath, const [
+      'rev-parse',
+      'HEAD',
+    ], allowFailure: true);
+    final headHash = headResult.exitCode == 0 ? headResult.output.trim() : '';
+
+    final entries = result.output
+        .split(RegExp(r'\r?\n'))
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .map((line) => line.split('\x1f'))
+        .where((parts) => parts.length >= 2)
+        .toList();
+    if (entries.isEmpty) return null;
+
+    for (final parts in entries) {
+      final fullHash = parts[0].trim();
+      final shortHash = parts[1].trim();
+      final subject = parts.length > 2 ? parts[2].trim() : '';
+      if (fullHash.isEmpty || fullHash == headHash) continue;
+      final versionMatch = RegExp(
+        r'^chore\(release\):\s*(v\S+)',
+        caseSensitive: false,
+      ).firstMatch(subject);
+      final label = versionMatch?.group(1) ?? shortHash;
+      return (hash: fullHash, label: label);
+    }
+    return null;
+  }
+
+  Future<bool> _isStrictAncestor(
+    String projectPath,
+    String olderRef,
+    String newerRef,
+  ) async {
+    final sameCheck = await _runGit(projectPath, [
+      'rev-parse',
+      '$olderRef^{commit}',
+    ], allowFailure: true);
+    if (sameCheck.exitCode == 0 && sameCheck.output.trim() == newerRef) {
+      return false;
+    }
+    final ancestorCheck = await _runGit(projectPath, [
+      'merge-base',
+      '--is-ancestor',
+      olderRef,
+      newerRef,
+    ], allowFailure: true);
+    return ancestorCheck.exitCode == 0;
+  }
+
+  Future<List<_GitCommit>> _readCommits(
+    String projectPath, {
+    String? range,
+    required int limit,
+    required bool noMerges,
+  }) async {
     final args = <String>[
       'log',
-      if (hasTag) '$latestTag..HEAD',
-      if (!hasTag) '-n',
-      if (!hasTag) '20',
-      if (hasTag) '-n',
-      if (hasTag) '80',
+      if (noMerges) '--no-merges',
+      ?range,
+      '-n',
+      '$limit',
       '--date=short',
       r'--pretty=format:%x1e%h%x1f%ad%x1f%s%x1f%b',
     ];
     final logResult = await _runGit(projectPath, args);
-    final commits = _parseCommits(logResult.output);
+    return _parseCommits(logResult.output);
+  }
 
-    return _GitHistory(
-      rangeLabel: hasTag ? '$latestTag..HEAD' : 'latest 20 commits',
-      commits: commits,
-      usedFallbackRange: !hasTag,
-    );
+  List<_GitCommit> _filterCommitsForReleaseNotes(List<_GitCommit> commits) {
+    if (commits.isEmpty) return commits;
+
+    final withoutReleaseBumps = commits
+        .where((commit) => !_releaseCommitSubjectPattern.hasMatch(commit.subject))
+        .toList();
+    final base = withoutReleaseBumps.isNotEmpty ? withoutReleaseBumps : commits;
+
+    final withoutMergeNoise = base
+        .where((commit) => !_mergeCommitSubjectPattern.hasMatch(commit.subject))
+        .toList();
+    final cleanBase = withoutMergeNoise.isNotEmpty ? withoutMergeNoise : base;
+
+    final userFacing = cleanBase
+        .where(
+          (commit) => !_internalChoreCommitPattern.hasMatch(commit.subject),
+        )
+        .toList();
+    return userFacing.isNotEmpty ? userFacing : cleanBase;
   }
 
   Future<_CommandResult> _runGit(
@@ -188,24 +364,41 @@ class ReleaseNoteGenerationService extends GetxService {
     required _GitHistory history,
     required String customPrompt,
     required String appDisplayName,
+    String? displayVersionName,
   }) {
+    final openingLine = displayVersionName == null
+        ? 'Xin chào! $appDisplayName phiên bản mới có gì mới:'
+        : 'Xin chào! $appDisplayName $displayVersionName có gì mới:';
+    final closingLine =
+        'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng $appDisplayName!';
+
     final buffer = StringBuffer()
       ..writeln('Project: ${project.name}')
       ..writeln('App display name: $appDisplayName')
-      ..writeln('Version: ${project.pubspecVersion ?? 'unknown'}')
+      ..writeln('Version: ${displayVersionName ?? 'phiên bản mới'}')
       ..writeln('Git range: ${history.rangeLabel}')
       ..writeln()
+      ..writeln('Required Vietnamese format (follow strictly):')
+      ..writeln(openingLine)
+      ..writeln('- <Cải tiến hoặc tính năng hướng người dùng 1>')
+      ..writeln('- <Cải tiến hoặc tính năng hướng người dùng 2>')
+      ..writeln('- <Cải tiến hoặc tính năng hướng người dùng 3>')
+      ..writeln(closingLine)
+      ..writeln()
       ..writeln('Release note rules:')
-      ..writeln('- Start with a warm thank-you sentence using the app name.')
-      ..writeln('- End with a short call to update/download and experience it.')
-      ..writeln('- Return 2-3 complete Vietnamese sentences.')
-      ..writeln('- Write for app users, not developers.')
-      ..writeln('- Convert technical commit subjects into user benefits.')
-      ..writeln('- Never copy commit subjects verbatim.')
+      ..writeln('- Start with the exact opening line: "$openingLine"')
+      ..writeln('- Include 2-4 concise bullet lines starting with "- ".')
+      ..writeln('- End with the exact closing line: "$closingLine"')
+      ..writeln('- Write natural Vietnamese for app end users, not developers.')
+      ..writeln('- Convert technical commit subjects into concrete user benefits.')
+      ..writeln('- Skip merge commits, chore, build tooling, Flutter tests, CI/CD,')
+      ..writeln('  Codex/agent configs, and internal refactors.')
+      ..writeln('- Never copy raw English commit subjects, PR numbers, or hashes.')
       ..writeln('- Avoid internal words such as architecture, refactor, API,')
-      ..writeln('  service, controller, module, database, migration.')
-      ..writeln('- If changes are only technical, say that stability and')
-      ..writeln('  experience were improved without naming internals.')
+      ..writeln('  service, controller, module, database, migration, merge, commit.')
+      ..writeln('- If changes are only technical, write 1-2 safe bullets about')
+      ..writeln('  performance, stability, and user experience improvements.')
+      ..writeln('- Keep the entire release note under 500 Unicode characters.')
       ..writeln()
       ..writeln('User custom prompt:')
       ..writeln(
@@ -326,6 +519,19 @@ class ReleaseNoteGenerationService extends GetxService {
       if (parts.isNotEmpty) return parts.join('\n').trim();
     }
 
+    final outputs = response['outputs'];
+    if (outputs is List) {
+      final parts = <String>[];
+      for (final item in outputs) {
+        if (item is! Map) continue;
+        final text = item['text'];
+        if (item['type'] == 'text' && text is String) {
+          parts.add(text);
+        }
+      }
+      if (parts.isNotEmpty) return parts.join('\n').trim();
+    }
+
     final candidates = response['candidates'];
     if (candidates is List) {
       final parts = <String>[];
@@ -359,26 +565,47 @@ class ReleaseNoteGenerationService extends GetxService {
   }
 
   String _normalizeReleaseNoteText(String value) {
-    final lines = value
+    var text = value
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
-        .split('\n')
-        .map((line) {
-          return line
-              .trim()
-              .replaceFirst(RegExp(r'''^[`'"“”‘’:\-\s•]+'''), '')
-              .replaceFirst(_conventionalCommitPrefixPattern, '')
-              .trim();
-        })
-        .where((line) => line.isNotEmpty)
-        .toList();
+        .trim();
+    if (text.length >= 2) {
+      final first = text[0];
+      final last = text[text.length - 1];
+      final wrappedInQuotes =
+          (first == '"' && last == '"') ||
+          (first == "'" && last == "'") ||
+          (first == '“' && last == '”') ||
+          (first == '‘' && last == '’');
+      if (wrappedInQuotes) {
+        text = text.substring(1, text.length - 1).trim();
+      }
+    }
+
+    final lines = <String>[];
+    for (final rawLine in text.split('\n')) {
+      var line = rawLine.trim();
+      if (line.isEmpty) continue;
+      line = line.replaceAll('**', '');
+      final isBullet = _bulletPrefixPattern.hasMatch(line);
+      if (isBullet) {
+        line = line.replaceFirst(_bulletPrefixPattern, '');
+      }
+      line = line
+          .replaceFirst(RegExp(r'''^[`'"“”‘’:\s]+'''), '')
+          .replaceFirst(_conventionalCommitPrefixPattern, '')
+          .trim();
+      if (line.isEmpty) continue;
+      lines.add(isBullet ? '- $line' : line);
+    }
 
     return lines.join('\n').trim();
   }
 
   bool _looksInternalReleaseNote(String notes) {
     final normalized = notes.toLowerCase();
-    return _internalReleaseNoteTerms.any(normalized.contains);
+    return _internalReleaseNoteTerms.any(normalized.contains) ||
+        _rawCommitLeakPattern.hasMatch(notes);
   }
 
   bool _shouldRetryReleaseNote(String notes, String appDisplayName) {
@@ -389,18 +616,25 @@ class ReleaseNoteGenerationService extends GetxService {
         );
   }
 
-  String _buildRetryInput(String input, String previousOutput) {
+  String _buildRetryInput(
+    String input,
+    String previousOutput, {
+    required String appDisplayName,
+    String? displayVersionName,
+  }) {
+    final safeExample = buildSafeFallbackReleaseNote(
+      appDisplayName,
+      versionName: displayVersionName,
+    );
     return '$input\n\n'
-        'The previous output was incomplete or too technical for Google Play users:\n'
+        'The previous output was incomplete, leaked raw commit text, or was too technical for Google Play users:\n'
         '$previousOutput\n\n'
-        'Rewrite it in 2-3 complete natural Vietnamese sentences for end users. '
-        'Do not stop after the thank-you sentence. Do not copy commit '
-        'subjects. Do not use words like "triển khai", "kiến trúc", '
-        '"refactor", "API", "service", "controller", "module", or "database". '
-        'Include a thank-you opening sentence and a final update/download CTA. '
-        'If the commits are only internal work, use a concise safe note like '
-        '"Cảm ơn bạn đã tin tưởng sử dụng VNeTrip. Phiên bản mới cải thiện độ '
-        'ổn định và trải nghiệm sử dụng. Hãy cập nhật ngay để trải nghiệm nhé."';
+        'Rewrite it in natural Vietnamese for end users using the exact opening, '
+        '2-4 "- " bullet points, and closing CTA under 500 characters. '
+        'Never copy English commit subjects, PR/merge messages, or use words '
+        'like "triển khai", "kiến trúc", "refactor", "API", "service", '
+        '"controller", "module", "database", "merge", or "commit". '
+        'If the commits are only internal work, output:\n$safeExample';
   }
 
   String _geminiErrorMessage(int statusCode, String body) {
@@ -582,7 +816,7 @@ Future<String?> readAndroidAppDisplayName(String projectPath) async {
 
     final stringName = androidStringResourceName(label);
     if (stringName != null) {
-      return _readAndroidStringResource(projectPath, stringName);
+      return await _readAndroidStringResource(projectPath, stringName);
     }
 
     if (label.trim().startsWith('@')) return null;
@@ -624,10 +858,21 @@ String? androidStringResourceName(String value) {
   return match?.group(1);
 }
 
-String _fallbackReleaseNote(String appName) {
-  return 'Cảm ơn bạn đã tin tưởng sử dụng $appName.\n'
-      'Phiên bản mới cải thiện độ ổn định và trải nghiệm sử dụng.\n'
-      'Hãy cập nhật ngay để trải nghiệm nhé.';
+String? normalizeReleaseVersionName(String? rawVersion) {
+  final trimmed = rawVersion?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final nameOnly = trimmed.split('+').first.trim();
+  return nameOnly.isEmpty ? null : nameOnly;
+}
+
+String buildSafeFallbackReleaseNote(String appName, {String? versionName}) {
+  final cleanVersion = normalizeReleaseVersionName(versionName);
+  final opening = cleanVersion == null
+      ? 'Xin chào! $appName phiên bản mới có gì mới:'
+      : 'Xin chào! $appName $cleanVersion có gì mới:';
+  return '$opening\n'
+      '- Cải thiện hiệu năng, độ ổn định và trải nghiệm sử dụng ứng dụng\n'
+      'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng $appName!';
 }
 
 String releaseNoteAppName(String projectName) {
@@ -784,28 +1029,35 @@ String _decodeXmlEntities(String value) {
 }
 
 const defaultReleaseNotePrompt =
-    'Write concise Vietnamese Google Play release notes for app users. '
-    'Start with a warm thank-you sentence using the app name, for example '
-    '"Cảm ơn bạn đã tin tưởng sử dụng VNeTrip." End with a short call to '
-    'update or download the latest version, for example "Hãy cập nhật phiên '
-    'bản mới để trải nghiệm nhé." Turn technical commits into user-facing '
-    'benefits. Focus on visible improvements and bug fixes. Never copy commit '
-    'subjects verbatim. Do not mention commit hashes, architecture, refactors, '
-    'APIs, services, modules, controllers, databases, or other implementation '
-    'details. Do not invent changes. Keep the final text under 500 Unicode '
-    'characters.';
+    'Viết release note tiếng Việt ngắn gọn, thân thiện cho người dùng trên Google Play '
+    'theo đúng cấu trúc sau:\n'
+    'Xin chào! <Tên ứng dụng> <Phiên bản> có gì mới:\n'
+    '- <Cải tiến hoặc tính năng nổi bật hướng người dùng 1>\n'
+    '- <Cải tiến hoặc tính năng nổi bật hướng người dùng 2>\n'
+    '- <Cải tiến hoặc tính năng nổi bật hướng người dùng 3>\n'
+    'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng <Tên ứng dụng>!\n'
+    'Chuyển commit kỹ thuật thành lợi ích dễ hiểu cho người dùng cuối; bỏ qua commit merge, '
+    'chore, cấu hình build, test, CI/CD, refactor. Không chép nguyên văn commit tiếng Anh, '
+    'không nêu mã commit, PR, branch, kiến trúc, API, service, module hay database. '
+    'Không bịa tính năng. Giữ tổng độ dài dưới 500 ký tự.';
 
 const _systemInstruction =
-    'You generate mobile app release notes from git history. Write only the '
-    'release note text. Do not include headings, markdown fences, commit '
-    'hashes, internal branch names, or implementation-only details. The text '
-    'must start with a warm thank-you sentence using the app display name and '
-    'must end with a short update/download call to action. Never copy commit '
-    'subjects verbatim. Avoid technical wording such as triển khai, kiến trúc, '
-    'refactor, API, service, controller, module, database, and migration. If '
-    'commits are mostly internal, summarize them as stability or experience '
-    'improvements. Keep it truthful, user-facing, concise, and under 500 '
-    'Unicode characters.';
+    'You generate mobile app release notes in Vietnamese from git history. '
+    'Write only the final release note text. Do not include headings, markdown '
+    'fences, bold markers, commit hashes, PR numbers, internal branch names, '
+    'or implementation-only details. Follow this exact structure:\n'
+    'Xin chào! <App display name> <Version> có gì mới:\n'
+    '- <User-facing improvement 1 in natural Vietnamese>\n'
+    '- <User-facing improvement 2 in natural Vietnamese>\n'
+    '- <User-facing improvement 3 in natural Vietnamese>\n'
+    'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng <App display name>!\n'
+    'Use 2 to 4 concise bullet points starting with "- ". Ignore merge commits, '
+    'chore, build tooling, tests, CI/CD, and internal refactors. Never copy '
+    'commit subjects verbatim. Avoid technical wording such as triển khai, '
+    'kiến trúc, refactor, API, service, controller, module, database, migration, '
+    'merge, and commit. If commits are mostly internal, summarize them as '
+    'performance, stability, and experience improvements. Keep it truthful, '
+    'user-facing, concise, and strictly under 500 Unicode characters.';
 
 const _maxPromptCommitChars = 30000;
 const _geminiReleaseNoteMaxOutputTokens = 2048;
@@ -816,9 +1068,27 @@ final _geminiInteractionsUri = Uri.parse(
   'https://generativelanguage.googleapis.com/v1beta/interactions',
 );
 
+final _bulletPrefixPattern = RegExp(r'^(?:[-*•–—]|\d+[.)])\s+');
 final _conventionalCommitPrefixPattern = RegExp(
   r'^(?:feat|fix|chore|refactor|perf|build|ci|docs|test|style)'
   r'(?:\([^)]+\))?!?:\s*',
+  caseSensitive: false,
+);
+final _releaseCommitSubjectPattern = RegExp(
+  r'^chore\(release\):',
+  caseSensitive: false,
+);
+final _mergeCommitSubjectPattern = RegExp(
+  r'^merge\s+(?:pull\s+request|branch|remote-tracking\s+branch)\b',
+  caseSensitive: false,
+);
+final _internalChoreCommitPattern = RegExp(
+  r'^(?:chore|ci|build|test|docs|style|refactor)(?:\([^)]+\))?!?:\s*',
+  caseSensitive: false,
+);
+final _rawCommitLeakPattern = RegExp(
+  r'(?:^|\n)\s*-?\s*(?:merge\s+(?:pull\s+request|branch)\b|'
+  r'(?:feat|fix|chore|refactor|perf|build|ci|docs|test|style)(?:\([^)]+\))?!?:\s+)',
   caseSensitive: false,
 );
 final _releaseNoteCtaPattern = RegExp(
@@ -852,4 +1122,7 @@ const _internalReleaseNoteTerms = [
   'repository',
   'endpoint',
   'commit',
+  'merge pull request',
+  'merge branch',
+  'pull request #',
 ];

@@ -759,6 +759,7 @@ class _FakeReleaseNoteGenerationService extends ReleaseNoteGenerationService {
     required ReleaseProject project,
     required String apiKey,
     required String customPrompt,
+    String? releaseVersionName,
   }) async {
     return const GeneratedReleaseNotes(
       notes: 'Nội dung mới.',

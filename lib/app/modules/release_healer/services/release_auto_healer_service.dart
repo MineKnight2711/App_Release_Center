@@ -755,6 +755,9 @@ class ReleaseAutoHealerService extends GetxService {
       if (proposal.requiresRebuild) {
         runtimeState.needsRebuildBeforeUpload = true;
       }
+      if (proposal.directVersionSynced) {
+        runtimeState.directVersionSynced = true;
+      }
 
       if (onMutationApplied != null) {
         await onMutationApplied(

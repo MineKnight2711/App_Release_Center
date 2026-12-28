@@ -158,6 +158,7 @@ class GitOperationOutcome {
     this.prAlreadyExists = false,
     this.hasMergeConflict = false,
     this.pushRejected = false,
+    this.branchNotMerged = false,
   });
 
   final bool succeeded;
@@ -168,6 +169,7 @@ class GitOperationOutcome {
   final bool prAlreadyExists;
   final bool hasMergeConflict;
   final bool pushRejected;
+  final bool branchNotMerged;
 }
 
 class GitOperationException implements Exception {
@@ -176,6 +178,7 @@ class GitOperationException implements Exception {
     this.code = 'git_error',
     this.hasMergeConflict = false,
     this.pushRejected = false,
+    this.branchNotMerged = false,
     this.needsBookmarkReselect = false,
     this.worktreeMetadataPath,
   });
@@ -184,6 +187,7 @@ class GitOperationException implements Exception {
   final String code;
   final bool hasMergeConflict;
   final bool pushRejected;
+  final bool branchNotMerged;
   final bool needsBookmarkReselect;
   final String? worktreeMetadataPath;
 

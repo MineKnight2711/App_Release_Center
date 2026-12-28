@@ -52,8 +52,12 @@ import 'package:app_management_center/app/services/api_tool_service.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/services/git_inspector_service.dart';
+import 'package:app_management_center/app/services/ios_export_compliance_service.dart';
 import 'package:app_management_center/app/services/ios_release_backend.dart';
+import 'package:app_management_center/app/services/local_git_repo_discovery_service.dart';
 import 'package:app_management_center/app/services/machine_power_service.dart';
+import 'package:app_management_center/app/modules/git_manager/models/git_repo_entry.dart';
+import 'package:app_management_center/app/modules/git_manager/services/git_catalog_store.dart';
 import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:app_management_center/app/services/mac_store_repository_access.dart';
@@ -64,12 +68,14 @@ import 'package:app_management_center/app/services/remote_ios_release_service.da
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/window_chrome_service.dart';
 import 'package:app_management_center/app/theme/app_palette.dart';
+import 'package:app_management_center/app/theme/battery_progress_style.dart';
 import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/theme/glass_painter.dart';
 import 'package:app_management_center/app/theme/workspace_wallpaper.dart';
 import 'package:app_management_center/app/views/app_settings_dialog.dart';
 import 'package:app_management_center/app/views/app_settings_view.dart';
+import 'package:app_management_center/app/views/battery_progress_track.dart';
 import 'package:app_management_center/app/views/pro_badge.dart';
 import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:app_management_center/app/views/window_chrome.dart';
@@ -240,7 +246,14 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
                           ],
                         ),
                       ),
-                      GlobalCommandProgress(runner: controller.runner),
+                      GlobalCommandProgress(
+                        runner: controller.runner,
+                        secondaryRunner: controller.arfRunner,
+                        onTapSecondary: () => controller.selectLogChannel(
+                          ConsoleLogChannel.arfIos,
+                        ),
+                        onStopSecondary: controller.runArfLocalIosBuildStop,
+                      ),
                     ],
                   ),
                 ),

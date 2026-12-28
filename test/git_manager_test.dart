@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:app_management_center/app/modules/git_manager/controllers/git_manager_controller.dart';
 import 'package:app_management_center/app/modules/git_manager/models/git_repo_entry.dart';
 import 'package:app_management_center/app/modules/git_manager/models/git_repo_state.dart';
+import 'package:app_management_center/app/modules/git_manager/services/git_backend.dart';
 import 'package:app_management_center/app/modules/git_manager/services/git_catalog_seed.dart';
 import 'package:app_management_center/app/modules/git_manager/services/git_catalog_store.dart';
 import 'package:app_management_center/app/modules/git_manager/services/git_cli_backend.dart';
@@ -30,6 +31,115 @@ class _MemStore implements SecureKeyValueStore {
       map[key] = value;
   @override
   Future<void> delete({required String key}) async => map.remove(key);
+}
+
+class _FakeGitBackend implements GitBackend {
+  final List<(String url, String dest)> cloned = [];
+  List<GitBranchInfo> branches = const [
+    GitBranchInfo(name: 'main', isCurrent: true),
+  ];
+  final Set<String> unmergedBranches = {};
+  final List<(String name, bool force)> deletedBranches = [];
+
+  @override
+  bool get isSandboxedStoreBackend => false;
+
+  @override
+  Future<String?> readRemoteUrl(String repoPath) async {
+    final config = File(p.join(repoPath, '.git', 'config'));
+    if (!config.existsSync()) return null;
+    return GitCatalogStore.parseOriginUrlFromGitConfig(
+      config.readAsStringSync(),
+    );
+  }
+
+  @override
+  Future<GitRepoStatus> inspect(String repoPath, {int commitLimit = 25}) async {
+    final gitMarker = p.join(repoPath, '.git');
+    if (!Directory(gitMarker).existsSync() && !File(gitMarker).existsSync()) {
+      throw GitOperationException('Not a git repo: $repoPath', code: 'not_git_repo');
+    }
+    final remote = await readRemoteUrl(repoPath) ?? '';
+    final current = branches.where((b) => b.isCurrent).firstOrNull?.name ?? 'main';
+    return GitRepoStatus(
+      repoPath: repoPath,
+      branch: current,
+      headOid: '1234567890abcdef',
+      remoteUrl: remote,
+      branches: branches,
+    );
+  }
+
+  @override
+  Future<void> clone(
+    String remoteUrl,
+    String destinationPath, {
+    String? token,
+  }) async {
+    cloned.add((remoteUrl, destinationPath));
+    final gitDir = Directory(p.join(destinationPath, '.git'))
+      ..createSync(recursive: true);
+    File(p.join(gitDir.path, 'config')).writeAsStringSync('''
+[remote "origin"]
+\turl = $remoteUrl
+''');
+  }
+
+  @override
+  Future<String> diff(String repoPath, {required String filePath, required bool staged}) async => '';
+  @override
+  Future<void> stageFiles(String repoPath, List<String> paths) async {}
+  @override
+  Future<void> unstageFiles(String repoPath, List<String> paths) async {}
+  @override
+  Future<void> stageAll(String repoPath) async {}
+  @override
+  Future<void> unstageAll(String repoPath) async {}
+  @override
+  Future<String> commit(String repoPath, String message) async => '1234567';
+  @override
+  Future<void> createBranch(String repoPath, String branchName, {String? startPoint, bool checkout = true}) async {}
+  @override
+  Future<void> checkoutBranch(String repoPath, String branchName) async {}
+  @override
+  Future<void> deleteBranch(
+    String repoPath,
+    String branchName, {
+    bool force = false,
+  }) async {
+    if (!force && unmergedBranches.contains(branchName)) {
+      throw GitOperationException(
+        'Nhánh "$branchName" có commit chưa được merge.',
+        code: 'branch_not_merged',
+        branchNotMerged: true,
+      );
+    }
+    deletedBranches.add((branchName, force));
+    branches = branches
+        .where((b) => b.name != branchName)
+        .toList(growable: false);
+    unmergedBranches.remove(branchName);
+  }
+  @override
+  Future<void> fetch(String repoPath, {String remote = 'origin', String? token}) async {}
+  @override
+  Future<void> pull(String repoPath, {String remote = 'origin', String? branch, String? token}) async {}
+  @override
+  Future<void> push(String repoPath, {String remote = 'origin', String? branch, bool setUpstream = true, String? token}) async {}
+  @override
+  Future<void> stashPush(String repoPath, {String? message, bool includeUntracked = false}) async {}
+  @override
+  Future<void> stashPop(String repoPath, {int index = 0}) async {}
+  @override
+  Future<void> stashApply(String repoPath, {int index = 0}) async {}
+  @override
+  Future<void> stashDrop(String repoPath, {int index = 0}) async {}
+  @override
+  Future<void> merge(String repoPath, String sourceBranch) async {}
+  @override
+  Future<void> abortMerge(String repoPath) async {}
+  @override
+  Future<Set<String>> trackedFilesUnder(String repoPath, String relativeDir) async => const {};
 }
 
 Future<void> _git(String dir, List<String> args) async {
@@ -266,6 +376,34 @@ void main() {
       expect((await backend.inspect(workPath)).hasMergeConflict, isTrue);
       await backend.abortMerge(workPath);
       expect((await backend.inspect(workPath)).isClean, isTrue);
+
+      // 6. Delete local branch: safe (-d) blocks unmerged, force (-D) removes unmerged, safe (-d) removes merged
+      await expectLater(
+        backend.deleteBranch(workPath, 'feature-a', force: false),
+        throwsA(
+          isA<GitOperationException>().having(
+            (e) => e.branchNotMerged,
+            'branchNotMerged',
+            isTrue,
+          ),
+        ),
+      );
+      await backend.deleteBranch(workPath, 'feature-a', force: true);
+      expect(
+        (await backend.inspect(workPath)).localBranches.any(
+          (b) => b.name == 'feature-a',
+        ),
+        isFalse,
+      );
+
+      await backend.createBranch(workPath, 'merged-branch', checkout: false);
+      await backend.deleteBranch(workPath, 'merged-branch', force: false);
+      expect(
+        (await backend.inspect(workPath)).localBranches.any(
+          (b) => b.name == 'merged-branch',
+        ),
+        isFalse,
+      );
     });
   });
 
@@ -501,6 +639,385 @@ void main() {
       expect(find.text('eMed Plus'), findsWidgets);
       expect(find.text('eMed Go'), findsWidgets);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('adds repo by URL, adds & clones, detects duplicates, picks local folder, scans directory, edits, and removes repo', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final root = Directory.systemTemp.createTempSync('amc-git-add-ui');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      void createFakeGitRepo(String dirPath, String originUrl) {
+        final gitDir = Directory(p.join(dirPath, '.git'))..createSync(recursive: true);
+        File(p.join(gitDir.path, 'config')).writeAsStringSync('''
+[core]
+\trepositoryformatversion = 0
+[remote "origin"]
+\turl = $originUrl
+''');
+      }
+
+      final pickedRepoDir = p.join(root.path, 'flutter', 'picked_client_app');
+      createFakeGitRepo(pickedRepoDir, 'https://github.com/acme/picked_client_app.git');
+      File(p.join(pickedRepoDir, 'pubspec.yaml')).writeAsStringSync('name: picked_client_app\n');
+
+      final scannedRepoDir = p.join(root.path, 'miniapp', 'scanned_miniapp');
+      createFakeGitRepo(scannedRepoDir, 'https://github.com/acme/scanned_miniapp.git');
+
+      final cloneParentDir = p.join(root.path, 'cloned_parent');
+      Directory(cloneParentDir).createSync(recursive: true);
+
+      String? nextPickedPath = pickedRepoDir;
+      final fakeBackend = _FakeGitBackend();
+      final store = GitCatalogStore(
+        sourceRoot: root.path,
+        readRemoteOrigin: (_) async => null,
+      );
+      final controller = GitManagerController(
+        store: store,
+        backend: fakeBackend,
+        github: GitHubPrService(secureStore: _MemStore()),
+        directoryPicker: ({required title, initialDirectory}) async => nextPickedPath,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppCyberTheme.themeData(AppThemeChoice.console),
+          home: GitManagerView(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.entries.length, 21);
+
+      // 1. Open Add Repo dialog and test duplicate detection + adding by URL
+      await tester.tap(find.byKey(const Key('git-add-repo-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('git-add-repo-dialog')), findsOneWidget);
+
+      // Existing seed URL triggers duplicate warning
+      await tester.enterText(
+        find.byKey(const Key('git-add-remote-url')),
+        'git@github.com:escovietnam-vn/autobis_app.git',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('git-add-open-existing-btn')), findsOneWidget);
+
+      // Replace with a brand-new URL -> auto-fills name & enables Thêm & Clone
+      await tester.enterText(
+        find.byKey(const Key('git-add-remote-url')),
+        'https://github.com/escovietnam-vn/amc_desktop.git',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('git-add-and-clone-btn')), findsOneWidget);
+
+      await tester.enterText(find.byKey(const Key('git-add-name')), 'AMC Desktop');
+      await tester.enterText(find.byKey(const Key('git-add-notes')), 'Repo chính AMC');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('git-add-submit-btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.entries.length, 22);
+      expect(controller.selectedRepo?.name, 'AMC Desktop');
+      expect(controller.selectedRepo?.key, 'github.com/escovietnam-vn/amc_desktop');
+      expect(find.text('22 repo · 0 local'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 2. Open Add Repo dialog and pick a local Git folder
+      nextPickedPath = pickedRepoDir;
+      await tester.tap(find.byKey(const Key('git-add-repo-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-add-pick-folder-btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('picked_client_app'), findsWidgets);
+      await tester.tap(find.byKey(const Key('git-add-submit-btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.entries.length, 23);
+      expect(controller.linkedCount, 1);
+      expect(controller.selectedRepo?.name, 'picked_client_app');
+      expect(controller.selectedStatus?.branch, 'main');
+      expect(find.text('23 repo · 1 local'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 3. Open Add Repo dialog -> Thêm & Clone flow
+      nextPickedPath = cloneParentDir;
+      await tester.tap(find.byKey(const Key('git-add-repo-btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('git-add-remote-url')),
+        'https://github.com/acme/cloned_app.git',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-add-and-clone-btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.entries.length, 24);
+      expect(fakeBackend.cloned.length, 1);
+      expect(
+        fakeBackend.cloned.single.$2,
+        p.normalize(p.join(cloneParentDir, 'cloned_app')),
+      );
+      expect(controller.selectedRepo?.name, 'cloned_app');
+      expect(controller.selectedRepo?.hasLocalPath, isTrue);
+      expect(tester.takeException(), isNull);
+
+      // 4. Open Add Repo dialog -> Scan tab discovers scanned_miniapp & adds it
+      await tester.tap(find.byKey(const Key('git-add-repo-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-add-tab-scan')));
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('scanned_miniapp'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('git-scan-add-selected-btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.entries.length, 25);
+      expect(controller.selectedRepo?.name, 'scanned_miniapp');
+      expect(controller.selectedRepo?.group, GitRepoGroup.miniApp);
+      expect(tester.takeException(), isNull);
+
+      // 5. Edit and then Remove the newly added repo via overflow menu
+      await tester.tap(find.byKey(const Key('git-repo-more-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Sửa thông tin repo'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('git-add-name')), 'Scanned MiniApp Pro');
+      await tester.tap(find.byKey(const Key('git-edit-submit-btn')));
+      await tester.pumpAndSettle();
+      expect(controller.selectedRepo?.name, 'Scanned MiniApp Pro');
+
+      await tester.tap(find.byKey(const Key('git-repo-more-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Xoá khỏi danh mục'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-remove-confirm-btn')));
+      await tester.pumpAndSettle();
+
+      expect(controller.entries.length, 24);
+      expect(
+        controller.entries.any((e) => e.name == 'Scanned MiniApp Pro'),
+        isFalse,
+      );
+      // Local folder on disk was NOT deleted!
+      expect(Directory(scannedRepoDir).existsSync(), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('deletes local branches safely (-d) and offers force delete (-D) when unmerged', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final root = Directory.systemTemp.createTempSync('amc-git-del-branch-ui');
+      addTearDown(() {
+        if (root.existsSync()) root.deleteSync(recursive: true);
+      });
+
+      final repoDir = p.join(root.path, 'flutter', 'branch_demo');
+      final gitDir = Directory(p.join(repoDir, '.git'))..createSync(recursive: true);
+      File(p.join(gitDir.path, 'config')).writeAsStringSync('''
+[remote "origin"]
+\turl = https://github.com/acme/branch_demo.git
+''');
+
+      final fakeBackend = _FakeGitBackend()
+        ..branches = const [
+          GitBranchInfo(name: 'main', isCurrent: true),
+          GitBranchInfo(name: 'feat/merged'),
+          GitBranchInfo(name: 'feat/unmerged', upstream: 'origin/feat/unmerged', ahead: 2),
+        ]
+        ..unmergedBranches.add('feat/unmerged');
+
+      final store = GitCatalogStore(
+        sourceRoot: root.path,
+        readRemoteOrigin: (_) async => null,
+      );
+      await store.save([
+        GitRepoEntry(
+          key: 'github.com/acme/branch_demo',
+          name: 'Branch Demo',
+          group: GitRepoGroup.mobileApp,
+          remoteUrl: 'https://github.com/acme/branch_demo.git',
+          localPath: repoDir,
+        ),
+      ]);
+
+      final controller = GitManagerController(
+        store: store,
+        backend: fakeBackend,
+        github: GitHubPrService(secureStore: _MemStore()),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppCyberTheme.themeData(AppThemeChoice.console),
+          home: GitManagerView(controller: controller),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Branches & Stash tab
+      await tester.tap(find.textContaining('Nhánh (3)'));
+      await tester.pumpAndSettle();
+
+      // Current branch cannot be deleted; other local branches show Delete
+      expect(find.byKey(const Key('git-delete-branch-main')), findsNothing);
+      expect(find.byKey(const Key('git-delete-branch-feat/merged')), findsOneWidget);
+      expect(find.byKey(const Key('git-delete-branch-feat/unmerged')), findsOneWidget);
+
+      // Safe delete merged branch
+      await tester.tap(find.byKey(const Key('git-delete-branch-feat/merged')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-delete-branch-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(fakeBackend.deletedBranches, [('feat/merged', false)]);
+      expect(find.byKey(const Key('git-delete-branch-feat/merged')), findsNothing);
+
+      // Safe delete unmerged branch -> follow-up force confirmation -> deletes with -D
+      await tester.tap(find.byKey(const Key('git-delete-branch-feat/unmerged')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('git-delete-branch-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('git-delete-branch-force-confirm')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('git-delete-branch-force-confirm')));
+      await tester.pumpAndSettle();
+
+      expect(fakeBackend.deletedBranches, [
+        ('feat/merged', false),
+        ('feat/unmerged', true),
+      ]);
+      expect(find.byKey(const Key('git-delete-branch-feat/unmerged')), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('GitManagerController Add / Edit / Remove / Scan repos', () {
+    test('supports local-only Git repos without remote, detects non-Git folders, links unlinked catalog matches on scan, and preserves custom repos on reimport', () async {
+      final root = await Directory.systemTemp.createTemp('amc-git-add-ctrl');
+      addTearDown(() async {
+        if (await root.exists()) await root.delete(recursive: true);
+      });
+
+      // Local-only Git repo (no remote origin)
+      final localOnlyDir = p.join(root.path, 'scratch_local_repo');
+      await Directory(localOnlyDir).create(recursive: true);
+      await _git(localOnlyDir, ['init', '-b', 'main']);
+      await _git(localOnlyDir, ['config', 'user.name', 'Test']);
+      await _git(localOnlyDir, ['config', 'user.email', 'test@local']);
+      await File(p.join(localOnlyDir, 'README.md')).writeAsString('hello\n');
+      await _git(localOnlyDir, ['add', '.']);
+      await _git(localOnlyDir, ['commit', '-m', 'init local']);
+
+      // Non-Git directory
+      final notGitDir = p.join(root.path, 'plain_folder');
+      await Directory(notGitDir).create(recursive: true);
+
+      // Local checkout matching unlinked seed repo AutoBis
+      final autobisDir = p.join(root.path, 'flutter', 'autobis_app');
+      await Directory(autobisDir).create(recursive: true);
+      await _git(autobisDir, ['init', '-b', 'main']);
+      await _git(autobisDir, ['remote', 'add', 'origin', 'https://github.com/escovietnam-vn/autobis_app.git']);
+
+      final store = GitCatalogStore(
+        sourceRoot: root.path,
+        readRemoteOrigin: (_) async => null,
+      );
+      final controller = GitManagerController(
+        store: store,
+        github: GitHubPrService(secureStore: _MemStore()),
+      );
+      await controller.initialize();
+      expect(controller.entries.length, 21);
+
+      // Non-Git directory rejected
+      final badInspection = await controller.inspectLocalFolderForAdd(notGitDir);
+      expect(badInspection.isGitRepo, isFalse);
+      final badAdd = await controller.addRepo(
+        name: 'Plain',
+        group: GitRepoGroup.extended,
+        localPath: notGitDir,
+      );
+      expect(badAdd.added, isFalse);
+
+      // Invalid URL rejected
+      final badUrlAdd = await controller.addRepo(
+        name: 'Bad',
+        group: GitRepoGroup.extended,
+        remoteUrl: 'not-a-git-url',
+      );
+      expect(badUrlAdd.added, isFalse);
+
+      // Local-only Git repo accepted, inspected, and writable via coordinated commit
+      final localInspection = await controller.inspectLocalFolderForAdd(localOnlyDir);
+      expect(localInspection.isGitRepo, isTrue);
+      expect(localInspection.remoteUrl, isNull);
+      expect(localInspection.branch, 'main');
+
+      final addedLocal = await controller.addRepo(
+        name: 'Scratch Local',
+        group: GitRepoGroup.extended,
+        localPath: localOnlyDir,
+      );
+      expect(addedLocal.added, isTrue);
+      expect(addedLocal.entry!.key, startsWith('local/'));
+      expect(controller.selectedStatus?.branch, 'main');
+
+      await File(p.join(localOnlyDir, 'README.md')).writeAsString('updated\n');
+      final stageRes = await controller.stageAll();
+      expect(stageRes.succeeded, isTrue);
+      final commitRes = await controller.commitStaged('local commit');
+      expect(commitRes.succeeded, isTrue);
+
+      // Scan root: finds AutoBis as existingUnlinkedEntry (and excludes already-added localOnlyDir)
+      final discovered = await controller.discoverUnaddedLocalRepos(root.path);
+      expect(discovered.length, 1);
+      expect(discovered.single.existingUnlinkedEntry?.name, 'AutoBis');
+
+      final bulkRes = await controller.addDiscoveredRepos(discovered);
+      expect(bulkRes.addedCount, 0);
+      expect(bulkRes.linkedCount, 1);
+      expect(controller.entries.length, 22); // Still 22, AutoBis linked not duplicated!
+      expect(
+        controller.entries.firstWhere((e) => e.name == 'AutoBis').localPath,
+        p.normalize(autobisDir),
+      );
+
+      // Editing local-only repo to add a GitHub remote migrates its key cleanly
+      final localEntry = controller.entries.firstWhere((e) => e.name == 'Scratch Local');
+      final editRes = await controller.updateRepo(
+        localEntry,
+        name: 'Scratch Cloud',
+        group: GitRepoGroup.mobileApp,
+        remoteUrl: 'https://github.com/acme/scratch_cloud.git',
+        localPath: localOnlyDir,
+        maintenanceStatus: GitMaintenanceStatus.maintaining,
+        deploymentStatus: GitDeploymentStatus.unknown,
+        notes: 'Migrated to GitHub',
+      );
+      expect(editRes.updated, isTrue);
+      expect(editRes.entry!.key, 'github.com/acme/scratch_cloud');
+      expect(controller.entries.length, 22);
+      expect(controller.entries.any((e) => e.key.startsWith('local/')), isFalse);
+
+      // Re-importing default 21-repo seed preserves the custom added repo
+      await controller.reimportDefaultCatalog();
+      expect(controller.entries.length, 22);
+      expect(
+        controller.entries.any((e) => e.key == 'github.com/acme/scratch_cloud'),
+        isTrue,
+      );
     });
   });
 }

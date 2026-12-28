@@ -47,6 +47,8 @@ void main() {
       );
       await settings.setFontScale(double.infinity);
       expect(settings.fontScale.value, 1);
+      final restored = await AppSettingsService().init();
+      expect(restored.fontScale.value, 1);
     },
   );
 

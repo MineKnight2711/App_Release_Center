@@ -30,6 +30,7 @@ class MacStoreGitBackend implements GitBackend {
         code: code,
         hasMergeConflict: code == 'merge_conflict',
         pushRejected: code == 'push_rejected',
+        branchNotMerged: code == 'branch_not_merged',
         needsBookmarkReselect: needsReselect,
         worktreeMetadataPath: code == 'repository_access_worktree'
             ? e.details?.toString()
@@ -193,6 +194,17 @@ class MacStoreGitBackend implements GitBackend {
         'path': repoPath,
         'branchName': branchName,
       });
+
+  @override
+  Future<void> deleteBranch(
+    String repoPath,
+    String branchName, {
+    bool force = false,
+  }) => _call<Object?>('gitDeleteBranch', {
+    'path': repoPath,
+    'branchName': branchName,
+    'force': force,
+  });
 
   @override
   Future<void> fetch(

@@ -9,6 +9,7 @@ import 'package:app_management_center/app/models/ios_release.dart';
 import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
 import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/app_store_project_inspector_service.dart';
+import 'package:app_management_center/app/services/ios_export_compliance_service.dart';
 import 'package:app_management_center/app/services/ios_release_backend.dart';
 import 'package:app_management_center/app/services/ios_release_fastfile.dart';
 import 'package:app_management_center/app/services/ios_release_script.dart';
@@ -29,6 +30,7 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
     this.autoHealer,
     this.onApproveFix,
     this.analytics,
+    this.exportCompliance = const IosExportComplianceService(),
     Directory? root,
     bool Function()? isMacOS,
     this.pollInterval = const Duration(seconds: 20),
@@ -40,6 +42,7 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
   final ReleaseAutoHealerService? autoHealer;
   ReleaseFixApprovalCallback? onApproveFix;
   final FeatureAnalyticsService? analytics;
+  final IosExportComplianceService exportCompliance;
   final Future<AppStoreCredentials> Function(String) credentials;
   Directory? _root;
   final bool _customRoot;
@@ -464,6 +467,18 @@ class IosReleaseWorkflowService implements IosReleaseBackend {
   Future<void> _preflight(IosReleaseRun run) async {
     final project = run.project;
     final settings = run.settings;
+    // Automatically declare ITSAppUsesNonExemptEncryption=false in Info.plist
+    // during prepare (before sourceHash is frozen) for projects that have not
+    // declared export compliance yet, so TestFlight never flags Missing Compliance.
+    if (run.sourceHash == null) {
+      final complianceFix = await exportCompliance.fixProject(project.path);
+      if (complianceFix.changed) {
+        runner.appendSystemLog(
+          '[Export Compliance] ${complianceFix.message} '
+          '(tự động tránh lỗi Missing Compliance trên TestFlight).',
+        );
+      }
+    }
     await _command(project.path, '/usr/bin/xcodebuild', ['-version']);
     await _runHealedIosCommand(
       run: run,

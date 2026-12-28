@@ -13,6 +13,7 @@ class AppStoreProject {
     this.hasSavedIssuerId = false,
     this.hasSavedTeamId = false,
     this.inHouse = false,
+    this.sharedCredentialsProjectId,
   });
 
   final String id;
@@ -26,6 +27,10 @@ class AppStoreProject {
   final bool hasSavedTeamId;
   final bool inHouse;
 
+  /// Optional ID of another [AppStoreProject] in the same Apple Developer
+  /// organization whose saved `.p8` credentials this project shares live.
+  final String? sharedCredentialsProjectId;
+
   String get name {
     final trimmed = displayName.trim();
     return trimmed.isEmpty ? p.basename(path) : trimmed;
@@ -33,6 +38,11 @@ class AppStoreProject {
 
   bool get hasSavedRequiredCredentials {
     return hasSavedP8PrivateKey && hasSavedKeyId && hasSavedIssuerId;
+  }
+
+  bool get usesSharedCredentials {
+    final shared = sharedCredentialsProjectId?.trim();
+    return shared != null && shared.isNotEmpty && shared != id;
   }
 
   AppStoreProject copyWith({
@@ -46,7 +56,13 @@ class AppStoreProject {
     bool? hasSavedIssuerId,
     bool? hasSavedTeamId,
     bool? inHouse,
+    String? sharedCredentialsProjectId,
+    bool clearSharedCredentialsProjectId = false,
   }) {
+    final nextSharedId = clearSharedCredentialsProjectId
+        ? null
+        : (sharedCredentialsProjectId ?? this.sharedCredentialsProjectId);
+    final normalizedSharedId = nextSharedId?.trim();
     return AppStoreProject(
       id: id ?? this.id,
       path: path ?? this.path,
@@ -58,6 +74,10 @@ class AppStoreProject {
       hasSavedIssuerId: hasSavedIssuerId ?? this.hasSavedIssuerId,
       hasSavedTeamId: hasSavedTeamId ?? this.hasSavedTeamId,
       inHouse: inHouse ?? this.inHouse,
+      sharedCredentialsProjectId:
+          normalizedSharedId == null || normalizedSharedId.isEmpty
+          ? null
+          : normalizedSharedId,
     );
   }
 
@@ -83,10 +103,13 @@ class AppStoreProject {
       'hasSavedIssuerId': hasSavedIssuerId,
       'hasSavedTeamId': hasSavedTeamId,
       'inHouse': inHouse,
+      if (usesSharedCredentials)
+        'sharedCredentialsProjectId': sharedCredentialsProjectId!.trim(),
     };
   }
 
   factory AppStoreProject.fromJson(Map<String, Object?> json) {
+    final rawShared = (json['sharedCredentialsProjectId'] as String?)?.trim();
     return AppStoreProject(
       id: (json['id'] as String?) ?? '',
       path: (json['path'] as String?) ?? '',
@@ -98,6 +121,33 @@ class AppStoreProject {
       hasSavedIssuerId: (json['hasSavedIssuerId'] as bool?) ?? false,
       hasSavedTeamId: (json['hasSavedTeamId'] as bool?) ?? false,
       inHouse: (json['inHouse'] as bool?) ?? false,
+      sharedCredentialsProjectId: rawShared == null || rawShared.isEmpty
+          ? null
+          : rawShared,
     );
+  }
+}
+
+/// Resolves the canonical credential owner project ID for [projectId],
+/// following [AppStoreProject.sharedCredentialsProjectId] safely with cycle
+/// protection and dangling-link fallback.
+String resolveAppStoreCredentialOwnerId(
+  String projectId,
+  Iterable<AppStoreProject> projects,
+) {
+  final byId = <String, AppStoreProject>{
+    for (final project in projects) project.id: project,
+  };
+  var currentId = projectId;
+  final visited = <String>{currentId};
+
+  while (true) {
+    final current = byId[currentId];
+    final nextId = current?.sharedCredentialsProjectId?.trim();
+    if (nextId == null || nextId.isEmpty) return currentId;
+    if (!byId.containsKey(nextId) || !visited.add(nextId)) {
+      return currentId;
+    }
+    currentId = nextId;
   }
 }

@@ -40,6 +40,14 @@ abstract interface class GitBackend {
 
   Future<void> checkoutBranch(String repoPath, String branchName);
 
+  /// Deletes a local branch (`git branch -d` when [force] is false, or
+  /// `git branch -D` when [force] is true).
+  Future<void> deleteBranch(
+    String repoPath,
+    String branchName, {
+    bool force = false,
+  });
+
   Future<void> fetch(
     String repoPath, {
     String remote = 'origin',

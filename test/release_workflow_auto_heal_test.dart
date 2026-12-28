@@ -93,9 +93,62 @@ void main() {
       );
     },
   );
+
+  test(
+    'Android ReleaseWorkflow auto-heals failed control_ver_code.sh parse error by syncing pubspec.yaml directly and continuing',
+    () async {
+      final harness = await _AutoHealWorkflowHarness.create(
+        deployBehavior: _DeployBehavior.succeed,
+        failVersionCodeWithParseError: true,
+      );
+      addTearDown(harness.dispose);
+
+      await harness.prepare();
+      final result = await harness.service.start();
+
+      expect(result.isCompleted, isTrue);
+      expect(result.proposedVersion, '1.2.4+12');
+      final pubspecText = await File(
+        p.join(harness.project.path, 'pubspec.yaml'),
+      ).readAsString();
+      expect(pubspecText, contains('version: 1.2.4+12'));
+
+      final versionStep = result.steps.firstWhere(
+        (s) => s.kind == ReleaseWorkflowStepKind.versionCode,
+      );
+      expect(versionStep.status, ReleaseStepStatus.succeeded);
+      expect(versionStep.healAttempts, hasLength(1));
+      expect(
+        versionStep.healAttempts.single.ruleId,
+        'pb_direct_pubspec_version_sync',
+      );
+      expect(
+        versionStep.healAttempts.single.outcome,
+        ReleaseHealAttemptOutcome.fixed,
+      );
+
+      expect(harness.ledger.records, hasLength(1));
+      expect(
+        harness.ledger.records.single.category,
+        ReleaseErrorCategory.fastlaneEnvironment,
+      );
+      expect(
+        harness.ledger.records.single.ruleId,
+        'fastlane_version_script_parse',
+      );
+      expect(
+        harness.ledger.records.single.finalOutcome,
+        ReleaseErrorFinalOutcome.autoFixed,
+      );
+    },
+  );
 }
 
-enum _DeployBehavior { duplicateBuildThenSuccess, storePermission403 }
+enum _DeployBehavior {
+  succeed,
+  duplicateBuildThenSuccess,
+  storePermission403,
+}
 
 class _AutoHealWorkflowHarness {
   _AutoHealWorkflowHarness({
@@ -116,6 +169,7 @@ class _AutoHealWorkflowHarness {
 
   static Future<_AutoHealWorkflowHarness> create({
     required _DeployBehavior deployBehavior,
+    bool failVersionCodeWithParseError = false,
   }) async {
     final root = await Directory.systemTemp.createTemp('amc_wf_heal_test_');
     final project = await Directory(p.join(root.path, 'demo_app')).create();
@@ -161,7 +215,10 @@ end
 
     final catalog = ScriptCatalogService();
     final releaseProject = await catalog.inspect(project.path);
-    final runner = _FakeAutoHealRunner(deployBehavior: deployBehavior);
+    final runner = _FakeAutoHealRunner(
+      deployBehavior: deployBehavior,
+      failVersionCodeWithParseError: failVersionCodeWithParseError,
+    );
     final ledger = ReleaseErrorLedgerStore(rootDirectory: ledgerDir);
     final guard = ReleaseWorkspaceGuard(snapshotRoot: snapDir);
     final healer = ReleaseAutoHealerService(
@@ -235,9 +292,13 @@ end
 }
 
 class _FakeAutoHealRunner extends ReleaseRunnerService {
-  _FakeAutoHealRunner({required this.deployBehavior});
+  _FakeAutoHealRunner({
+    required this.deployBehavior,
+    this.failVersionCodeWithParseError = false,
+  });
 
   final _DeployBehavior deployBehavior;
+  final bool failVersionCodeWithParseError;
   int buildRuns = 0;
   int deployRuns = 0;
 
@@ -252,6 +313,13 @@ class _FakeAutoHealRunner extends ReleaseRunnerService {
     bool trackWorkflowStep = true,
   }) async {
     if (script.kind == ReleaseScriptKind.versionCode) {
+      if (failVersionCodeWithParseError) {
+        return const CommandRunResult(
+          exitCode: 1,
+          output:
+              "Fetching version codes...\nCould not parse version codes. store='' local=''\nWARNING: fastlane requires your locale to be set to UTF-8.\n",
+        );
+      }
       await _rewritePubspec(project.path, code: int.parse(args[1]));
     } else if (script.kind == ReleaseScriptKind.versionName) {
       await _rewritePubspec(project.path, name: args[1]);

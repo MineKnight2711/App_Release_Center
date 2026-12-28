@@ -20,6 +20,8 @@ class _ReleaseOptions extends GetView<HomeController> {
             const SizedBox(height: 10),
             const _ReleaseAutoHealOptions(),
             const SizedBox(height: 10),
+            const _IosExportComplianceOptions(),
+            const SizedBox(height: 10),
             _PlayImageOptions(project: project!),
             const SizedBox(height: 10),
             const _GoogleDriveFallbackOptions(),
@@ -27,6 +29,8 @@ class _ReleaseOptions extends GetView<HomeController> {
           ],
           if (!hasPlayTools) ...[
             const _ReleaseAutoHealOptions(),
+            const SizedBox(height: 10),
+            const _IosExportComplianceOptions(),
             const SizedBox(height: 10),
             _HudCardShell(
               padding: const EdgeInsets.all(10),
@@ -92,7 +96,8 @@ class _PlayUploadOptions extends GetView<HomeController> {
       final isGenerating = controller.isGeneratingReleaseNotes.value;
       final canQuickGenerate =
           controller.project.value != null &&
-          controller.hasGeminiApiKey.value &&
+          (controller.hasGeminiApiKey.value ||
+              controller.releaseNotesGenerator.hasFallbackModel) &&
           !controller.runner.isBusy &&
           !isGenerating;
 
@@ -346,7 +351,7 @@ class _AiReleaseNotesOptionsState extends State<_AiReleaseNotesOptions> {
       final canSave = hasKey && !isBusy;
       final canGenerate =
           controller.project.value != null &&
-          hasKey &&
+          (hasKey || controller.releaseNotesGenerator.hasFallbackModel) &&
           !controller.runner.isBusy &&
           !isBusy;
 
@@ -971,5 +976,145 @@ class _ReleaseAutoHealOptionsState extends State<_ReleaseAutoHealOptions> {
       return '${kind.displayLabel} (${availability.isInstalled ? 'đã cài' : 'chưa có'})';
     }
     return kind.displayLabel;
+  }
+}
+
+class _IosExportComplianceOptions extends StatefulWidget {
+  const _IosExportComplianceOptions();
+
+  @override
+  State<_IosExportComplianceOptions> createState() =>
+      _IosExportComplianceOptionsState();
+}
+
+class _IosExportComplianceOptionsState
+    extends State<_IosExportComplianceOptions> {
+  bool? _expandedOverride;
+
+  HomeController get controller => Get.find<HomeController>();
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      AppLocaleService.currentLanguage;
+      final inspection = controller.currentProjectIosCompliance.value;
+      final missing = inspection?.needsFix == true;
+      final hasIos = inspection?.hasIosProject == true;
+      final isBusy = controller.isFixingIosCompliance.value;
+      final expanded = _expandedOverride ?? missing;
+
+      final statusLabel = inspection == null
+          ? trBi('Chưa kiểm tra', 'Not checked')
+          : switch (inspection.state) {
+              IosExportComplianceState.missing => trBi(
+                'Thiếu khai báo',
+                'Missing',
+              ),
+              IosExportComplianceState.declaredFalse => trBi(
+                'Đã khai báo (false)',
+                'Declared (false)',
+              ),
+              IosExportComplianceState.declaredTrue => trBi(
+                'Đã khai báo (true)',
+                'Declared (true)',
+              ),
+              IosExportComplianceState.noIosProject => trBi(
+                'Không có iOS',
+                'No iOS',
+              ),
+              IosExportComplianceState.invalidPlist => trBi(
+                'Info.plist lỗi',
+                'Invalid plist',
+              ),
+            };
+      final statusIcon = switch (inspection?.state) {
+        IosExportComplianceState.missing => Icons.warning_amber_rounded,
+        IosExportComplianceState.declaredFalse ||
+        IosExportComplianceState.declaredTrue => Icons.verified_outlined,
+        IosExportComplianceState.invalidPlist => Icons.error_outline,
+        _ => Icons.verified_user_outlined,
+      };
+
+      return _HudCardShell(
+        active: missing || isBusy,
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _OptionsAccordionHeader(
+              key: const Key('toggle-ios-compliance-accordion'),
+              icon: Icons.verified_user_outlined,
+              title: trBi(
+                'iOS Export Compliance',
+                'iOS Export Compliance',
+              ),
+              expanded: expanded,
+              statusIcon: statusIcon,
+              statusLabel: statusLabel,
+              statusHighlighted: missing || (hasIos && !missing),
+              onToggle: () => setState(() => _expandedOverride = !expanded),
+            ),
+            if (expanded) ...[
+              const SizedBox(height: 8),
+              Text(
+                trBi(
+                  'Tự động thêm ITSAppUsesNonExemptEncryption=false vào ios/Runner/Info.plist cho dự án chưa khai báo để tránh lỗi Missing Compliance trên TestFlight (không ghi đè dự án đã khai báo).',
+                  'Automatically adds ITSAppUsesNonExemptEncryption=false to ios/Runner/Info.plist when missing so TestFlight never flags Missing Compliance (preserves existing declarations).',
+                ),
+                style: AppCyberTheme.dataTextStyle(
+                  size: 10.6,
+                  color: AppCyberTheme.textMuted,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton.tonalIcon(
+                    key: const Key('fix-current-ios-compliance-button'),
+                    onPressed:
+                        isBusy || controller.project.value == null
+                        ? null
+                        : controller.fixCurrentProjectIosMissingCompliance,
+                    icon: isBusy
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_fix_high_outlined, size: 16),
+                    label: Text(
+                      trBi('Fix dự án hiện tại', 'Fix current project'),
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('fix-all-ios-compliance-button'),
+                    onPressed: isBusy
+                        ? null
+                        : controller.fixAllProjectsIosMissingCompliance,
+                    icon: const Icon(Icons.playlist_add_check_outlined, size: 16),
+                    label: Text(
+                      trBi('Quét & fix tất cả dự án', 'Scan & fix all projects'),
+                    ),
+                  ),
+                ],
+              ),
+              if (controller.iosComplianceStatus.value.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  controller.iosComplianceStatus.value,
+                  style: AppCyberTheme.dataTextStyle(
+                    size: 10.6,
+                    color: AppCyberTheme.textMuted,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      );
+    });
   }
 }

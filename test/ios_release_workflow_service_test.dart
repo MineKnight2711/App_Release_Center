@@ -709,6 +709,35 @@ assert first != release.source_digest(), 'Ignored env was omitted from source di
   );
 
   test(
+    'prepare auto-fixes missing ITSAppUsesNonExemptEncryption in Info.plist before freezing source hash',
+    () async {
+      final plist = File(
+        p.join(projectDirectory.path, 'ios', 'Runner', 'Info.plist'),
+      );
+      await plist.create(recursive: true);
+      await plist.writeAsString('''<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>CFBundleIdentifier</key>
+\t<string>\$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+</dict>
+</plist>
+''');
+      runner.sourceFiles.add('ios/Runner/Info.plist');
+
+      final run = await service.prepare(project: project, settings: settings);
+      expect(
+        await plist.readAsString(),
+        contains('<key>ITSAppUsesNonExemptEncryption</key>\n\t<false/>'),
+      );
+      // Build succeeds cleanly because Info.plist was patched before sourceHash was frozen.
+      await service.build(run);
+      expect(run.status, IosReleaseStatus.built);
+    },
+  );
+
+  test(
     'answers export compliance only when enabled and only when missing',
     () async {
       runner.missingCompliance = true;

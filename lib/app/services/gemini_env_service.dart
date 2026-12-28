@@ -2,14 +2,51 @@ import 'dart:io';
 
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 class GeminiEnvService extends GetxService {
-  GeminiEnvService({Directory? rootDirectory})
-    : _rootDirectory = rootDirectory ?? Directory.current;
+  GeminiEnvService({
+    Directory? rootDirectory,
+    Future<Directory> Function()? supportDirectoryProvider,
+    Directory Function()? currentDirectoryProvider,
+  }) : _explicitRootDirectory = rootDirectory,
+       _supportDirectoryProvider =
+           supportDirectoryProvider ?? getApplicationSupportDirectory,
+       _currentDirectoryProvider =
+           currentDirectoryProvider ?? (() => Directory.current);
 
-  final Directory _rootDirectory;
+  final Directory? _explicitRootDirectory;
+  final Future<Directory> Function() _supportDirectoryProvider;
+  final Directory Function() _currentDirectoryProvider;
 
-  File get envFile => File(p.join(_rootDirectory.path, '.env'));
+  Directory? _cachedWritableRoot;
+
+  /// Legacy synchronous accessor used by tests with an explicit [rootDirectory].
+  File get envFile => File(
+    p.join(
+      (_explicitRootDirectory ?? _cachedWritableRoot ?? _currentDirectoryProvider())
+          .path,
+      '.env',
+    ),
+  );
+
+  Future<File> resolveEnvFile() async {
+    final explicit = _explicitRootDirectory;
+    if (explicit != null) {
+      return File(p.join(explicit.path, '.env'));
+    }
+    final dir = _cachedWritableRoot ??= await _supportDirectoryProvider();
+    return File(p.join(dir.path, '.env'));
+  }
+
+  File? _devFallbackEnvFile() {
+    if (_explicitRootDirectory != null) return null;
+    final currentPath = _currentDirectoryProvider().path;
+    // Packaged macOS `.app` bundles launch with CWD = `/` (read-only).
+    if (currentPath == '/' || currentPath.isEmpty) return null;
+    final file = File(p.join(currentPath, '.env'));
+    return file.existsSync() ? file : null;
+  }
 
   Future<String?> readApiKey() async {
     final fromFile = await readValue(_geminiApiKeyName);
@@ -40,23 +77,39 @@ class GeminiEnvService extends GetxService {
   }
 
   Future<String?> readValue(String key) async {
-    if (!envFile.existsSync()) return null;
+    final primary = await resolveEnvFile();
+    final fromPrimary = await _readKeyFromFile(primary, key);
+    if (fromPrimary != null) return fromPrimary;
 
-    final keyPattern = _keyPattern(key);
-    for (final line in await envFile.readAsLines()) {
-      final match = keyPattern.firstMatch(line);
-      if (match == null) continue;
-      return _decodeEnvValue(match.group(1) ?? '');
+    final fallback = _devFallbackEnvFile();
+    if (fallback != null && !p.equals(fallback.path, primary.path)) {
+      return _readKeyFromFile(fallback, key);
     }
 
     return null;
   }
 
   Future<void> writeValue(String key, String value) async {
+    final target = await resolveEnvFile();
+    await target.parent.create(recursive: true);
+
+    // Seed existing keys from a local dev `.env` on first write so keys such
+    // as ARC_RESOURCE_EXPORT_KEY stay intact when migrating to App Support.
+    if (!target.existsSync()) {
+      final fallback = _devFallbackEnvFile();
+      if (fallback != null && !p.equals(fallback.path, target.path)) {
+        try {
+          await fallback.copy(target.path);
+        } on FileSystemException {
+          // Proceed with a fresh .env if copying fails.
+        }
+      }
+    }
+
     final encodedLine = '$key=${_encodeEnvValue(value)}';
-    final newline = await _preferredNewline();
-    final lines = envFile.existsSync()
-        ? await envFile.readAsLines()
+    final newline = await _preferredNewline(target);
+    final lines = target.existsSync()
+        ? await target.readAsLines()
         : <String>[];
     final keyPattern = _keyPattern(key);
     var replaced = false;
@@ -73,12 +126,25 @@ class GeminiEnvService extends GetxService {
       nextLines.add(encodedLine);
     }
 
-    await envFile.writeAsString('${nextLines.join(newline)}$newline');
+    await target.writeAsString('${nextLines.join(newline)}$newline');
   }
 
-  Future<String> _preferredNewline() async {
-    if (!envFile.existsSync()) return Platform.lineTerminator;
-    final source = await envFile.readAsString();
+  Future<String?> _readKeyFromFile(File file, String key) async {
+    if (!file.existsSync()) return null;
+
+    final keyPattern = _keyPattern(key);
+    for (final line in await file.readAsLines()) {
+      final match = keyPattern.firstMatch(line);
+      if (match == null) continue;
+      return _decodeEnvValue(match.group(1) ?? '');
+    }
+
+    return null;
+  }
+
+  Future<String> _preferredNewline(File file) async {
+    if (!file.existsSync()) return Platform.lineTerminator;
+    final source = await file.readAsString();
     return source.contains('\r\n') ? '\r\n' : '\n';
   }
 

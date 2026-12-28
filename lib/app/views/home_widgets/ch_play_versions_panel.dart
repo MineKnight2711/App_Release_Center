@@ -29,20 +29,27 @@ class _StoreVersionsPanel extends GetView<HomeController> {
                 final appStoreProjects = _selectedAppStoreProjects(
                   selectedProject.path,
                 );
-                if (chPlayProjects.isEmpty && appStoreProjects.isEmpty) {
-                  return SingleChildScrollView(
-                    child: _StoreVersionsSetupPrompt(
+
+                final hasAppStoreP8 = appStoreProjects.any(
+                  (project) => project.hasSavedRequiredCredentials,
+                );
+
+                final cards = <Widget>[
+                  if (chPlayProjects.isEmpty && appStoreProjects.isEmpty)
+                    _StoreVersionsSetupPrompt(
                       project: selectedProject,
                       compact: compact,
                     ),
-                  );
-                }
-
-                final cards = <Widget>[
                   for (final project in chPlayProjects)
                     _ChPlayProjectCard(project: project, compact: compact),
                   for (final project in appStoreProjects)
                     _AppStoreProjectCard(project: project, compact: compact),
+                  if (!hasAppStoreP8)
+                    _ArfLocalIosBuildCard(
+                      project: selectedProject,
+                      compact: compact,
+                      hasAppStoreEntryWithoutP8: appStoreProjects.isNotEmpty,
+                    ),
                 ];
 
                 if (compact) {
@@ -194,6 +201,7 @@ class _StoreVersionsPanel extends GetView<HomeController> {
     final selectedProject = controller.project.value;
     if (selectedProject == null) return;
 
+    await controller.refreshArfAvailability();
     for (final project in _selectedChPlayProjects(selectedProject.path)) {
       await controller.refreshChPlayProject(project);
     }
@@ -1206,8 +1214,21 @@ class _AppStoreProjectCard extends GetView<HomeController> {
         if (project.hasSavedTeamId) 'Team ID',
         if (project.inHouse) 'In-house',
       ];
+      final sharedSource = controller.sharedCredentialSourceFor(project);
+      final sharedDependents = controller.sharedCredentialDependentsOf(
+        project.id,
+      );
+      final credentialLabel = sharedSource != null
+          ? 'Dùng chung P8 với ${sharedSource.name}'
+          : project.hasSavedRequiredCredentials
+          ? (sharedDependents.isEmpty
+                ? 'API key đã lưu'
+                : sharedDependents.length == 1
+                ? 'API key đã lưu · chia sẻ: ${sharedDependents.single.name}'
+                : 'API key đã lưu · chia sẻ: ${sharedDependents.length} dự án')
+          : 'Chưa lưu key';
       final footerParts = <String>[
-        project.hasSavedRequiredCredentials ? 'API key đã lưu' : 'Chưa lưu key',
+        credentialLabel,
         if (currentSnapshot.appStoreState != null)
           currentSnapshot.appStoreState!,
         _formatCheckedAt(currentSnapshot.lastCheckedAt),
@@ -1436,7 +1457,9 @@ class _AppStoreProjectCard extends GetView<HomeController> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              project.hasSavedRequiredCredentials
+                              sharedSource != null
+                                  ? Icons.link_rounded
+                                  : project.hasSavedRequiredCredentials
                                   ? Icons.lock_outlined
                                   : Icons.lock_open_outlined,
                               size: 13.5,
@@ -1555,6 +1578,9 @@ class _AppStoreProjectActions extends GetView<HomeController> {
       final isRunning = controller.runner.isBusy;
       final isRefreshing =
           controller.appStoreSnapshots[project.id]?.isRefreshing ?? false;
+      final shareableSources = !project.hasSavedRequiredCredentials
+          ? controller.shareableAppStoreCredentialSourcesFor(project)
+          : const <AppStoreProject>[];
       if (compact) {
         return Row(
           mainAxisSize: MainAxisSize.min,
@@ -1586,6 +1612,15 @@ class _AppStoreProjectActions extends GetView<HomeController> {
                     )
                   : const Icon(Icons.refresh_outlined, size: 18),
             ),
+            if (shareableSources.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              _buildQuickShareControl(
+                context,
+                sources: shareableSources,
+                compact: true,
+                disabled: isRunning || isRefreshing,
+              ),
+            ],
             const SizedBox(width: 4),
             IconButton(
               tooltip: 'Thông tin đăng nhập',
@@ -1646,6 +1681,13 @@ class _AppStoreProjectActions extends GetView<HomeController> {
               label: const Text('Release'),
             ),
           ),
+          if (shareableSources.isNotEmpty)
+            _buildQuickShareControl(
+              context,
+              sources: shareableSources,
+              compact: false,
+              disabled: isRunning || isRefreshing,
+            ),
           Tooltip(
             message: 'Làm mới',
             child: OutlinedButton.icon(
@@ -1692,6 +1734,112 @@ class _AppStoreProjectActions extends GetView<HomeController> {
     });
   }
 
+  Widget _buildQuickShareControl(
+    BuildContext context, {
+    required List<AppStoreProject> sources,
+    required bool compact,
+    required bool disabled,
+  }) {
+    final key = Key('appstore-quick-share-p8-${project.id}');
+    if (sources.length == 1) {
+      final source = sources.single;
+      final tooltip = 'Dùng chung cấu hình P8 với ${source.name}';
+      if (compact) {
+        return IconButton(
+          key: key,
+          tooltip: tooltip,
+          visualDensity: VisualDensity.compact,
+          constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+          padding: EdgeInsets.zero,
+          onPressed: disabled
+              ? null
+              : () => unawaited(_applyQuickShare(context, source)),
+          icon: const Icon(Icons.link_outlined, size: 18),
+        );
+      }
+      return Tooltip(
+        message: tooltip,
+        child: FilledButton.tonalIcon(
+          key: key,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 36),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+          ),
+          onPressed: disabled
+              ? null
+              : () => unawaited(_applyQuickShare(context, source)),
+          icon: const Icon(Icons.link_outlined, size: 16),
+          label: const Text('Dùng chung P8'),
+        ),
+      );
+    }
+
+    return PopupMenuButton<AppStoreProject>(
+      key: key,
+      enabled: !disabled,
+      tooltip: 'Dùng chung cấu hình P8 với dự án khác',
+      onSelected: (source) => unawaited(_applyQuickShare(context, source)),
+      itemBuilder: (_) => [
+        for (final source in sources)
+          PopupMenuItem<AppStoreProject>(
+            value: source,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Dùng chung với ${source.name}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                if (source.bundleId.isNotEmpty)
+                  Text(
+                    source.bundleId,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 10.2,
+                      color: AppCyberTheme.textMuted,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+      child: compact
+          ? const SizedBox(
+              width: 34,
+              height: 34,
+              child: Icon(Icons.link_outlined, size: 18),
+            )
+          : IgnorePointer(
+              child: FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 0,
+                  ),
+                ),
+                onPressed: disabled ? null : () {},
+                icon: const Icon(Icons.link_outlined, size: 16),
+                label: const Text('Dùng chung P8'),
+              ),
+            ),
+    );
+  }
+
+  Future<void> _applyQuickShare(
+    BuildContext context,
+    AppStoreProject source,
+  ) async {
+    try {
+      await controller.shareAppStoreCredentials(
+        target: project,
+        source: source,
+      );
+    } catch (error) {
+      controller.runner.appendSystemLog('Dùng chung P8 lỗi: $error');
+    }
+  }
+
   Future<void> _editAppStoreProject(
     BuildContext context,
     AppStoreProject project,
@@ -1706,6 +1854,7 @@ class _AppStoreProjectActions extends GetView<HomeController> {
     BuildContext context,
     AppStoreProject project,
   ) async {
+    final dependents = controller.sharedCredentialDependentsOf(project.id);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
@@ -1713,7 +1862,25 @@ class _AppStoreProjectActions extends GetView<HomeController> {
           backgroundColor: AppCyberTheme.panelBackgroundStrong,
           surfaceTintColor: Colors.transparent,
           title: const Text('Xoá dự án'),
-          content: Text('Bỏ ${project.name} khỏi danh sách quản lý App Store?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Bỏ ${project.name} khỏi danh sách quản lý App Store?'),
+              if (dependents.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Key P8 đang dùng chung (${dependents.map((d) => d.name).join(', ')}) '
+                  'sẽ tự động chuyển sang ${dependents.first.name} để không bị gián đoạn.',
+                  style: AppCyberTheme.dataTextStyle(
+                    size: 11,
+                    color: AppCyberTheme.palette.info,
+                    weight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ],
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -1732,6 +1899,552 @@ class _AppStoreProjectActions extends GetView<HomeController> {
     if (confirmed == true) {
       await controller.deleteAppStoreProject(project);
     }
+  }
+}
+
+class _ArfLocalIosBuildCard extends GetView<HomeController> {
+  const _ArfLocalIosBuildCard({
+    required this.project,
+    this.compact = false,
+    this.hasAppStoreEntryWithoutP8 = false,
+  });
+
+  final ReleaseProject project;
+  final bool compact;
+  final bool hasAppStoreEntryWithoutP8;
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      AppLocaleService.currentLanguage;
+      final hasArf = controller.hasArfScript;
+      final hasIos = project.hasIosDirectory;
+      final isArfBusy = controller.arfRunner.isBusy;
+      final isMainBusy = controller.runner.isBusy;
+      final isRunningThis =
+          controller.arfRunner.isRunning.value &&
+          controller.arfRunner.activeScriptPath.value ==
+              HomeController.arfLocalIosBuildActivePath;
+      final canRun = hasArf && hasIos && !isArfBusy;
+      final runningInParallel = isRunningThis && isMainBusy;
+
+      final tooltipMessage = !hasArf
+          ? tr('store.arf_ios_missing_hint')
+          : !hasIos
+          ? tr('store.arf_ios_no_ios_hint')
+          : isRunningThis
+          ? tr('store.arf_ios_running')
+          : tr('store.arf_ios_title');
+
+      if (compact) {
+        return _buildCompact(
+          hasArf: hasArf,
+          hasIos: hasIos,
+          isRunningThis: isRunningThis,
+          canRun: canRun,
+          tooltipMessage: tooltipMessage,
+        );
+      }
+
+      final palette = AppCyberTheme.palette;
+      final iconTone = hasArf && hasIos ? palette.info : palette.textMuted;
+      final (statusIcon, statusLabel, statusTone) = isRunningThis
+          ? (
+              Icons.sync_rounded,
+              runningInParallel
+                  ? trBi('Đang build song song', 'Building in parallel')
+                  : tr('store.arf_ios_running'),
+              palette.info,
+            )
+          : !hasArf
+          ? (
+              Icons.block_outlined,
+              tr('store.arf_ios_missing_badge'),
+              palette.warning,
+            )
+          : !hasIos
+          ? (
+              Icons.folder_off_outlined,
+              tr('store.arf_ios_no_ios_badge'),
+              palette.textMuted,
+            )
+          : (
+              Icons.check_circle_outline,
+              tr('store.arf_ios_ready'),
+              palette.success,
+            );
+      final description = !hasArf
+          ? tr('store.arf_ios_missing_hint')
+          : !hasIos
+          ? tr('store.arf_ios_no_ios_hint')
+          : tr('store.arf_ios_ready_hint');
+      final footerIcon = !hasArf
+          ? Icons.warning_amber_rounded
+          : !hasIos
+          ? Icons.folder_off_outlined
+          : Icons.terminal_outlined;
+      final footerIconColor = !hasArf
+          ? palette.warning
+          : !hasIos
+          ? AppCyberTheme.textMuted
+          : palette.info;
+      final footerText = !hasArf
+          ? tr('store.arf_ios_missing_footer')
+          : !hasIos
+          ? tr('store.arf_ios_no_ios_badge')
+          : 'arf release --build-only --ios-only --open';
+
+      return KeyedSubtree(
+        key: const Key('store-version-arf-ios-card'),
+        child: _HudCardShell(
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
+          active: isRunningThis,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final headerLeft = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: palette.isClay
+                        ? BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color.alphaBlend(
+                                  Colors.white.withValues(alpha: 0.12),
+                                  iconTone,
+                                ),
+                                iconTone,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(10),
+                            boxShadow: [
+                              BoxShadow(
+                                color: iconTone.withValues(
+                                  alpha: palette.isDark ? 0.3 : 0.24,
+                                ),
+                                blurRadius: 8,
+                                spreadRadius: -2,
+                                offset: const Offset(0, 3),
+                              ),
+                            ],
+                          )
+                        : (palette.isGlass
+                            ? BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: [
+                                    iconTone.withValues(
+                                      alpha: palette.isDark ? 0.36 : 0.24,
+                                    ),
+                                    iconTone.withValues(
+                                      alpha: palette.isDark ? 0.16 : 0.10,
+                                    ),
+                                  ],
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: iconTone.withValues(
+                                    alpha: palette.isDark ? 0.55 : 0.45,
+                                  ),
+                                ),
+                              )
+                            : BoxDecoration(
+                                color: hasArf && hasIos
+                                    ? palette.infoSoft
+                                    : palette.surfaceHighest.withValues(
+                                        alpha: 0.5,
+                                      ),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: hasArf && hasIos
+                                      ? palette.infoBorder
+                                      : palette.line,
+                                ),
+                              )),
+                    child: CustomPaint(
+                      foregroundPainter: palette.isClay
+                          ? ClayInnerRimPainter(
+                              radius: 10,
+                              highlightColor: Colors.white.withValues(
+                                alpha: 0.32,
+                              ),
+                              shadowColor: Colors.black.withValues(alpha: 0.18),
+                              depth: 0.38,
+                            )
+                          : null,
+                      child: Center(
+                        child: Icon(
+                          Icons.phone_iphone_rounded,
+                          size: 19,
+                          color: palette.isClay ? Colors.white : iconTone,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          tr('store.arf_ios_title'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppCyberTheme.uiTextStyle(
+                            size: 13,
+                            color: AppCyberTheme.textPrimary,
+                            weight: FontWeight.w800,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          hasAppStoreEntryWithoutP8
+                              ? tr('store.arf_ios_subtitle_no_p8')
+                              : tr('store.arf_ios_subtitle'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppCyberTheme.dataTextStyle(
+                            size: 10.8,
+                            color: AppCyberTheme.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+
+              final versionAndStatus = Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (project.pubspecVersion != null)
+                    _StoreVersionStrip(
+                      cells: [
+                        _StoreVersionCell(
+                          label: tr('store.local_version'),
+                          value: project.pubspecVersion!,
+                        ),
+                      ],
+                    ),
+                  _StoreStatusBadge(
+                    icon: statusIcon,
+                    label: statusLabel,
+                    tone: statusTone,
+                  ),
+                ],
+              );
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 10,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: headerLeft,
+                        ),
+                        versionAndStatus,
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    description,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.uiTextStyle(
+                      size: 11.2,
+                      color: !hasArf
+                          ? palette.warning
+                          : AppCyberTheme.textMuted,
+                      weight: !hasArf ? FontWeight.w600 : FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Divider(
+                    height: 1,
+                    color: palette.line.withValues(
+                      alpha: palette.isClay ? 0.32 : 0.6,
+                    ),
+                  ),
+                  const SizedBox(height: 9),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              footerIcon,
+                              size: 13.5,
+                              color: footerIconColor,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                footerText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: hasArf && hasIos
+                                    ? AppCyberTheme.dataTextStyle(
+                                        size: 10.6,
+                                        color: AppCyberTheme.textMuted,
+                                      )
+                                    : AppCyberTheme.uiTextStyle(
+                                        size: 11.2,
+                                        color: AppCyberTheme.textMuted,
+                                      ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (controller.currentProjectMissingIosCompliance) ...[
+                              Tooltip(
+                                message: trBi(
+                                  'Thêm ITSAppUsesNonExemptEncryption=false vào ios/Runner/Info.plist để tránh Missing Compliance',
+                                  'Add ITSAppUsesNonExemptEncryption=false to ios/Runner/Info.plist to prevent Missing Compliance',
+                                ),
+                                child: OutlinedButton.icon(
+                                  key: const Key('arf-fix-ios-compliance'),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 36),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 0,
+                                    ),
+                                  ),
+                                  onPressed:
+                                      controller.isFixingIosCompliance.value
+                                      ? null
+                                      : controller
+                                            .fixCurrentProjectIosMissingCompliance,
+                                  icon: const Icon(
+                                    Icons.verified_user_outlined,
+                                    size: 15,
+                                  ),
+                                  label: Text(
+                                    trBi(
+                                      'Fix Compliance',
+                                      'Fix Compliance',
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (isRunningThis ||
+                                controller.arfRunner.logLines.isNotEmpty) ...[
+                              OutlinedButton.icon(
+                                key: const Key('view-arf-ios-local-log'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 0,
+                                  ),
+                                ),
+                                onPressed: () => controller.selectLogChannel(
+                                  ConsoleLogChannel.arfIos,
+                                ),
+                                icon: const Icon(
+                                  Icons.receipt_long_outlined,
+                                  size: 15,
+                                ),
+                                label: Text(trBi('Log', 'Log')),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (isRunningThis) ...[
+                              OutlinedButton.icon(
+                                key: const Key('stop-arf-ios-local-build'),
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 0,
+                                  ),
+                                ),
+                                onPressed: controller.runArfLocalIosBuildStop,
+                                icon: const Icon(
+                                  Icons.stop_circle_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(tr('common.stop')),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Tooltip(
+                              message: tooltipMessage,
+                              child: FilledButton.tonalIcon(
+                                key: const Key(
+                                  'store-version-arf-ios-local-build',
+                                ),
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(0, 36),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 0,
+                                  ),
+                                ),
+                                onPressed: canRun
+                                    ? () => controller.runArfLocalIosBuild()
+                                    : null,
+                                icon: isRunningThis
+                                    ? const SizedBox(
+                                        width: 15,
+                                        height: 15,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.build_circle_outlined,
+                                        size: 16,
+                                      ),
+                                label: Text(tr('store.arf_ios_button')),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildCompact({
+    required bool hasArf,
+    required bool hasIos,
+    required bool isRunningThis,
+    required bool canRun,
+    required String tooltipMessage,
+  }) {
+    final palette = AppCyberTheme.palette;
+    return KeyedSubtree(
+      key: const Key('store-version-arf-ios-card'),
+      child: _HudCardShell(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+        active: isRunningThis,
+        child: Row(
+          children: [
+            Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: hasArf && hasIos
+                    ? palette.infoSoft
+                    : palette.surfaceHighest.withValues(alpha: 0.5),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: hasArf && hasIos ? palette.infoBorder : palette.line,
+                ),
+              ),
+              child: Icon(
+                Icons.phone_iphone_outlined,
+                size: 16,
+                color: hasArf && hasIos ? palette.info : palette.textMuted,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr('store.arf_ios_button'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 11.2,
+                      color: AppCyberTheme.textPrimary,
+                      weight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    !hasArf
+                        ? tr('store.arf_ios_missing_hint')
+                        : !hasIos
+                        ? tr('store.arf_ios_no_ios_badge')
+                        : tr('store.arf_ios_title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 9.8,
+                      color: !hasArf
+                          ? palette.warning
+                          : AppCyberTheme.textMuted,
+                      weight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            if (isRunningThis)
+              IconButton(
+                key: const Key('stop-arf-ios-local-build'),
+                tooltip: tr('common.stop'),
+                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints.tightFor(
+                  width: 34,
+                  height: 34,
+                ),
+                padding: EdgeInsets.zero,
+                onPressed: controller.runArfLocalIosBuildStop,
+                icon: const Icon(Icons.stop_circle_outlined, size: 18),
+              ),
+            IconButton(
+              key: const Key('store-version-arf-ios-local-build'),
+              tooltip: tooltipMessage,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+              padding: EdgeInsets.zero,
+              onPressed: canRun ? () => controller.runArfLocalIosBuild() : null,
+              icon: isRunningThis
+                  ? const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.build_circle_outlined, size: 18),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -2275,7 +2988,10 @@ Future<void> _showAppStoreCredentialsDialog(
   AppStoreProject project,
 ) async {
   final controller = Get.find<HomeController>();
-  final credentials = await controller.readAppStoreCredentials(project.id);
+  var activeProject = controller.findAppStoreProjectById(project.id) ?? project;
+  final credentials = await controller.readAppStoreCredentials(
+    activeProject.id,
+  );
   if (!context.mounted) return;
 
   final keyIdController = TextEditingController(text: credentials.keyId ?? '');
@@ -2290,8 +3006,13 @@ Future<void> _showAppStoreCredentialsDialog(
   final p8Controller = TextEditingController(text: p8Label);
   var inHouse = credentials.inHouse;
   var saveSecurely =
-      project.hasSavedRequiredCredentials ||
+      activeProject.hasSavedRequiredCredentials ||
       !credentials.hasRequiredCredentials;
+  var sharedSource = controller.sharedCredentialSourceFor(activeProject);
+  final shareableSources = controller.shareableAppStoreCredentialSourcesFor(
+    activeProject,
+  );
+  var isApplyingShare = false;
   String? validationError;
 
   await showDialog<void>(
@@ -2299,103 +3020,383 @@ Future<void> _showAppStoreCredentialsDialog(
     builder: (dialogContext) {
       return StatefulBuilder(
         builder: (context, setState) {
+          final isLinked = sharedSource != null;
+          final palette = AppCyberTheme.palette;
+          final otherSources = shareableSources
+              .where((s) => s.id != sharedSource?.id)
+              .toList(growable: false);
+
+          Future<void> applySharedSource(AppStoreProject source) async {
+            if (isApplyingShare) return;
+            setState(() {
+              isApplyingShare = true;
+              validationError = null;
+            });
+            try {
+              await controller.shareAppStoreCredentials(
+                target: activeProject,
+                source: source,
+              );
+              if (dialogContext.mounted) {
+                Navigator.of(dialogContext).pop();
+              }
+            } catch (error) {
+              if (!dialogContext.mounted) return;
+              setState(() {
+                isApplyingShare = false;
+                validationError = error.toString();
+              });
+            }
+          }
+
+          Future<void> detach({required bool keepCopy}) async {
+            if (isApplyingShare) return;
+            setState(() {
+              isApplyingShare = true;
+              validationError = null;
+            });
+            try {
+              activeProject = await controller.detachSharedAppStoreCredentials(
+                activeProject,
+                keepCopy: keepCopy,
+              );
+              if (!dialogContext.mounted) return;
+              setState(() {
+                sharedSource = null;
+                isApplyingShare = false;
+                if (!keepCopy) {
+                  p8PrivateKey = null;
+                  p8Label = '';
+                  p8Controller.clear();
+                  keyIdController.clear();
+                  issuerIdController.clear();
+                  teamIdController.clear();
+                  inHouse = false;
+                } else {
+                  p8Label = 'Private key .p8 đã tách riêng';
+                  p8Controller.text = p8Label;
+                }
+                saveSecurely = true;
+              });
+            } catch (error) {
+              if (!dialogContext.mounted) return;
+              setState(() {
+                isApplyingShare = false;
+                validationError = error.toString();
+              });
+            }
+          }
+
           return AlertDialog(
             backgroundColor: AppCyberTheme.panelBackgroundStrong,
             surfaceTintColor: Colors.transparent,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
-              side: BorderSide(color: AppCyberTheme.palette.cardBorder),
+              side: BorderSide(color: palette.cardBorder),
             ),
             title: const _PanelTitle(
               icon: Icons.vpn_key_outlined,
               title: 'Thông tin đăng nhập App Store',
             ),
             content: SizedBox(
-              width: 500,
+              width: 520,
               child: SingleChildScrollView(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextField(
-                      readOnly: true,
-                      controller: p8Controller,
-                      decoration: InputDecoration(
-                        labelText: '.p8 private key',
-                        prefixIcon: const Icon(Icons.key_outlined),
-                        suffixIcon: IconButton(
-                          tooltip: 'Nhập .p8',
-                          onPressed: () async {
-                            try {
-                              final content = await controller
-                                  .pickAppStoreP8Content();
-                              if (!dialogContext.mounted || content == null) {
-                                return;
-                              }
-                              setState(() {
-                                p8PrivateKey = content;
-                                p8Label = 'Đã nhập private key .p8';
-                                p8Controller.text = p8Label;
-                                validationError = null;
-                              });
-                            } on FormatException catch (error) {
-                              if (!dialogContext.mounted) return;
-                              setState(() => validationError = error.message);
-                            } catch (_) {
-                              if (!dialogContext.mounted) return;
-                              setState(() {
-                                validationError =
-                                    'Không đọc được file .p8. Hãy chọn lại file.';
-                              });
-                            }
-                          },
-                          icon: const Icon(Icons.file_upload_outlined),
+                    if (isLinked) ...[
+                      Container(
+                        key: const Key('appstore-shared-credentials-banner'),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: palette.infoSoft,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.infoBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.link_rounded,
+                                  size: 16,
+                                  color: palette.info,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Đang dùng chung P8 với ${sharedSource!.name}',
+                                    style: AppCyberTheme.uiTextStyle(
+                                      size: 12,
+                                      color: AppCyberTheme.textPrimary,
+                                      weight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Mọi thay đổi P8 trên ${sharedSource!.name} sẽ tự đồng bộ cho ${activeProject.name}. '
+                              'Muốn dùng P8 riêng mà không ảnh hưởng ${sharedSource!.name}, hãy tách bên dưới.',
+                              style: AppCyberTheme.dataTextStyle(
+                                size: 10.6,
+                                color: AppCyberTheme.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                OutlinedButton.icon(
+                                  key: const Key('appstore-detach-keep-copy'),
+                                  onPressed: isApplyingShare
+                                      ? null
+                                      : () => detach(keepCopy: true),
+                                  icon: const Icon(Icons.copy_outlined, size: 15),
+                                  label: const Text('Tách riêng (giữ bản sao)'),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key('appstore-detach-new-key'),
+                                  onPressed: isApplyingShare
+                                      ? null
+                                      : () => detach(keepCopy: false),
+                                  icon: const Icon(Icons.link_off_outlined, size: 15),
+                                  label: const Text('Tách & nhập P8 mới'),
+                                ),
+                              ],
+                            ),
+                            if (otherSources.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final source in otherSources)
+                                    ActionChip(
+                                      key: Key(
+                                        'appstore-dialog-share-from-${source.id}',
+                                      ),
+                                      avatar: const Icon(
+                                        Icons.swap_horiz_rounded,
+                                        size: 15,
+                                      ),
+                                      label: Text('Đổi sang ${source.name}'),
+                                      onPressed: isApplyingShare
+                                          ? null
+                                          : () => applySharedSource(source),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: keyIdController,
-                      decoration: const InputDecoration(
-                        labelText: 'Key ID',
-                        prefixIcon: Icon(Icons.badge_outlined),
+                      const SizedBox(height: 12),
+                    ] else if (shareableSources.isNotEmpty) ...[
+                      Container(
+                        key: const Key('appstore-quick-share-section'),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: palette.infoSoft.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.infoBorder),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.link_outlined,
+                                  size: 16,
+                                  color: palette.info,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Dùng chung P8 từ dự án khác (1 chạm)',
+                                    style: AppCyberTheme.uiTextStyle(
+                                      size: 11.8,
+                                      color: AppCyberTheme.textPrimary,
+                                      weight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Cùng tài khoản doanh nghiệp Apple Developer — không cần import lại file .p8.',
+                              style: AppCyberTheme.dataTextStyle(
+                                size: 10.5,
+                                color: AppCyberTheme.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final source in shareableSources)
+                                  FilledButton.tonalIcon(
+                                    key: Key(
+                                      'appstore-dialog-share-from-${source.id}',
+                                    ),
+                                    onPressed: isApplyingShare
+                                        ? null
+                                        : () => applySharedSource(source),
+                                    icon: isApplyingShare
+                                        ? const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.link_outlined,
+                                            size: 15,
+                                          ),
+                                    label: Text('Dùng chung với ${source.name}'),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: issuerIdController,
-                      decoration: const InputDecoration(
-                        labelText: 'Issuer ID',
-                        prefixIcon: Icon(Icons.account_tree_outlined),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(child: Divider(color: palette.line)),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Text(
+                              'Hoặc nhập P8 riêng',
+                              style: AppCyberTheme.dataTextStyle(
+                                size: 10.4,
+                                color: AppCyberTheme.textMuted,
+                              ),
+                            ),
+                          ),
+                          Expanded(child: Divider(color: palette.line)),
+                        ],
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: teamIdController,
-                      decoration: const InputDecoration(
-                        labelText: 'Team ID',
-                        hintText: 'Không bắt buộc',
-                        prefixIcon: Icon(Icons.groups_2_outlined),
+                      const SizedBox(height: 10),
+                    ],
+                    IgnorePointer(
+                      ignoring: isLinked,
+                      child: Opacity(
+                        opacity: isLinked ? 0.65 : 1,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextField(
+                              readOnly: true,
+                              controller: p8Controller,
+                              decoration: InputDecoration(
+                                labelText: '.p8 private key',
+                                prefixIcon: const Icon(Icons.key_outlined),
+                                suffixIcon: isLinked
+                                    ? null
+                                    : IconButton(
+                                        tooltip: 'Nhập .p8',
+                                        onPressed: () async {
+                                          try {
+                                            final content = await controller
+                                                .pickAppStoreP8Content();
+                                            if (!dialogContext.mounted ||
+                                                content == null) {
+                                              return;
+                                            }
+                                            setState(() {
+                                              p8PrivateKey = content;
+                                              p8Label =
+                                                  'Đã nhập private key .p8';
+                                              p8Controller.text = p8Label;
+                                              validationError = null;
+                                            });
+                                          } on FormatException catch (error) {
+                                            if (!dialogContext.mounted) return;
+                                            setState(
+                                              () => validationError =
+                                                  error.message,
+                                            );
+                                          } catch (_) {
+                                            if (!dialogContext.mounted) return;
+                                            setState(() {
+                                              validationError =
+                                                  'Không đọc được file .p8. Hãy chọn lại file.';
+                                            });
+                                          }
+                                        },
+                                        icon: const Icon(
+                                          Icons.file_upload_outlined,
+                                        ),
+                                      ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              readOnly: isLinked,
+                              controller: keyIdController,
+                              decoration: const InputDecoration(
+                                labelText: 'Key ID',
+                                prefixIcon: Icon(Icons.badge_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              readOnly: isLinked,
+                              controller: issuerIdController,
+                              decoration: const InputDecoration(
+                                labelText: 'Issuer ID',
+                                prefixIcon: Icon(Icons.account_tree_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextField(
+                              readOnly: isLinked,
+                              controller: teamIdController,
+                              decoration: const InputDecoration(
+                                labelText: 'Team ID',
+                                hintText: 'Không bắt buộc',
+                                prefixIcon: Icon(Icons.groups_2_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            CheckboxListTile(
+                              value: inHouse,
+                              onChanged: isLinked
+                                  ? null
+                                  : (value) {
+                                      setState(() => inHouse = value ?? false);
+                                    },
+                              contentPadding: EdgeInsets.zero,
+                              title: const Text('API key in-house'),
+                              controlAffinity: ListTileControlAffinity.leading,
+                            ),
+                            if (!isLinked) ...[
+                              const SizedBox(height: 8),
+                              CheckboxListTile(
+                                value: saveSecurely,
+                                onChanged: (value) {
+                                  setState(() => saveSecurely = value ?? true);
+                                },
+                                contentPadding: EdgeInsets.zero,
+                                title: const Text(
+                                  'Lưu an toàn cho lần chạy sau',
+                                ),
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      value: inHouse,
-                      onChanged: (value) {
-                        setState(() => inHouse = value ?? false);
-                      },
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('API key in-house'),
-                      controlAffinity: ListTileControlAffinity.leading,
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      value: saveSecurely,
-                      onChanged: (value) {
-                        setState(() => saveSecurely = value ?? true);
-                      },
-                      contentPadding: EdgeInsets.zero,
-                      title: const Text('Lưu an toàn cho lần chạy sau'),
-                      controlAffinity: ListTileControlAffinity.leading,
                     ),
                     if (validationError != null) ...[
                       const SizedBox(height: 8),
@@ -2417,43 +3418,50 @@ Future<void> _showAppStoreCredentialsDialog(
             ),
             actions: [
               OutlinedButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Huỷ'),
+                onPressed: isApplyingShare
+                    ? null
+                    : () => Navigator.of(dialogContext).pop(),
+                child: Text(isLinked ? 'Đóng' : 'Huỷ'),
               ),
-              FilledButton.icon(
-                onPressed: () async {
-                  if (p8PrivateKey == null || p8PrivateKey!.trim().isEmpty) {
-                    setState(() {
-                      validationError = '.p8 private key is required.';
-                    });
-                    return;
-                  }
-                  if (keyIdController.text.trim().isEmpty ||
-                      issuerIdController.text.trim().isEmpty) {
-                    setState(() {
-                      validationError = 'Phải nhập Key ID và Issuer ID.';
-                    });
-                    return;
-                  }
+              if (!isLinked)
+                FilledButton.icon(
+                  onPressed: isApplyingShare
+                      ? null
+                      : () async {
+                          if (p8PrivateKey == null ||
+                              p8PrivateKey!.trim().isEmpty) {
+                            setState(() {
+                              validationError = '.p8 private key is required.';
+                            });
+                            return;
+                          }
+                          if (keyIdController.text.trim().isEmpty ||
+                              issuerIdController.text.trim().isEmpty) {
+                            setState(() {
+                              validationError =
+                                  'Phải nhập Key ID và Issuer ID.';
+                            });
+                            return;
+                          }
 
-                  await controller.saveAppStoreCredentials(
-                    project: project,
-                    credentials: AppStoreCredentials(
-                      p8PrivateKey: p8PrivateKey,
-                      keyId: keyIdController.text.trim(),
-                      issuerId: issuerIdController.text.trim(),
-                      teamId: teamIdController.text.trim(),
-                      inHouse: inHouse,
-                    ),
-                    saveSecurely: saveSecurely,
-                  );
-                  if (dialogContext.mounted) {
-                    Navigator.of(dialogContext).pop();
-                  }
-                },
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('Lưu'),
-              ),
+                          await controller.saveAppStoreCredentials(
+                            project: activeProject,
+                            credentials: AppStoreCredentials(
+                              p8PrivateKey: p8PrivateKey,
+                              keyId: keyIdController.text.trim(),
+                              issuerId: issuerIdController.text.trim(),
+                              teamId: teamIdController.text.trim(),
+                              inHouse: inHouse,
+                            ),
+                            saveSecurely: saveSecurely,
+                          );
+                          if (dialogContext.mounted) {
+                            Navigator.of(dialogContext).pop();
+                          }
+                        },
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('Lưu'),
+                ),
             ],
           );
         },

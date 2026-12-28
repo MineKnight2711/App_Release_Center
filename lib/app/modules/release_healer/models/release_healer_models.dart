@@ -465,6 +465,7 @@ class ReleaseFixProposal {
     this.cannotAutoFixReason,
     this.requiresRebuild = false,
     this.requiresVersionSync = false,
+    this.directVersionSynced = false,
     this.newVersionCode,
     this.newBuildNumber,
     this.providerLabel = '',
@@ -485,6 +486,10 @@ class ReleaseFixProposal {
   final String? cannotAutoFixReason;
   final bool requiresRebuild;
   final bool requiresVersionSync;
+
+  /// True when a playbook directly synced/verified `pubspec.yaml` version
+  /// because a legacy shell version script failed to parse Fastlane output.
+  final bool directVersionSynced;
   final int? newVersionCode;
   final int? newBuildNumber;
   final String providerLabel;
@@ -499,6 +504,7 @@ class ReleaseFixProposal {
           preRetryCommands.isNotEmpty ||
           directoriesToDelete.isNotEmpty ||
           requiresRebuild ||
+          directVersionSynced ||
           alreadyAppliedSnapshotId != null);
 
   bool get mutatesSourceFiles =>
@@ -523,6 +529,7 @@ class ReleaseFixProposal {
     'cannotAutoFixReason': cannotAutoFixReason,
     'requiresRebuild': requiresRebuild,
     'requiresVersionSync': requiresVersionSync,
+    'directVersionSynced': directVersionSynced,
     'newVersionCode': newVersionCode,
     'newBuildNumber': newBuildNumber,
     'providerLabel': providerLabel,
@@ -567,6 +574,7 @@ class ReleaseFixProposal {
         cannotAutoFixReason: json['cannotAutoFixReason']?.toString(),
         requiresRebuild: json['requiresRebuild'] == true,
         requiresVersionSync: json['requiresVersionSync'] == true,
+        directVersionSynced: json['directVersionSynced'] == true,
         newVersionCode: json['newVersionCode'] is num
             ? (json['newVersionCode']! as num).toInt()
             : null,
@@ -1006,6 +1014,8 @@ class ReleaseHealContext {
     this.queryLatestIosBuildNumber,
     this.currentVersionCode,
     this.currentBuildNumber,
+    this.targetVersionName,
+    this.targetVersionCode,
     this.geminiApiKeyOverride,
   });
 
@@ -1024,6 +1034,8 @@ class ReleaseHealContext {
   final Future<int?> Function()? queryLatestIosBuildNumber;
   final int? currentVersionCode;
   final int? currentBuildNumber;
+  final String? targetVersionName;
+  final int? targetVersionCode;
   final String? geminiApiKeyOverride;
 }
 
@@ -1068,6 +1080,7 @@ class ReleaseHealRuntimeState {
   int? versionCode;
   int? buildNumber;
   bool needsRebuildBeforeUpload = false;
+  bool directVersionSynced = false;
   final List<String> mutatedFiles = <String>[];
 }
 

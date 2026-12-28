@@ -13,17 +13,19 @@ import 'package:get/get.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 /// Opens the luxury AMC Pro upgrade dialog with 3 plans, EMVCo VietQR bank
-/// transfer, License Key redemption, and optional 30-second live theme preview.
+/// transfer, License Key redemption, and an optional 30-second live preview.
 Future<void> showProPaywallDialog(
   BuildContext context, {
   AppThemeChoice? requestedTheme,
   bool startOnRedeemTab = false,
+  bool previewBatteryProgress = false,
 }) {
   return showDialog<void>(
     context: context,
     builder: (_) => ProPaywallDialog(
       requestedTheme: requestedTheme,
       startOnRedeemTab: startOnRedeemTab,
+      previewBatteryProgress: previewBatteryProgress,
     ),
   );
 }
@@ -33,10 +35,12 @@ class ProPaywallDialog extends StatefulWidget {
     super.key,
     this.requestedTheme,
     this.startOnRedeemTab = false,
+    this.previewBatteryProgress = false,
   });
 
   final AppThemeChoice? requestedTheme;
   final bool startOnRedeemTab;
+  final bool previewBatteryProgress;
 
   @override
   State<ProPaywallDialog> createState() => _ProPaywallDialogState();
@@ -274,7 +278,8 @@ class _ProPaywallDialogState extends State<ProPaywallDialog>
     ProSubscriptionService? pro,
   ) {
     final palette = AppCyberTheme.palette;
-    final requested = widget.requestedTheme;
+    final requested = widget.requestedTheme ??
+        (widget.previewBatteryProgress ? AppThemeChoice.glassDark : null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -291,11 +296,19 @@ class _ProPaywallDialogState extends State<ProPaywallDialog>
             ),
             child: Row(
               children: [
-                Icon(requested.icon, size: 18, color: palette.accent),
+                Icon(
+                  widget.previewBatteryProgress
+                      ? Icons.battery_charging_full_rounded
+                      : requested.icon,
+                  size: 18,
+                  color: palette.accent,
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    tr('pro.try_preview_msg', {'theme': requested.label}),
+                    widget.previewBatteryProgress
+                        ? tr('pro.try_battery_preview_msg')
+                        : tr('pro.try_preview_msg', {'theme': requested.label}),
                     style: AppCyberTheme.uiTextStyle(
                       size: 11.8,
                       weight: FontWeight.w600,
@@ -306,7 +319,9 @@ class _ProPaywallDialogState extends State<ProPaywallDialog>
                 FilledButton.tonal(
                   key: const Key('pro-try-preview-30s'),
                   onPressed: () {
-                    unawaited(pro.startPreview(requested));
+                    unawaited(pro.startPreview(
+                      requested, showBatterySample: widget.previewBatteryProgress,
+                    ));
                     Navigator.of(context).pop();
                   },
                   child: Text(tr('pro.try_preview_btn')),
@@ -356,6 +371,11 @@ class _ProPaywallDialogState extends State<ProPaywallDialog>
             'Tuỳ biến độ trong suốt, độ bóng & ảnh nền.',
             'Customize transparency, gloss & backdrop images.',
           ),
+        ),
+        _PaywallFeatureRow(
+          icon: Icons.battery_charging_full_rounded,
+          title: tr('battery.title'),
+          subtitle: tr('battery.hint'),
         ),
         const SizedBox(height: 14),
         Text(

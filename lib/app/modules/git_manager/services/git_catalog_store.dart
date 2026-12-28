@@ -46,7 +46,9 @@ class GitCatalogStore {
     final raw = prefs.getString(catalogPrefKey);
     if (raw != null && raw.trim().isNotEmpty) {
       final stored = GitRepoEntry.decodeList(raw);
-      if (stored.isNotEmpty) return stored;
+      if (stored.isNotEmpty || prefs.getBool(catalogSeededPrefKey) == true) {
+        return stored;
+      }
     }
     return importEntries(
       GitCatalogSeed.entries(),
@@ -125,19 +127,43 @@ class GitCatalogStore {
     return result;
   }
 
-  Future<List<GitRepoEntry>> upsert(GitRepoEntry entry) async {
+  Future<List<GitRepoEntry>> upsert(
+    GitRepoEntry entry, {
+    String? replaceKey,
+  }) async {
     final entries = await load(autoDiscoverLocal: false);
     final canonicalKey =
         GitRepoIdentity.canonicalKeyOf(entry.remoteUrl) ??
         entry.key.toLowerCase();
     final normalized = entry.copyWith(key: canonicalKey);
-    final index = entries.indexWhere((e) => e.key == canonicalKey);
+    final oldKey = replaceKey?.trim().toLowerCase();
+    final existingIndex = entries.indexWhere((e) => e.key == canonicalKey);
+    final replaceIndex = oldKey != null && oldKey != canonicalKey
+        ? entries.indexWhere((e) => e.key == oldKey)
+        : -1;
     final next = [...entries];
-    if (index >= 0) {
-      next[index] = normalized;
+    if (existingIndex >= 0) {
+      next[existingIndex] = normalized;
+      if (replaceIndex >= 0) {
+        next.removeAt(replaceIndex);
+      }
+    } else if (replaceIndex >= 0) {
+      next[replaceIndex] = normalized;
     } else {
       next.add(normalized);
     }
+    await save(next);
+    return next;
+  }
+
+  /// Removes a repository from the Git Manager catalog (does not touch files
+  /// on disk).
+  Future<List<GitRepoEntry>> remove(String key) async {
+    final entries = await load(autoDiscoverLocal: false);
+    final normalizedKey = key.trim().toLowerCase();
+    final next = entries
+        .where((e) => e.key.toLowerCase() != normalizedKey)
+        .toList(growable: false);
     await save(next);
     return next;
   }
@@ -170,14 +196,23 @@ class GitCatalogStore {
     if (_readRemoteOrigin != null) {
       return _readRemoteOrigin(dirPath);
     }
-    // Lightweight `.git/config` read works without spawning a process and stays
-    // compatible with sandboxed environments when read access is granted.
+    return readOriginUrlFromDir(dirPath);
+  }
+
+  /// Lightweight `.git/config` read that works without spawning a process and
+  /// stays compatible with sandboxed environments when read access is granted.
+  static Future<String?> readOriginUrlFromDir(String dirPath) async =>
+      readOriginUrlFromDirSync(dirPath);
+
+  /// Synchronous variant of [readOriginUrlFromDir] for reading small
+  /// `.git/config` files cleanly without spawning subprocesses.
+  static String? readOriginUrlFromDirSync(String dirPath) {
     final gitPointer = p.join(dirPath, '.git');
     File? configFile;
     if (Directory(gitPointer).existsSync()) {
       configFile = File(p.join(gitPointer, 'config'));
     } else if (File(gitPointer).existsSync()) {
-      final text = await File(gitPointer).readAsString();
+      final text = File(gitPointer).readAsStringSync();
       final match = RegExp(r'^gitdir:\s*(.+)$', multiLine: true).firstMatch(text);
       if (match != null) {
         final rawGitDir = match.group(1)!.trim();
@@ -186,7 +221,7 @@ class GitCatalogStore {
             : p.normalize(p.join(dirPath, rawGitDir));
         final commonDirFile = File(p.join(resolved, 'commondir'));
         if (commonDirFile.existsSync()) {
-          final relCommon = (await commonDirFile.readAsString()).trim();
+          final relCommon = commonDirFile.readAsStringSync().trim();
           final commonDir = p.isAbsolute(relCommon)
               ? relCommon
               : p.normalize(p.join(resolved, relCommon));
@@ -197,7 +232,7 @@ class GitCatalogStore {
       }
     }
     if (configFile == null || !configFile.existsSync()) return null;
-    final content = await configFile.readAsString();
+    final content = configFile.readAsStringSync();
     return parseOriginUrlFromGitConfig(content);
   }
 

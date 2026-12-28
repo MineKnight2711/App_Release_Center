@@ -35,6 +35,7 @@ import 'package:app_management_center/app/services/gemini_env_service.dart';
 import 'package:app_management_center/app/services/google_drive_release_upload_service.dart';
 import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/machine_power_service.dart';
+import 'package:app_management_center/app/services/ios_export_compliance_service.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
 import 'package:app_management_center/app/controllers/remote_release_bridge.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
@@ -61,6 +62,8 @@ import 'package:uuid/uuid.dart';
 
 enum PlayUploadChoice { ask, upload, skip }
 
+enum ConsoleLogChannel { main, arfIos }
+
 class HomeController extends GetxController {
   HomeController({
     required this.store,
@@ -68,6 +71,7 @@ class HomeController extends GetxController {
     required this.androidCicdCloner,
     required this.androidKeystores,
     required this.runner,
+    ReleaseRunnerService? arfRunner,
     required this.connect,
     required this.notifications,
     required this.geminiEnv,
@@ -92,8 +96,13 @@ class HomeController extends GetxController {
     CiCdDependencyInstallerService? cicdInstaller,
     Uuid? uuid,
     MachinePowerService? machineShutdown,
+    Future<String?> Function()? resolveArfExecutable,
+    this.iosExportCompliance = const IosExportComplianceService(),
   }) : _iosReleaseOverride = iosRelease,
        _remoteIosReleaseOverride = remoteIosRelease,
+       _resolveArfExecutableOverride = resolveArfExecutable,
+       arfRunner =
+           arfRunner ?? ReleaseRunnerService(notificationService: notifications),
        releaseHealer =
            releaseHealer ??
            (Get.isRegistered<ReleaseAutoHealerService>()
@@ -133,6 +142,20 @@ class HomeController extends GetxController {
   final AndroidCicdCloneService androidCicdCloner;
   final AndroidKeystoreGenerationService androidKeystores;
   final ReleaseRunnerService runner;
+
+  /// Dedicated independent runner for ARF local iOS builds so iOS builds can
+  /// run concurrently alongside Android Release workflows without blocking or
+  /// interleaving logs.
+  final ReleaseRunnerService arfRunner;
+  final activeLogChannel = ConsoleLogChannel.main.obs;
+  final arfLocalBuildProjectPath = RxnString();
+
+  ReleaseRunnerService get activeLogRunner =>
+      activeLogChannel.value == ConsoleLogChannel.arfIos ? arfRunner : runner;
+
+  void selectLogChannel(ConsoleLogChannel channel) {
+    activeLogChannel.value = channel;
+  }
   final ReleaseCenterConnect connect;
   final CommandNotificationService notifications;
   final GeminiEnvService geminiEnv;
@@ -170,6 +193,9 @@ class HomeController extends GetxController {
       );
 
   final RemoteIosReleaseService? _remoteIosReleaseOverride;
+  final Future<String?> Function()? _resolveArfExecutableOverride;
+
+  static const arfLocalIosBuildActivePath = 'arf:ios-local-build';
 
   /// The same release, run on a paired Mac through the relay.
   late final remoteIosRelease =
@@ -188,7 +214,12 @@ class HomeController extends GetxController {
   final shutdownAfterDeploy = false.obs;
 
   Future<void> _shutdownAfterSuccessfulDeploy(bool succeeded) async {
-    if (!succeeded || !shutdownAfterDeploy.value || runner.isBusy) return;
+    if (!succeeded ||
+        !shutdownAfterDeploy.value ||
+        runner.isBusy ||
+        arfRunner.isBusy) {
+      return;
+    }
     shutdownAfterDeploy.value = false;
     try {
       runner.appendSystemLog('Deploy thành công. Đang shutdown máy...');
@@ -204,8 +235,17 @@ class HomeController extends GetxController {
   final chPlaySnapshots = <String, ChPlayVersionSnapshot>{}.obs;
   final appStoreProjects = <AppStoreProject>[].obs;
   final appStoreSnapshots = <String, AppStoreVersionSnapshot>{}.obs;
+  final IosExportComplianceService iosExportCompliance;
+  final currentProjectIosCompliance = Rxn<IosExportComplianceInspection>();
+  final isFixingIosCompliance = false.obs;
+  final iosComplianceStatus = ''.obs;
+
+  bool get currentProjectMissingIosCompliance =>
+      currentProjectIosCompliance.value?.needsFix == true;
+
   final isRefreshingChPlay = false.obs;
   final isRefreshingAppStore = false.obs;
+  final arfExecutablePath = RxnString();
   final isLoadingProject = false.obs;
   final projectError = ''.obs;
   final isGeneratingAndroidKeystore = false.obs;
@@ -280,6 +320,8 @@ class HomeController extends GetxController {
       isGeneratingReleaseNotes.value ||
       runner.isBusy;
 
+  bool get hasArfScript => (arfExecutablePath.value ?? '').trim().isNotEmpty;
+
   bool get hasSelectedAppManagementCenterProject {
     final currentProject = project.value;
     if (currentProject == null) return false;
@@ -316,6 +358,7 @@ class HomeController extends GetxController {
     _loadGoogleDriveReleaseState();
     _loadNotificationState();
     _loadManagedStoreProjects();
+    unawaited(refreshArfAvailability());
     final savedPath = store.lastProjectPath;
     if (savedPath != null && Directory(savedPath).existsSync()) {
       loadProject(savedPath);
@@ -324,6 +367,9 @@ class HomeController extends GetxController {
 
   @override
   void onClose() {
+    if (arfRunner.isRunning.value) {
+      unawaited(arfRunner.stop());
+    }
     geminiApiKeyController.removeListener(_syncGeminiKeyState);
     telegramBotTokenController.removeListener(_syncTelegramFormState);
     telegramChatIdController.removeListener(_syncTelegramFormState);
@@ -513,9 +559,48 @@ class HomeController extends GetxController {
   }
 
   Future<void> deleteAppStoreProject(AppStoreProject project) async {
-    final projects = appStoreProjects
+    final dependents = sharedCredentialDependentsOf(project.id);
+    var projects = appStoreProjects
         .where((existing) => existing.id != project.id)
         .toList();
+
+    if (dependents.isNotEmpty) {
+      final ownerCredentials = await readAppStoreCredentials(project.id);
+      final storedMetadata = await appStoreCredentialStore.metadata(project.id);
+      final newOwner = dependents.first;
+
+      if (storedMetadata.hasRequiredCredentials) {
+        await appStoreCredentialStore.save(newOwner.id, ownerCredentials);
+        _sessionAppStoreCredentials.remove(newOwner.id);
+      } else if (_sessionAppStoreCredentials.containsKey(project.id)) {
+        _sessionAppStoreCredentials[newOwner.id] =
+            _sessionAppStoreCredentials[project.id]!;
+      }
+
+      final promotedMetadata = storedMetadata.hasRequiredCredentials
+          ? await appStoreCredentialStore.metadata(newOwner.id)
+          : const AppStoreCredentialMetadata();
+
+      projects = projects
+          .map((item) {
+            if (item.id == newOwner.id) {
+              return item
+                  .copyWith(clearSharedCredentialsProjectId: true)
+                  .withCredentialMetadata(promotedMetadata);
+            }
+            if (item.sharedCredentialsProjectId?.trim() == project.id) {
+              return item
+                  .copyWith(sharedCredentialsProjectId: newOwner.id)
+                  .withCredentialMetadata(promotedMetadata);
+            }
+            return item;
+          })
+          .toList();
+      runner.appendSystemLog(
+        'Đã chuyển quyền lưu trữ P8 từ ${project.name} sang ${newOwner.name} trước khi xoá.',
+      );
+    }
+
     await store.saveAppStoreProjects(projects);
     await appStoreCredentialStore.delete(project.id);
     _sessionAppStoreCredentials.remove(project.id);
@@ -908,9 +993,55 @@ class HomeController extends GetxController {
     await saveChPlayProject(updatedProject);
   }
 
+  /// Canonical root owners with securely saved `.p8` credentials that [target]
+  /// can share with a single click.
+  List<AppStoreProject> shareableAppStoreCredentialSourcesFor(
+    AppStoreProject target,
+  ) {
+    final sources = appStoreProjects
+        .where(
+          (candidate) =>
+              candidate.id != target.id &&
+              candidate.hasSavedRequiredCredentials &&
+              !candidate.usesSharedCredentials,
+        )
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    return sources;
+  }
+
+  /// Resolves the root owner [AppStoreProject] that [project] shares `.p8`
+  /// credentials from, or null when [project] owns independent credentials.
+  AppStoreProject? sharedCredentialSourceFor(AppStoreProject project) {
+    if (!project.usesSharedCredentials) return null;
+    final ownerId = resolveAppStoreCredentialOwnerId(
+      project.id,
+      appStoreProjects,
+    );
+    if (ownerId == project.id) return null;
+    return findAppStoreProjectById(ownerId);
+  }
+
+  /// Projects currently sharing `.p8` credentials from [ownerProjectId].
+  List<AppStoreProject> sharedCredentialDependentsOf(String ownerProjectId) {
+    final dependents = appStoreProjects
+        .where(
+          (project) =>
+              project.id != ownerProjectId &&
+              project.sharedCredentialsProjectId?.trim() == ownerProjectId,
+        )
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    return dependents;
+  }
+
   Future<AppStoreCredentials> readAppStoreCredentials(String projectId) async {
-    return _sessionAppStoreCredentials[projectId] ??
-        await appStoreCredentialStore.read(projectId);
+    final ownerId = resolveAppStoreCredentialOwnerId(
+      projectId,
+      appStoreProjects,
+    );
+    return _sessionAppStoreCredentials[ownerId] ??
+        await appStoreCredentialStore.read(ownerId);
   }
 
   Future<void> saveAppStoreCredentials({
@@ -919,20 +1050,165 @@ class HomeController extends GetxController {
     required bool saveSecurely,
   }) async {
     AppStoreProject updatedProject;
+    AppStoreCredentialMetadata effectiveMetadata;
     if (saveSecurely) {
       await appStoreCredentialStore.save(project.id, credentials);
       _sessionAppStoreCredentials.remove(project.id);
-      final metadata = await appStoreCredentialStore.metadata(project.id);
-      updatedProject = project.withCredentialMetadata(metadata);
+      effectiveMetadata = await appStoreCredentialStore.metadata(project.id);
+      updatedProject = project
+          .copyWith(clearSharedCredentialsProjectId: true)
+          .withCredentialMetadata(effectiveMetadata);
     } else {
       await appStoreCredentialStore.delete(project.id);
       _sessionAppStoreCredentials[project.id] = credentials;
-      updatedProject = project.withCredentialMetadata(
-        AppStoreCredentialMetadata(inHouse: credentials.inHouse),
+      effectiveMetadata = AppStoreCredentialMetadata(
+        inHouse: credentials.inHouse,
+      );
+      updatedProject = project
+          .copyWith(clearSharedCredentialsProjectId: true)
+          .withCredentialMetadata(effectiveMetadata);
+    }
+
+    final dependents = sharedCredentialDependentsOf(project.id);
+    if (dependents.isEmpty) {
+      await saveAppStoreProject(updatedProject);
+      return;
+    }
+
+    final normalizedUpdated = updatedProject.copyWith(
+      path: p.normalize(updatedProject.path),
+      displayName: updatedProject.displayName.trim(),
+      bundleId: updatedProject.bundleId.trim(),
+      platform: 'ios',
+    );
+    final projects = appStoreProjects
+        .where(
+          (existing) =>
+              existing.id != normalizedUpdated.id &&
+              existing.path.toLowerCase() !=
+                  normalizedUpdated.path.toLowerCase(),
+        )
+        .map((existing) {
+          if (existing.sharedCredentialsProjectId?.trim() ==
+              normalizedUpdated.id) {
+            return existing.withCredentialMetadata(effectiveMetadata);
+          }
+          return existing;
+        })
+        .toList()
+      ..add(normalizedUpdated);
+    projects.sort((a, b) => a.name.compareTo(b.name));
+
+    await store.saveAppStoreProjects(projects);
+    appStoreProjects.assignAll(projects);
+    await _loadAppStoreLocalSnapshot(normalizedUpdated);
+  }
+
+  Future<AppStoreProject> shareAppStoreCredentials({
+    required AppStoreProject target,
+    required AppStoreProject source,
+    bool refreshAfterLink = true,
+  }) async {
+    final ownerId = resolveAppStoreCredentialOwnerId(
+      source.id,
+      appStoreProjects,
+    );
+    final owner = findAppStoreProjectById(ownerId) ?? source;
+    if (owner.id == target.id) {
+      throw StateError('Không thể dùng chung P8 với chính dự án này.');
+    }
+
+    final ownerMetadata = await appStoreCredentialStore.metadata(owner.id);
+    if (!ownerMetadata.hasRequiredCredentials) {
+      throw StateError(
+        'Dự án ${owner.name} chưa lưu an toàn đầy đủ cấu hình P8 App Store.',
       );
     }
 
-    await saveAppStoreProject(updatedProject);
+    // Remove any obsolete per-project key on target before linking.
+    await appStoreCredentialStore.delete(target.id);
+    _sessionAppStoreCredentials.remove(target.id);
+
+    final updatedTarget = target
+        .copyWith(
+          path: p.normalize(target.path),
+          displayName: target.displayName.trim(),
+          bundleId: target.bundleId.trim(),
+          platform: 'ios',
+          sharedCredentialsProjectId: owner.id,
+        )
+        .withCredentialMetadata(ownerMetadata);
+
+    final projects = appStoreProjects
+        .where(
+          (existing) =>
+              existing.id != updatedTarget.id &&
+              existing.path.toLowerCase() != updatedTarget.path.toLowerCase(),
+        )
+        .map((existing) {
+          if (existing.id == owner.id) {
+            return existing
+                .copyWith(clearSharedCredentialsProjectId: true)
+                .withCredentialMetadata(ownerMetadata);
+          }
+          // Flatten any project that previously pointed to target so link depth stays 1.
+          if (existing.sharedCredentialsProjectId?.trim() == updatedTarget.id) {
+            return existing
+                .copyWith(sharedCredentialsProjectId: owner.id)
+                .withCredentialMetadata(ownerMetadata);
+          }
+          return existing;
+        })
+        .toList()
+      ..add(updatedTarget);
+    projects.sort((a, b) => a.name.compareTo(b.name));
+
+    await store.saveAppStoreProjects(projects);
+    appStoreProjects.assignAll(projects);
+    runner.appendSystemLog(
+      '${updatedTarget.name} đang dùng chung cấu hình P8 App Store với ${owner.name}.',
+    );
+    await _loadAppStoreLocalSnapshot(updatedTarget);
+    if (refreshAfterLink && !runner.isBusy) {
+      await _refreshAppStoreProject(updatedTarget);
+    }
+    return findAppStoreProjectById(updatedTarget.id) ?? updatedTarget;
+  }
+
+  Future<AppStoreProject> detachSharedAppStoreCredentials(
+    AppStoreProject project, {
+    bool keepCopy = false,
+  }) async {
+    final current = findAppStoreProjectById(project.id) ?? project;
+    if (!current.usesSharedCredentials) return current;
+
+    final sourceName = sharedCredentialSourceFor(current)?.name;
+    AppStoreCredentialMetadata nextMetadata;
+    if (keepCopy) {
+      final inherited = await readAppStoreCredentials(current.id);
+      if (inherited.hasRequiredCredentials) {
+        await appStoreCredentialStore.save(current.id, inherited);
+        _sessionAppStoreCredentials.remove(current.id);
+        nextMetadata = await appStoreCredentialStore.metadata(current.id);
+      } else {
+        nextMetadata = const AppStoreCredentialMetadata();
+      }
+    } else {
+      await appStoreCredentialStore.delete(current.id);
+      _sessionAppStoreCredentials.remove(current.id);
+      nextMetadata = const AppStoreCredentialMetadata();
+    }
+
+    final updated = current
+        .copyWith(clearSharedCredentialsProjectId: true)
+        .withCredentialMetadata(nextMetadata);
+    await saveAppStoreProject(updated);
+    runner.appendSystemLog(
+      keepCopy
+          ? 'Đã tách ${updated.name} khỏi ${sourceName ?? 'dự án dùng chung'} và giữ bản sao P8 riêng.'
+          : 'Đã tách ${updated.name} khỏi cấu hình P8 dùng chung${sourceName == null ? '' : ' với $sourceName'}.',
+    );
+    return findAppStoreProjectById(updated.id) ?? updated;
   }
 
   Future<void> refreshAllChPlayProjects() async {
@@ -1014,6 +1290,8 @@ class HomeController extends GetxController {
       await store.saveProjectPath(loadedProject.path);
       recentPaths.assignAll(_initialProjectPaths());
       _refreshCiCdInstallPlan();
+      unawaited(refreshArfAvailability());
+      unawaited(refreshCurrentProjectIosCompliance());
     } on FileSystemException catch (error) {
       _clearGeneratedReleaseContext(clearReleaseNotes: true);
       project.value = null;
@@ -1164,6 +1442,9 @@ class HomeController extends GetxController {
   Future<void> runScript(ReleaseScript script) async {
     final currentProject = project.value;
     if (currentProject == null || runner.isBusy) return;
+    if (!arfRunner.isBusy) {
+      activeLogChannel.value = ConsoleLogChannel.main;
+    }
 
     final environment = {
       'FASTLANE_SKIP_SCREEN': '1',
@@ -1253,6 +1534,18 @@ class HomeController extends GetxController {
       );
     }
     final credentials = await readChPlayCredentials(managedProject.id);
+    var resolvedGeminiKey = geminiApiKeyController.text.trim();
+    if (resolvedGeminiKey.isEmpty) {
+      try {
+        resolvedGeminiKey = (await geminiEnv.readApiKey())?.trim() ?? '';
+        if (resolvedGeminiKey.isNotEmpty) {
+          geminiApiKeyController.text = resolvedGeminiKey;
+          _syncGeminiKeyState();
+        }
+      } catch (_) {
+        // Ignore env read errors; release workflow will use Workers AI or safe fallback.
+      }
+    }
     final shouldDeliver =
         telegramReleaseSettings.value.autoSendEnabled ||
         googleDriveReleaseSettings.value.sendApkLinkToTelegramEnabled;
@@ -1262,7 +1555,7 @@ class HomeController extends GetxController {
         playProject: managedProject,
         credentials: credentials,
         track: track,
-        geminiApiKey: geminiApiKeyController.text,
+        geminiApiKey: resolvedGeminiKey,
         releaseNotePrompt: releaseNotePromptController.text,
         uploadListingImages: uploadPlayListingImages.value,
         validateListingImages: validatePlayImages.value,
@@ -1278,6 +1571,9 @@ class HomeController extends GetxController {
   Future<ReleaseWorkflowRun> startAutomatedRelease({
     bool trackUsage = true,
   }) async {
+    if (!arfRunner.isBusy) {
+      activeLogChannel.value = ConsoleLogChannel.main;
+    }
     final result = await releaseWorkflow.start(
       postProcessor: _runAutomatedReleasePostProcessing,
       trackUsage: trackUsage,
@@ -1337,6 +1633,9 @@ class HomeController extends GetxController {
   Future<void> runFastlaneLane(ReleaseFastlaneLane lane) async {
     final currentProject = project.value;
     if (currentProject == null || runner.isBusy) return;
+    if (!arfRunner.isBusy) {
+      activeLogChannel.value = ConsoleLogChannel.main;
+    }
 
     lastConsoleError.value = null;
     _lastConsoleRetryAction = () => runFastlaneLane(lane);
@@ -1509,6 +1808,225 @@ class HomeController extends GetxController {
     );
   }
 
+  Future<String?> refreshArfAvailability() async {
+    try {
+      final resolver =
+          _resolveArfExecutableOverride ?? runner.resolveArfExecutable;
+      final resolved = (await resolver())?.trim();
+      final next = (resolved == null || resolved.isEmpty) ? null : resolved;
+      arfExecutablePath.value = next;
+      return next;
+    } catch (_) {
+      arfExecutablePath.value = null;
+      return null;
+    }
+  }
+
+  Future<void> runArfLocalIosBuildStop() => arfRunner.stop();
+
+  Future<int> runArfLocalIosBuild() async {
+    final currentProject = project.value;
+    if (currentProject == null) {
+      arfRunner.appendSystemLog('Chọn dự án trước khi build iOS bằng ARF.');
+      return -1;
+    }
+    if (arfRunner.isBusy) return -1;
+
+    final executable = await refreshArfAvailability();
+    if (executable == null) {
+      arfRunner.appendSystemLog('Tính năng cần ARF build script.');
+      return -1;
+    }
+
+    final pubspec = File(p.join(currentProject.path, 'pubspec.yaml'));
+    if (!pubspec.existsSync()) {
+      arfRunner.appendSystemLog('Dự án đang chọn không có file pubspec.yaml.');
+      return -1;
+    }
+    if (!currentProject.hasIosDirectory) {
+      arfRunner.appendSystemLog('Dự án đang chọn không có thư mục ios.');
+      return -1;
+    }
+
+    // Switch main log viewer to ARF automatically when the main runner is idle;
+    // when Android Release is running in parallel, keep the active view intact
+    // and let the user toggle between Release & ARF iOS tabs freely.
+    if (!runner.isBusy) {
+      activeLogChannel.value = ConsoleLogChannel.arfIos;
+    }
+
+    arfLocalBuildProjectPath.value = currentProject.path;
+    final activeAndroidRun = releaseWorkflow.currentRun.value;
+    final sameProjectAndroidRunning =
+        releaseWorkflow.isRunning &&
+        activeAndroidRun != null &&
+        p.equals(
+          p.normalize(activeAndroidRun.projectPath),
+          p.normalize(currentProject.path),
+        );
+    final androidMutatingStep = activeAndroidRun?.activeStep?.kind;
+    final clearBeforeStart = true;
+
+    try {
+      if (clearBeforeStart) {
+        arfRunner.clearLog();
+      }
+      if (sameProjectAndroidRunning &&
+          (androidMutatingStep == ReleaseWorkflowStepKind.versionCode ||
+              androidMutatingStep == ReleaseWorkflowStepKind.versionName ||
+              androidMutatingStep == ReleaseWorkflowStepKind.commit)) {
+        arfRunner.appendSystemLog(
+          '[Song song] Android Release đang ở bước ${activeAndroidRun.activeStep?.label} trên cùng dự án — ARF iOS vẫn chạy song song.',
+        );
+      }
+
+      // Automatically declare ITSAppUsesNonExemptEncryption=false if missing
+      // so the archived IPA does not trigger TestFlight "Missing Compliance".
+      final complianceFix = await iosExportCompliance.fixProject(
+        currentProject.path,
+      );
+      if (complianceFix.changed) {
+        arfRunner.appendSystemLog(
+          '[Export Compliance] ${complianceFix.message} '
+          '(tự động tránh lỗi Missing Compliance trên TestFlight).',
+        );
+        unawaited(refreshCurrentProjectIosCompliance());
+      }
+
+      final exitCode = await arfRunner.runCommand(
+        workingDirectory: currentProject.path,
+        statusLabel: 'ARF local build iOS (${currentProject.name})',
+        activePath: arfLocalIosBuildActivePath,
+        executable: executable,
+        arguments: [
+          'release',
+          currentProject.path,
+          '--build-only',
+          '--ios-only',
+          '--no-smoke',
+          '--open',
+          '-v',
+        ],
+        clearLog: false,
+        projectName: currentProject.name,
+      );
+      if (exitCode == 0) {
+        arfRunner.appendSystemLog(
+          'Đã build iOS local xong và mở Xcode Organizer để upload thủ công.',
+        );
+      } else if (releaseHealer != null) {
+        final record = await releaseHealer!.recordFailure(
+          ReleaseFailureInput(
+            context: ReleaseHealContext(
+              projectPath: currentProject.path,
+              projectName: currentProject.name,
+              platform: ReleaseHealPlatform.ios,
+              flowSource: ReleaseHealFlowSource.script,
+              stepLabel: 'ARF local build iOS',
+              commandLabel:
+                  'arf release ${currentProject.path} --build-only --ios-only --no-smoke --open -v',
+            ),
+            output: arfRunner.logLines.join('\n'),
+            exitCode: exitCode,
+            errorMessage: 'ARF local build iOS lỗi, exit code $exitCode.',
+          ),
+        );
+        if (!runner.isBusy) {
+          lastConsoleError.value = record;
+        }
+      }
+      if (!runner.isBusy) {
+        await _refreshProjectSnapshot(currentProject.path);
+      }
+      return exitCode;
+    } finally {
+      arfLocalBuildProjectPath.value = null;
+    }
+  }
+
+  Future<IosExportComplianceInspection?>
+  refreshCurrentProjectIosCompliance() async {
+    final currentProject = project.value;
+    if (currentProject == null) {
+      currentProjectIosCompliance.value = null;
+      return null;
+    }
+    try {
+      final inspection = await iosExportCompliance.inspectProject(
+        currentProject.path,
+      );
+      if (project.value?.path == currentProject.path) {
+        currentProjectIosCompliance.value = inspection;
+      }
+      return inspection;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<IosExportComplianceFixResult?>
+  fixCurrentProjectIosMissingCompliance() async {
+    final currentProject = project.value;
+    if (currentProject == null) {
+      iosComplianceStatus.value = 'Chọn dự án trước khi fix Missing Compliance.';
+      runner.appendSystemLog(iosComplianceStatus.value);
+      return null;
+    }
+    if (isFixingIosCompliance.value) return null;
+
+    isFixingIosCompliance.value = true;
+    try {
+      final result = await iosExportCompliance.fixProject(currentProject.path);
+      iosComplianceStatus.value = '${currentProject.name}: ${result.message}';
+      runner.appendSystemLog('[Export Compliance] ${iosComplianceStatus.value}');
+      await refreshCurrentProjectIosCompliance();
+      return result;
+    } catch (error) {
+      iosComplianceStatus.value = 'Fix Missing Compliance lỗi: $error';
+      runner.appendSystemLog('[Export Compliance] ${iosComplianceStatus.value}');
+      return null;
+    } finally {
+      isFixingIosCompliance.value = false;
+    }
+  }
+
+  Future<IosExportComplianceBatchResult?>
+  fixAllProjectsIosMissingCompliance() async {
+    if (isFixingIosCompliance.value) return null;
+    isFixingIosCompliance.value = true;
+    try {
+      final paths = <String>[
+        if (project.value != null) project.value!.path,
+        ...recentPaths,
+        ...chPlayProjects.map((item) => item.path),
+        ...appStoreProjects.map((item) => item.path),
+      ];
+      final batch = await iosExportCompliance.fixProjects(paths);
+      final summary =
+          'Quét ${batch.results.length} dự án: đã fix ${batch.fixedCount}, '
+          'đã khai báo ${batch.alreadyDeclaredCount}, '
+          'bỏ qua (không có iOS) ${batch.skippedCount}'
+          '${batch.failedCount > 0 ? ', lỗi ${batch.failedCount}' : ''}.';
+      iosComplianceStatus.value = summary;
+      runner.appendSystemLog('[Export Compliance] $summary');
+      for (final item in batch.results) {
+        if (item.changed || item.status == IosExportComplianceFixStatus.failed) {
+          runner.appendSystemLog(
+            '  • ${p.basename(item.projectPath)}: ${item.message}',
+          );
+        }
+      }
+      await refreshCurrentProjectIosCompliance();
+      return batch;
+    } catch (error) {
+      iosComplianceStatus.value = 'Quét & fix Missing Compliance lỗi: $error';
+      runner.appendSystemLog('[Export Compliance] ${iosComplianceStatus.value}');
+      return null;
+    } finally {
+      isFixingIosCompliance.value = false;
+    }
+  }
+
   Future<AndroidCicdClonePreview?> previewAndroidCicdClone({
     AndroidCicdCloneMode mode = AndroidCicdCloneMode.adaptive,
     bool overwriteExisting = true,
@@ -1638,22 +2156,24 @@ class HomeController extends GetxController {
   }
 
   void sendInput() {
-    if (runner.yesNoPrompt.value != null) return;
+    final target = activeLogRunner;
+    if (target.yesNoPrompt.value != null) return;
 
     final value = stdinController.text;
 
-    runner.sendInput(value);
+    target.sendInput(value);
     stdinController.clear();
   }
 
   void sendYesNoInput(bool yes) {
-    if (!runner.isRunning.value || runner.yesNoPrompt.value == null) return;
+    final target = activeLogRunner;
+    if (!target.isRunning.value || target.yesNoPrompt.value == null) return;
 
-    runner.sendInput(yes ? 'y' : 'n');
+    target.sendInput(yes ? 'y' : 'n');
   }
 
   void clearLog() {
-    runner.clearLog();
+    activeLogRunner.clearLog();
   }
 
   Future<void> saveGeminiApiKey() async {
@@ -1684,22 +2204,40 @@ class HomeController extends GetxController {
       return;
     }
 
-    final apiKey = geminiApiKeyController.text.trim();
+    var apiKey = geminiApiKeyController.text.trim();
     if (apiKey.isEmpty) {
+      try {
+        apiKey = (await geminiEnv.readApiKey())?.trim() ?? '';
+        if (apiKey.isNotEmpty) {
+          geminiApiKeyController.text = apiKey;
+          _syncGeminiKeyState();
+        }
+      } catch (_) {
+        // Fall through to Workers AI if configured.
+      }
+    }
+    if (apiKey.isEmpty && !releaseNotesGenerator.hasFallbackModel) {
       releaseNoteAiStatus.value = 'Phải có Gemini API key.';
       return;
     }
 
     isGeneratingReleaseNotes.value = true;
     _clearGeneratedReleaseContext();
-    releaseNoteAiStatus.value = 'Đang tạo release note từ lịch sử git...';
+    releaseNoteAiStatus.value = apiKey.isEmpty
+        ? 'Đang tạo release note bằng Workers AI từ lịch sử git...'
+        : 'Đang tạo release note từ lịch sử git...';
 
     try {
-      await geminiEnv.saveApiKey(apiKey);
+      if (apiKey.isNotEmpty) {
+        await geminiEnv.saveApiKey(apiKey);
+      }
       final result = await releaseNotesGenerator.generate(
         project: currentProject,
         apiKey: apiKey,
         customPrompt: releaseNotePromptController.text,
+        releaseVersionName: normalizeReleaseVersionName(
+          currentProject.pubspecVersion,
+        ),
       );
       releaseNotesController.text = result.notes;
       _generatedReleaseContext = _GeneratedReleaseContext(
@@ -1714,7 +2252,9 @@ class HomeController extends GetxController {
           ? ' using fallback range'
           : '';
       final modelLabel = result.usedQuotaFallback
-          ? ' Gemini hết quota nên Workers AI đã viết.'
+          ? (apiKey.isEmpty
+                ? ' Workers AI đã viết (chưa có Gemini key).'
+                : ' Gemini hết quota nên Workers AI đã viết.')
           : '';
       releaseNoteAiStatus.value = noteLength > _playReleaseNoteCharacterLimit
           ? 'Đã tạo $noteLength ký tự$fallbackLabel. Xem lại trước khi upload.'
@@ -3290,10 +3830,22 @@ class HomeController extends GetxController {
   Future<void> _loadManagedAppStoreProjects({
     bool refreshAfterLoad = true,
   }) async {
+    final stored = store.appStoreProjects;
+    final validIds = {for (final project in stored) project.id};
     final projects = <AppStoreProject>[];
-    for (final project in store.appStoreProjects) {
-      final metadata = await appStoreCredentialStore.metadata(project.id);
-      projects.add(project.withCredentialMetadata(metadata));
+    for (final project in stored) {
+      final ownerId = resolveAppStoreCredentialOwnerId(project.id, stored);
+      final hasValidSharedOwner =
+          ownerId != project.id && validIds.contains(ownerId);
+      final metadata = await appStoreCredentialStore.metadata(ownerId);
+      projects.add(
+        project
+            .copyWith(
+              sharedCredentialsProjectId: hasValidSharedOwner ? ownerId : null,
+              clearSharedCredentialsProjectId: !hasValidSharedOwner,
+            )
+            .withCredentialMetadata(metadata),
+      );
     }
 
     await store.saveAppStoreProjects(projects);
@@ -3457,6 +4009,7 @@ class HomeController extends GetxController {
       validatePlayImages.value = refreshedProject.imageValidator != null
           ? keepImageValidation
           : false;
+      unawaited(refreshCurrentProjectIosCompliance());
     } catch (error) {
       projectError.value = 'Làm mới thông tin dự án lỗi: $error';
     }

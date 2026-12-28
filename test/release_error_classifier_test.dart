@@ -79,6 +79,49 @@ Execution failed for task ':app:signReleaseBundle'.
       expect(diagnosis.isExcluded, isTrue);
       expect(diagnosis.autoFixAllowed, isFalse);
     });
+
+    test('excludes Xcode exportArchive iOS Distribution certificate errors', () {
+      const log = '''
+Building App Store IPA...
+error: exportArchive No signing certificate "iOS Distribution" found
+error: exportArchive "Runner.app" requires a provisioning profile with the Associated Domains, NFC Tag Reading, and Push Notifications features.
+''';
+      final diagnosis = classifier.classify(
+        output: log,
+        platform: ReleaseHealPlatform.ios,
+        stepLabel: 'Build iOS IPA',
+      );
+
+      expect(
+        diagnosis.category,
+        ReleaseErrorCategory.signingOrCredentialExcluded,
+      );
+      expect(diagnosis.ruleId, 'signing_or_keystore_error');
+      expect(diagnosis.isExcluded, isTrue);
+      expect(diagnosis.autoFixAllowed, isFalse);
+    });
+
+    test('detects ARF archive version mismatch even when exportArchive signing lines appear in log', () {
+      const log = '''
+[16:35:25]: fastlane.tools finished successfully
+Xcode archive done.
+✓ Built build/ios/archive/Runner.xcarchive (357.7MB)
+error: exportArchive No signing certificate "iOS Distribution" found
+lỗi      Archive sai thông tin: vn.fizahub.app 2.8.2 (108).
+''';
+      final diagnosis = classifier.classify(
+        output: log,
+        platform: ReleaseHealPlatform.ios,
+        stepLabel: 'ARF local build iOS',
+        command: 'arf release /tmp/fizahub_app --build-only --ios-only --no-smoke --open -v',
+        exitCode: 1,
+      );
+
+      expect(diagnosis.ruleId, 'arf_archive_version_mismatch');
+      expect(diagnosis.isExcluded, isTrue);
+      expect(diagnosis.autoFixAllowed, isFalse);
+      expect(diagnosis.matchedLines.first, contains('Archive sai thông tin'));
+    });
   });
 
   group('ReleaseErrorClassifier — Auto-Healable Rules', () {
@@ -183,6 +226,19 @@ Target kernel_snapshot_program failed: Exception
       );
       expect(changelogDiag.category, ReleaseErrorCategory.fastlaneEnvironment);
       expect(changelogDiag.ruleId, 'fastlane_changelog_too_long');
+
+      const versionScriptLog = '''
+Fetching version codes...
+Could not parse version codes. store='' local=''
+WARNING: fastlane requires your locale to be set to UTF-8.
+''';
+      final versionDiag = classifier.classify(
+        output: versionScriptLog,
+        platform: ReleaseHealPlatform.android,
+      );
+      expect(versionDiag.category, ReleaseErrorCategory.fastlaneEnvironment);
+      expect(versionDiag.ruleId, 'fastlane_version_script_parse');
+      expect(versionDiag.suggestedTier, 1);
     });
   });
 

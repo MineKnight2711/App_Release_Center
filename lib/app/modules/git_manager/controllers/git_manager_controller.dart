@@ -22,6 +22,67 @@ import '../services/mac_store_git_backend.dart';
 
 enum GitLocalFilter { all, linked, missing }
 
+typedef GitDirectoryPicker =
+    Future<String?> Function({
+      required String title,
+      String? initialDirectory,
+    });
+
+/// Inspection snapshot returned when picking a local folder inside the
+/// Add/Edit Repository dialog.
+class GitLocalFolderInspection {
+  const GitLocalFolderInspection({
+    required this.path,
+    required this.isGitRepo,
+    this.remoteUrl,
+    this.suggestedName = '',
+    this.suggestedGroup = GitRepoGroup.extended,
+    this.suggestedRelativePath,
+    this.branch,
+    this.existingEntry,
+    this.error,
+  });
+
+  final String path;
+  final bool isGitRepo;
+  final String? remoteUrl;
+  final String suggestedName;
+  final GitRepoGroup suggestedGroup;
+  final String? suggestedRelativePath;
+  final String? branch;
+  final GitRepoEntry? existingEntry;
+  final String? error;
+}
+
+/// One local Git repository discovered while scanning a parent directory.
+class DiscoveredLocalGitRepo {
+  DiscoveredLocalGitRepo({
+    required this.path,
+    required this.name,
+    required this.group,
+    this.remoteUrl = '',
+    this.suggestedRelativePath,
+    this.existingUnlinkedEntry,
+    this.selected = true,
+  });
+
+  final String path;
+  final String name;
+  GitRepoGroup group;
+  final String remoteUrl;
+  final String? suggestedRelativePath;
+
+  /// Non-null when this local folder matches a catalog entry that does not
+  /// have a linked [GitRepoEntry.localPath] yet (so selecting it links the
+  /// existing entry instead of creating a duplicate).
+  final GitRepoEntry? existingUnlinkedEntry;
+  bool selected;
+
+  String get displayRemote =>
+      GitRepoIdentity.tryParse(remoteUrl)?.fullName ??
+      (remoteUrl.isNotEmpty ? remoteUrl : 'Local repo (chưa có remote)');
+}
+
 /// Owns the Git Manager catalog, repository inspection, Git write workflows,
 /// GitHub PR creation, and paused-repo disk cleanup.
 class GitManagerController extends ChangeNotifier {
@@ -31,10 +92,12 @@ class GitManagerController extends ChangeNotifier {
     GitHubPrService? github,
     GitWorkspaceCoordinator? coordinator,
     GitPauseCleanupService? cleanup,
+    GitDirectoryPicker? directoryPicker,
   }) : _backend =
            backend ?? (isMacStoreBuild ? MacStoreGitBackend() : GitCliBackend()),
        _github = github ?? GitHubPrService(),
-       _coordinator = coordinator ?? GitWorkspaceCoordinator() {
+       _coordinator = coordinator ?? GitWorkspaceCoordinator(),
+       _directoryPicker = directoryPicker {
     _store = store ?? GitCatalogStore(readRemoteOrigin: _backend.readRemoteUrl);
     _cleanup =
         cleanup ??
@@ -45,7 +108,30 @@ class GitManagerController extends ChangeNotifier {
   final GitBackend _backend;
   final GitHubPrService _github;
   final GitWorkspaceCoordinator _coordinator;
+  final GitDirectoryPicker? _directoryPicker;
   late final GitPauseCleanupService _cleanup;
+
+  static const _scanIgnoredDirs = <String>{
+    '.git',
+    '.dart_tool',
+    '.gradle',
+    '.idea',
+    '.vscode',
+    '.symlinks',
+    '.fvm',
+    'build',
+    'node_modules',
+    'Pods',
+    'DerivedData',
+    'ios',
+    'android',
+    'macos',
+    'windows',
+    'linux',
+    'web',
+    'lib',
+    'test',
+  };
 
   GitBackend get backend => _backend;
   GitHubPrService get github => _github;
@@ -330,6 +416,12 @@ class GitManagerController extends ChangeNotifier {
     required String title,
     String? initialDirectory,
   }) async {
+    if (_directoryPicker != null) {
+      return _directoryPicker(
+        title: title,
+        initialDirectory: initialDirectory,
+      );
+    }
     if (isMacStoreBuild) {
       return MacStoreRepositoryAccess.pick(
         title: title,
@@ -339,6 +431,625 @@ class GitManagerController extends ChangeNotifier {
     return getDirectoryPath(
       confirmButtonText: 'Chọn thư mục',
       initialDirectory: initialDirectory,
+    );
+  }
+
+  // ------------------------- Add / Edit / Remove / Scan Repos -------------
+
+  static String _normPathKey(String path) {
+    final normalized = p.normalize(path.trim());
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  }
+
+  static GitRepoGroup inferGroupForPath(String dirPath, {String name = ''}) {
+    final haystack = '${dirPath.replaceAll(r'\', '/')} $name'.toLowerCase();
+    if (haystack.contains('miniapp') ||
+        haystack.contains('mini_app') ||
+        haystack.contains('mini-app')) {
+      return GitRepoGroup.miniApp;
+    }
+    if (haystack.contains('kiosk') || haystack.contains('kios_')) {
+      return GitRepoGroup.kiosk;
+    }
+    if (haystack.contains('legacy')) {
+      return GitRepoGroup.legacy;
+    }
+    final hasMobileMarkers =
+        File(p.join(dirPath, 'pubspec.yaml')).existsSync() ||
+        Directory(p.join(dirPath, 'android')).existsSync() ||
+        Directory(p.join(dirPath, 'ios')).existsSync();
+    if (hasMobileMarkers) return GitRepoGroup.mobileApp;
+    return GitRepoGroup.extended;
+  }
+
+  String? _relativeToSourceRoot(String localPath) {
+    final root = _store.defaultSourceRoot.trim();
+    if (root.isEmpty) return null;
+    final cleanLocal = p.normalize(localPath);
+    final cleanRoot = p.normalize(root);
+    if (!p.isWithin(cleanRoot, cleanLocal)) return null;
+    return p.relative(cleanLocal, from: cleanRoot).replaceAll(r'\', '/');
+  }
+
+  /// Checks whether a repository matching [remoteUrl] (canonically) or
+  /// [localPath] already exists in the catalog.
+  GitRepoEntry? findExistingRepo({
+    String? remoteUrl,
+    String? localPath,
+    String? excludeKey,
+  }) {
+    final excluded = excludeKey?.trim().toLowerCase();
+    final canonicalKey = GitRepoIdentity.canonicalKeyOf(remoteUrl);
+    final cleanLocal = localPath?.trim() ?? '';
+    final targetLocalKey = cleanLocal.isEmpty ? null : _normPathKey(cleanLocal);
+    final syntheticLocalKey = cleanLocal.isEmpty
+        ? null
+        : GitRepoEntry.buildCatalogKey(localPath: p.normalize(cleanLocal));
+
+    for (final entry in entries) {
+      if (excluded != null && entry.key.toLowerCase() == excluded) continue;
+      if (canonicalKey != null && entry.key.toLowerCase() == canonicalKey) {
+        return entry;
+      }
+      if (syntheticLocalKey != null &&
+          entry.key.toLowerCase() == syntheticLocalKey) {
+        return entry;
+      }
+      if (targetLocalKey != null &&
+          entry.hasLocalPath &&
+          _normPathKey(entry.localPath!) == targetLocalKey) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  Future<bool> _isValidGitDirectory(String cleanPath) async {
+    final gitMarker = p.join(cleanPath, '.git');
+    if (Directory(gitMarker).existsSync() || File(gitMarker).existsSync()) {
+      return true;
+    }
+    try {
+      await _backend.inspect(cleanPath, commitLimit: 1);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Inspects a user-picked local directory so the Add Repo dialog can
+  /// auto-fill remote URL, project name, group, and detect duplicates.
+  Future<GitLocalFolderInspection> inspectLocalFolderForAdd(
+    String folderPath, {
+    String? excludeKey,
+  }) async {
+    final clean = p.normalize(folderPath.trim());
+    if (clean.isEmpty || !Directory(clean).existsSync()) {
+      return GitLocalFolderInspection(
+        path: clean,
+        isGitRepo: false,
+        error: 'Thư mục không tồn tại: $clean',
+      );
+    }
+
+    String? remoteUrl = await _backend.readRemoteUrl(clean);
+    if (remoteUrl == null || remoteUrl.trim().isEmpty) {
+      try {
+        remoteUrl = await GitCatalogStore.readOriginUrlFromDir(clean);
+      } catch (_) {}
+    }
+    remoteUrl = remoteUrl?.trim();
+    if (remoteUrl != null && remoteUrl.isEmpty) remoteUrl = null;
+
+    var isGitRepo = remoteUrl != null;
+    String? branch;
+    if (!isGitRepo) {
+      isGitRepo = await _isValidGitDirectory(clean);
+    }
+    if (!isGitRepo) {
+      return GitLocalFolderInspection(
+        path: clean,
+        isGitRepo: false,
+        error:
+            'Thư mục này không phải Git repository hợp lệ (không tìm thấy .git).',
+      );
+    }
+
+    try {
+      final status = await _backend.inspect(clean, commitLimit: 1);
+      branch = status.branch.isEmpty ? null : status.branch;
+      if (remoteUrl == null && status.remoteUrl.trim().isNotEmpty) {
+        remoteUrl = status.remoteUrl.trim();
+      }
+    } catch (_) {
+      // Unborn/minimal repo is still valid to add.
+    }
+
+    final identity = GitRepoIdentity.tryParse(remoteUrl);
+    final suggestedName = identity?.repo ?? p.basename(clean);
+    final suggestedGroup = inferGroupForPath(clean, name: suggestedName);
+    final existing = findExistingRepo(
+      remoteUrl: remoteUrl,
+      localPath: clean,
+      excludeKey: excludeKey,
+    );
+
+    return GitLocalFolderInspection(
+      path: clean,
+      isGitRepo: true,
+      remoteUrl: remoteUrl,
+      suggestedName: suggestedName,
+      suggestedGroup: suggestedGroup,
+      suggestedRelativePath: _relativeToSourceRoot(clean),
+      branch: branch,
+      existingEntry: existing,
+    );
+  }
+
+  /// Adds a new repository to the Git Manager catalog, persists it, selects
+  /// it, and inspects its Git status when a local folder is linked.
+  Future<({
+    bool added,
+    GitRepoEntry? entry,
+    GitRepoEntry? existingEntry,
+    String? error,
+  })>
+  addRepo({
+    required String name,
+    required GitRepoGroup group,
+    String remoteUrl = '',
+    String? localPath,
+    GitMaintenanceStatus maintenanceStatus = GitMaintenanceStatus.unknown,
+    GitDeploymentStatus deploymentStatus = GitDeploymentStatus.unknown,
+    String notes = '',
+  }) async {
+    var cleanRemote = remoteUrl.trim();
+    final rawLocal = localPath?.trim() ?? '';
+    final cleanLocal = rawLocal.isEmpty ? null : p.normalize(rawLocal);
+
+    if (cleanRemote.isEmpty && cleanLocal == null) {
+      return (
+        added: false,
+        entry: null,
+        existingEntry: null,
+        error: 'Nhập URL Git remote hoặc chọn thư mục Git trên máy.',
+      );
+    }
+
+    if (cleanRemote.isNotEmpty && GitRepoIdentity.tryParse(cleanRemote) == null) {
+      return (
+        added: false,
+        entry: null,
+        existingEntry: null,
+        error:
+            'URL Git không hợp lệ. VD: https://github.com/owner/repo hoặc git@github.com:owner/repo.git',
+      );
+    }
+
+    if (cleanLocal != null) {
+      if (!Directory(cleanLocal).existsSync()) {
+        return (
+          added: false,
+          entry: null,
+          existingEntry: null,
+          error: 'Thư mục không tồn tại: $cleanLocal',
+        );
+      }
+      var detectedRemote = await _backend.readRemoteUrl(cleanLocal);
+      if (detectedRemote == null || detectedRemote.trim().isEmpty) {
+        try {
+          detectedRemote = await GitCatalogStore.readOriginUrlFromDir(
+            cleanLocal,
+          );
+        } catch (_) {}
+      }
+      detectedRemote = detectedRemote?.trim();
+      if (detectedRemote != null && detectedRemote.isEmpty) {
+        detectedRemote = null;
+      }
+      final isGit =
+          detectedRemote != null || await _isValidGitDirectory(cleanLocal);
+      if (!isGit) {
+        return (
+          added: false,
+          entry: null,
+          existingEntry: null,
+          error:
+              'Thư mục đã chọn không phải Git repository hợp lệ (không tìm thấy .git).',
+        );
+      }
+      if (cleanRemote.isEmpty && detectedRemote != null) {
+        cleanRemote = detectedRemote;
+      } else if (cleanRemote.isNotEmpty &&
+          detectedRemote != null &&
+          !GitRepoIdentity.sameRepository(detectedRemote, cleanRemote)) {
+        return (
+          added: false,
+          entry: null,
+          existingEntry: null,
+          error:
+              'Remote của thư mục local ($detectedRemote) không khớp URL đã nhập ($cleanRemote).',
+        );
+      }
+    }
+
+    final identity = GitRepoIdentity.tryParse(cleanRemote);
+    final effectiveName = name.trim().isNotEmpty
+        ? name.trim()
+        : (identity?.repo ?? (cleanLocal != null ? p.basename(cleanLocal) : ''));
+    if (effectiveName.isEmpty) {
+      return (
+        added: false,
+        entry: null,
+        existingEntry: null,
+        error: 'Nhập tên hiển thị cho repository.',
+      );
+    }
+
+    final existing = findExistingRepo(
+      remoteUrl: cleanRemote,
+      localPath: cleanLocal,
+    );
+    if (existing != null) {
+      return (
+        added: false,
+        entry: null,
+        existingEntry: existing,
+        error: 'Repository đã tồn tại trong danh mục: ${existing.name}.',
+      );
+    }
+
+    final key = GitRepoEntry.buildCatalogKey(
+      remoteUrl: cleanRemote,
+      localPath: cleanLocal,
+      fallback: effectiveName,
+    );
+    final entry = GitRepoEntry(
+      key: key,
+      name: effectiveName,
+      group: group,
+      remoteUrl: cleanRemote,
+      suggestedRelativePath: cleanLocal == null
+          ? null
+          : _relativeToSourceRoot(cleanLocal),
+      localPath: cleanLocal,
+      maintenanceStatus: maintenanceStatus,
+      deploymentStatus: deploymentStatus,
+      notes: notes.trim(),
+    );
+
+    entries = await _store.upsert(entry);
+    selectedKey = entry.key;
+    selectedFilePath = null;
+    diffText = '';
+    errorBanner = '';
+    needsBookmarkReselect = false;
+    worktreeMetadataPath = null;
+    resumeRestoreCommands = const [];
+    if (!filteredEntries.any((e) => e.key == entry.key)) {
+      searchQuery = '';
+      groupFilter = null;
+      maintenanceFilter = null;
+      onlyDeployed = false;
+      localFilter = GitLocalFilter.all;
+    }
+    statusBanner = 'Đã thêm repo ${entry.name} vào danh mục.';
+    notifyListeners();
+
+    if (entry.hasLocalPath) {
+      await refreshSelectedRepo();
+    }
+    return (
+      added: true,
+      entry: entry,
+      existingEntry: null,
+      error: null,
+    );
+  }
+
+  /// Updates an existing catalog repository's metadata (name, group, remote
+  /// URL, optional local folder, maintenance/deployment statuses, and notes).
+  Future<({bool updated, GitRepoEntry? entry, String? error})> updateRepo(
+    GitRepoEntry original, {
+    required String name,
+    required GitRepoGroup group,
+    required String remoteUrl,
+    String? localPath,
+    required GitMaintenanceStatus maintenanceStatus,
+    required GitDeploymentStatus deploymentStatus,
+    required String notes,
+  }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      return (
+        updated: false,
+        entry: null,
+        error: 'Tên repository không được để trống.',
+      );
+    }
+    final cleanRemote = remoteUrl.trim();
+    final rawLocal = localPath?.trim() ?? '';
+    final cleanLocal = rawLocal.isEmpty ? null : p.normalize(rawLocal);
+
+    if (cleanRemote.isEmpty && cleanLocal == null) {
+      return (
+        updated: false,
+        entry: null,
+        error: 'Cần có URL Git remote hoặc thư mục local.',
+      );
+    }
+    if (cleanRemote.isNotEmpty && GitRepoIdentity.tryParse(cleanRemote) == null) {
+      return (
+        updated: false,
+        entry: null,
+        error:
+            'URL Git không hợp lệ. VD: https://github.com/owner/repo hoặc git@github.com:owner/repo.git',
+      );
+    }
+
+    final collision = findExistingRepo(
+      remoteUrl: cleanRemote,
+      localPath: cleanLocal,
+      excludeKey: original.key,
+    );
+    if (collision != null) {
+      return (
+        updated: false,
+        entry: null,
+        error: 'Trùng với repository khác trong danh mục: ${collision.name}.',
+      );
+    }
+
+    final nextKey = GitRepoEntry.buildCatalogKey(
+      remoteUrl: cleanRemote,
+      localPath: cleanLocal,
+      fallback: original.key,
+    );
+    final updated = original.copyWith(
+      key: nextKey,
+      name: cleanName,
+      group: group,
+      remoteUrl: cleanRemote,
+      localPath: cleanLocal,
+      clearLocalPath: cleanLocal == null,
+      suggestedRelativePath: cleanLocal != null
+          ? (_relativeToSourceRoot(cleanLocal) ?? original.suggestedRelativePath)
+          : original.suggestedRelativePath,
+      maintenanceStatus: maintenanceStatus,
+      deploymentStatus: deploymentStatus,
+      notes: notes.trim(),
+    );
+
+    entries = await _store.upsert(updated, replaceKey: original.key);
+    if (original.key != updated.key) {
+      final prevStatus = statusByKey.remove(original.key);
+      if (prevStatus != null) statusByKey[updated.key] = prevStatus;
+      final prevError = errorByKey.remove(original.key);
+      if (prevError != null) errorByKey[updated.key] = prevError;
+      final prevAccess = repoAccessByKey.remove(original.key);
+      if (prevAccess != null) repoAccessByKey[updated.key] = prevAccess;
+      if (selectedKey == original.key) {
+        selectedKey = updated.key;
+      }
+    }
+    if (!updated.hasLocalPath) {
+      statusByKey.remove(updated.key);
+      errorByKey.remove(updated.key);
+      if (selectedKey == updated.key) {
+        selectedFilePath = null;
+        diffText = '';
+      }
+    }
+    statusBanner = 'Đã cập nhật thông tin ${updated.name}.';
+    errorBanner = '';
+    notifyListeners();
+
+    if (selectedKey == updated.key && updated.hasLocalPath) {
+      await refreshSelectedRepo();
+    }
+    return (updated: true, entry: updated, error: null);
+  }
+
+  /// Removes a repository from the Git Manager catalog without deleting any
+  /// local files on disk.
+  Future<void> removeRepo(GitRepoEntry repo) async {
+    entries = await _store.remove(repo.key);
+    statusByKey.remove(repo.key);
+    errorByKey.remove(repo.key);
+    repoAccessByKey.remove(repo.key);
+
+    if (selectedKey == repo.key) {
+      selectedFilePath = null;
+      diffText = '';
+      needsBookmarkReselect = false;
+      worktreeMetadataPath = null;
+      resumeRestoreCommands = const [];
+      final visible = filteredEntries;
+      selectedKey = visible.isNotEmpty
+          ? visible.first.key
+          : (entries.isNotEmpty ? entries.first.key : null);
+    }
+    statusBanner = 'Đã xoá ${repo.name} khỏi danh mục Git Manager.';
+    errorBanner = '';
+    notifyListeners();
+
+    if (selectedRepo?.hasLocalPath == true) {
+      await refreshSelectedRepo();
+    }
+  }
+
+  /// Shallowly scans [rootDir] for local Git repositories that are not yet
+  /// added (or match an unlinked catalog entry). Pure Dart `.git/config` scan
+  /// without spawning subprocesses.
+  Future<List<DiscoveredLocalGitRepo>> discoverUnaddedLocalRepos(
+    String rootDir, {
+    int maxDepth = 2,
+  }) async {
+    final cleanRoot = p.normalize(rootDir.trim());
+    if (cleanRoot.isEmpty || !Directory(cleanRoot).existsSync()) {
+      return const [];
+    }
+
+    final foundPaths = <String>[];
+    final seenPathKeys = <String>{};
+
+    void scan(Directory dir, int depth) {
+      final normalized = p.normalize(dir.path);
+      final pathKey = _normPathKey(normalized);
+      final gitMarker = p.join(normalized, '.git');
+      if (Directory(gitMarker).existsSync() || File(gitMarker).existsSync()) {
+        if (seenPathKeys.add(pathKey)) {
+          foundPaths.add(normalized);
+        }
+        return;
+      }
+      if (depth >= maxDepth) return;
+      List<FileSystemEntity> children;
+      try {
+        children = dir.listSync(followLinks: false);
+      } on FileSystemException {
+        return;
+      }
+      for (final entity in children) {
+        if (entity is! Directory) continue;
+        final base = p.basename(entity.path);
+        if (base.startsWith('.') || _scanIgnoredDirs.contains(base)) continue;
+        scan(entity, depth + 1);
+      }
+    }
+
+    scan(Directory(cleanRoot), 0);
+
+    final results = <DiscoveredLocalGitRepo>[];
+    final seenKeys = <String>{};
+    for (final repoPath in foundPaths) {
+      String? remoteUrl;
+      try {
+        remoteUrl = await GitCatalogStore.readOriginUrlFromDir(repoPath);
+      } catch (_) {}
+      remoteUrl = remoteUrl?.trim() ?? '';
+
+      final existing = findExistingRepo(
+        remoteUrl: remoteUrl.isEmpty ? null : remoteUrl,
+        localPath: repoPath,
+      );
+      if (existing != null && existing.hasLocalPath) {
+        continue;
+      }
+
+      final dedupKey =
+          GitRepoIdentity.canonicalKeyOf(remoteUrl) ?? _normPathKey(repoPath);
+      if (!seenKeys.add(dedupKey)) continue;
+
+      final identity = GitRepoIdentity.tryParse(remoteUrl);
+      final name = existing?.name ?? identity?.repo ?? p.basename(repoPath);
+      final group = existing?.group ?? inferGroupForPath(repoPath, name: name);
+      results.add(
+        DiscoveredLocalGitRepo(
+          path: repoPath,
+          name: name,
+          group: group,
+          remoteUrl: remoteUrl,
+          suggestedRelativePath: _relativeToSourceRoot(repoPath),
+          existingUnlinkedEntry: existing,
+        ),
+      );
+    }
+
+    results.sort(
+      (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+    );
+    return results;
+  }
+
+  /// Adds (or links, when matching an unlinked catalog record) a batch of
+  /// repositories discovered via [discoverUnaddedLocalRepos].
+  Future<({int addedCount, int linkedCount, GitRepoEntry? firstEntry})>
+  addDiscoveredRepos(List<DiscoveredLocalGitRepo> items) async {
+    var addedCount = 0;
+    var linkedCount = 0;
+    GitRepoEntry? firstEntry;
+
+    var current = await _store.load(autoDiscoverLocal: false);
+    final byKey = <String, GitRepoEntry>{
+      for (final entry in current) entry.key.toLowerCase(): entry,
+    };
+    final orderedKeys = <String>[
+      for (final entry in current) entry.key.toLowerCase(),
+    ];
+
+    for (final item in items) {
+      final cleanLocal = p.normalize(item.path.trim());
+      if (cleanLocal.isEmpty || !Directory(cleanLocal).existsSync()) continue;
+      final cleanRemote = item.remoteUrl.trim();
+      final existing = item.existingUnlinkedEntry ??
+          findExistingRepo(
+            remoteUrl: cleanRemote.isEmpty ? null : cleanRemote,
+            localPath: cleanLocal,
+          );
+      if (existing != null) {
+        if (!existing.hasLocalPath) {
+          final updated = existing.copyWith(localPath: cleanLocal);
+          byKey[existing.key.toLowerCase()] = updated;
+          linkedCount++;
+          firstEntry ??= updated;
+        }
+        continue;
+      }
+
+      final key = GitRepoEntry.buildCatalogKey(
+        remoteUrl: cleanRemote,
+        localPath: cleanLocal,
+        fallback: item.name,
+      );
+      if (byKey.containsKey(key)) continue;
+
+      final entry = GitRepoEntry(
+        key: key,
+        name: item.name.trim().isEmpty ? p.basename(cleanLocal) : item.name.trim(),
+        group: item.group,
+        remoteUrl: cleanRemote,
+        suggestedRelativePath: item.suggestedRelativePath,
+        localPath: cleanLocal,
+      );
+      byKey[key] = entry;
+      orderedKeys.add(key);
+      addedCount++;
+      firstEntry ??= entry;
+    }
+
+    if (addedCount > 0 || linkedCount > 0) {
+      current = [for (final k in orderedKeys) byKey[k]!];
+      await _store.save(current);
+      entries = current;
+      if (firstEntry != null) {
+        selectedKey = firstEntry.key;
+        selectedFilePath = null;
+        diffText = '';
+        if (!filteredEntries.any((e) => e.key == firstEntry!.key)) {
+          searchQuery = '';
+          groupFilter = null;
+          maintenanceFilter = null;
+          onlyDeployed = false;
+          localFilter = GitLocalFilter.all;
+        }
+      }
+      final parts = <String>[
+        if (addedCount > 0) 'đã thêm $addedCount repo mới',
+        if (linkedCount > 0) 'đã liên kết $linkedCount repo sẵn có',
+      ];
+      statusBanner = 'Hoàn tất quét: ${parts.join(', ')}.';
+      errorBanner = '';
+      notifyListeners();
+      if (selectedRepo?.hasLocalPath == true) {
+        await refreshSelectedRepo();
+      }
+    }
+
+    return (
+      addedCount: addedCount,
+      linkedCount: linkedCount,
+      firstEntry: firstEntry,
     );
   }
 
@@ -361,23 +1072,34 @@ class GitManagerController extends ChangeNotifier {
     }
 
     final remoteUrl = await _backend.readRemoteUrl(clean);
-    if (remoteUrl == null || remoteUrl.trim().isEmpty) {
-      return (
-        linked: false,
-        mismatchRemote: null,
-        error:
-            'Thư mục này chưa có cấu hình Git remote "origin". Hãy chọn đúng thư mục repo.',
-      );
-    }
+    if (repo.hasRemoteUrl) {
+      if (remoteUrl == null || remoteUrl.trim().isEmpty) {
+        return (
+          linked: false,
+          mismatchRemote: null,
+          error:
+              'Thư mục này chưa có cấu hình Git remote "origin". Hãy chọn đúng thư mục repo.',
+        );
+      }
 
-    if (!forceMismatch &&
-        !GitRepoIdentity.sameRepository(remoteUrl, repo.remoteUrl)) {
-      return (
-        linked: false,
-        mismatchRemote: remoteUrl,
-        error:
-            'Remote của thư mục ($remoteUrl) không khớp với ${repo.name} (${repo.remoteUrl}).',
-      );
+      if (!forceMismatch &&
+          !GitRepoIdentity.sameRepository(remoteUrl, repo.remoteUrl)) {
+        return (
+          linked: false,
+          mismatchRemote: remoteUrl,
+          error:
+              'Remote của thư mục ($remoteUrl) không khớp với ${repo.name} (${repo.remoteUrl}).',
+        );
+      }
+    } else if (remoteUrl == null || remoteUrl.trim().isEmpty) {
+      final isGit = await _isValidGitDirectory(clean);
+      if (!isGit) {
+        return (
+          linked: false,
+          mismatchRemote: null,
+          error: 'Thư mục này không phải Git repository hợp lệ.',
+        );
+      }
     }
 
     entries = await _store.upsert(repo.copyWith(localPath: clean));
@@ -647,6 +1369,7 @@ class GitManagerController extends ChangeNotifier {
         error: e.message,
         hasMergeConflict: e.hasMergeConflict,
         pushRejected: e.pushRejected,
+        branchNotMerged: e.branchNotMerged,
       );
     } catch (e) {
       errorBanner = '$e';
@@ -749,6 +1472,35 @@ class GitManagerController extends ChangeNotifier {
           prAlreadyExists: false,
         );
       });
+
+  Future<GitOperationOutcome> deleteBranch(
+    String name, {
+    bool force = false,
+  }) => _runCoordinated(
+    'Đang xoá nhánh $name…',
+    (repo, path, preflight) async {
+      final cleanName = name.trim();
+      if (cleanName.isEmpty) {
+        throw const GitOperationException('Tên nhánh không được để trống.');
+      }
+      if (!preflight.isDetachedHead && preflight.branch == cleanName) {
+        throw GitOperationException(
+          'Không thể xoá nhánh đang checkout hiện tại ("$cleanName"). Hãy chuyển sang nhánh khác trước.',
+        );
+      }
+      await _backend.deleteBranch(path, cleanName, force: force);
+      return (
+        stepsCompleted: [
+          force
+              ? 'Đã xoá cưỡng bức nhánh local $cleanName'
+              : 'Đã xoá nhánh local $cleanName',
+        ],
+        prUrl: null,
+        prAlreadyExists: false,
+      );
+    },
+    pinHeadAndBranch: true,
+  );
 
   Future<GitOperationOutcome> fetch({String remote = 'origin'}) =>
       _runCoordinated('Đang fetch $remote…', (repo, path, _) async {

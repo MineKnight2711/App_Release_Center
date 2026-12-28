@@ -1,4 +1,5 @@
 import 'package:app_management_center/app/l10n/app_l10n.dart';
+import 'package:app_management_center/app/theme/battery_progress_style.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -38,7 +39,9 @@ class AppSettingsService extends GetxService {
   static const wallpaperPathKey = 'app_wallpaper_path';
   static const wallpaperDimKey = 'app_wallpaper_dim';
   static const wallpaperBlurKey = 'app_wallpaper_blur';
+  static const batteryProgressStyleKey = 'app_battery_progress_style';
 
+  static const _defaultFontScale = 1.0;
   static const minFontScale = 0.8;
   static const maxFontScale = 1.6;
   static const minInterfaceScale = 0.8;
@@ -64,7 +67,7 @@ class AppSettingsService extends GetxService {
   static const maxWallpaperBlur = 20.0;
   static const defaultWallpaperBlur = 0.0;
 
-  final fontScale = 1.0.obs;
+  final fontScale = _defaultFontScale.obs;
   final interfaceScale = 1.0.obs;
   final analyticsEnabled = false.obs;
   final glassTransparency = defaultGlassTransparency.obs;
@@ -74,6 +77,7 @@ class AppSettingsService extends GetxService {
   final wallpaperPath = ''.obs;
   final wallpaperDim = defaultWallpaperDim.obs;
   final wallpaperBlur = defaultWallpaperBlur.obs;
+  final batteryProgressStyle = BatteryProgressStyle.auto.obs;
   final saveError = ''.obs;
   late final SharedPreferences _preferences;
   Future<void> _pendingSave = Future<void>.value();
@@ -90,7 +94,7 @@ class AppSettingsService extends GetxService {
       _preferences.get(fontScaleKey),
       minFontScale,
       maxFontScale,
-      fallback: 1,
+      fallback: _defaultFontScale,
     );
     interfaceScale.value = _bounded(
       _preferences.get(interfaceScaleKey),
@@ -136,12 +140,20 @@ class AppSettingsService extends GetxService {
       maxWallpaperBlur,
       fallback: defaultWallpaperBlur,
     );
+    batteryProgressStyle.value = BatteryProgressStyle.fromPreference(
+      _preferences.get(batteryProgressStyleKey),
+    );
     _syncThemeGlass();
     return this;
   }
 
-  Future<void> setFontScale(double value) =>
-      _set(fontScale, fontScaleKey, value, minFontScale, maxFontScale);
+  Future<void> setFontScale(double value) => _set(
+    fontScale,
+    fontScaleKey,
+    value.isFinite ? value : _defaultFontScale,
+    minFontScale,
+    maxFontScale,
+  );
 
   Future<void> setAnalyticsEnabled(bool value) {
     analyticsEnabled.value = value;
@@ -284,8 +296,26 @@ class AppSettingsService extends GetxService {
     maxWallpaperBlur,
   );
 
+  Future<void> setBatteryProgressStyle(BatteryProgressStyle style) {
+    batteryProgressStyle.value = style;
+    _pendingSave = _pendingSave.then((_) async {
+      try {
+        if (!await _preferences.setString(batteryProgressStyleKey, style.name)) {
+          throw StateError('Cannot save battery progress style');
+        }
+        saveError.value = '';
+      } catch (_) {
+        saveError.value = tr('battery.save_error');
+      }
+    });
+    return _pendingSave;
+  }
+
+  Future<void> resetBatteryProgressStyle() =>
+      setBatteryProgressStyle(BatteryProgressStyle.auto);
+
   Future<void> resetDisplay() async {
-    await Future.wait([setFontScale(1), setInterfaceScale(1)]);
+    await Future.wait([setFontScale(_defaultFontScale), setInterfaceScale(1)]);
   }
 
   void _syncThemeGlass() {

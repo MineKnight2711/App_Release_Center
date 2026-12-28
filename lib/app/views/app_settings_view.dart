@@ -15,10 +15,13 @@ import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/viet_qr_builder.dart';
 import 'package:app_management_center/app/services/windows_auto_start_service.dart';
 import 'package:app_management_center/app/theme/app_palette.dart';
+import 'package:app_management_center/app/theme/battery_progress_painter.dart';
+import 'package:app_management_center/app/theme/battery_progress_style.dart';
 import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/theme/glass_painter.dart';
 import 'package:app_management_center/app/theme/workspace_wallpaper.dart';
+import 'package:app_management_center/app/views/battery_progress_track.dart';
 import 'package:app_management_center/app/views/pro_badge.dart';
 import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:file_selector/file_selector.dart' as file_selector;
@@ -26,6 +29,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
+
+part 'app_settings_battery.dart';
 
 /// Lightweight metadata describing one pin-able module for the Settings
 /// "Thanh bên & Không gian" section without coupling Settings to HomeView parts.
@@ -597,6 +602,8 @@ class _AppearanceSettingsSection extends StatelessWidget {
           }),
         ),
         const SizedBox(height: 16),
+        const _BatteryProgressSettingsCard(),
+        const SizedBox(height: 16),
         const _GlassEffectsSettingsCard(),
         const SizedBox(height: 16),
         const _WorkspaceWallpaperSettingsCard(),
@@ -769,10 +776,7 @@ class _GlassEffectsSettingsCard extends StatelessWidget {
         final pro = Get.isRegistered<ProSubscriptionService>()
             ? Get.find<ProSubscriptionService>()
             : null;
-        pro?.entitlement.value;
-        pro?.previewTheme.value;
-        final canCustomizeGlass =
-            pro == null || pro.isPro || (pro.previewTheme.value?.isPro ?? false);
+        final canCustomizeGlass = pro?.hasProVisualAccess ?? true;
         final isGlassActive =
             AppCyberTheme.paletteFor(theme.choice.value).isGlass;
         final transparency = settings.glassTransparency.value;
@@ -1050,10 +1054,7 @@ class _WorkspaceWallpaperSettingsCard extends StatelessWidget {
         final pro = Get.isRegistered<ProSubscriptionService>()
             ? Get.find<ProSubscriptionService>()
             : null;
-        pro?.entitlement.value;
-        pro?.previewTheme.value;
-        final canCustomizeWallpaper =
-            pro == null || pro.isPro || (pro.previewTheme.value?.isPro ?? false);
+        final canCustomizeWallpaper = pro?.hasProVisualAccess ?? true;
         if (!canCustomizeWallpaper) {
           return _ProLockedFeatureNotice(
             message: tr('settings.wallpaper_pro_locked'),

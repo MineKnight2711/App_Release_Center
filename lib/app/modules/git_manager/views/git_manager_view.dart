@@ -11,6 +11,7 @@ import '../../../l10n/app_l10n.dart';
 import '../../../services/mac_store_repository_access.dart';
 import '../../../services/release_runner_service.dart';
 import '../../../theme/cyber_theme.dart';
+import '../../../views/home_view.dart';
 import '../../disk_cleaner/models/cleaner_item.dart';
 import '../controllers/git_manager_controller.dart';
 import '../models/git_repo_entry.dart';
@@ -151,6 +152,48 @@ class _GitManagerViewState extends State<GitManagerView>
     }
   }
 
+  Future<void> _linkRepoToReleaseAndSetupStores(GitRepoEntry repo) async {
+    var targetRepo = repo;
+    if (!targetRepo.hasLocalPath) {
+      await _pickAndLinkRepo(targetRepo);
+      if (!mounted) return;
+      targetRepo =
+          _controller.entries.where((e) => e.key == repo.key).firstOrNull ??
+          targetRepo;
+      if (!targetRepo.hasLocalPath) return;
+    }
+
+    final rootContext = Navigator.of(context, rootNavigator: true).context;
+    if (!widget.embedded && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    if (!rootContext.mounted) return;
+    await linkGitRepoToReleaseProject(
+      rootContext,
+      projectPath: targetRepo.localPath!,
+      catalogEntry: targetRepo,
+      catalogStore: _controller.store,
+      runSetupWizard: true,
+    );
+  }
+
+  ({bool hasChPlay, bool hasAppStore}) _releaseStoreStatusFor(
+    GitRepoEntry repo,
+  ) {
+    if (!repo.hasLocalPath || !Get.isRegistered<HomeController>()) {
+      return (hasChPlay: false, hasAppStore: false);
+    }
+    final home = Get.find<HomeController>();
+    final target = p.normalize(repo.localPath!).toLowerCase();
+    final hasChPlay = home.chPlayProjects.any(
+      (item) => p.normalize(item.path).toLowerCase() == target,
+    );
+    final hasAppStore = home.appStoreProjects.any(
+      (item) => p.normalize(item.path).toLowerCase() == target,
+    );
+    return (hasChPlay: hasChPlay, hasAppStore: hasAppStore);
+  }
+
   Future<void> _pickAndCloneRepo(GitRepoEntry repo) async {
     final parent = await _controller.pickDirectory(
       title: 'Chọn thư mục cha để clone ${repo.name}',
@@ -159,6 +202,36 @@ class _GitManagerViewState extends State<GitManagerView>
     if (parent == null || !mounted) return;
     final dest = p.join(parent, repo.repoName);
     await _controller.cloneRepo(repo, destinationDir: dest);
+  }
+
+  Future<void> _confirmRemoveRepo(GitRepoEntry repo) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Xoá "${repo.name}" khỏi danh mục?'),
+        content: const Text(
+          'Thao tác này chỉ xoá repository khỏi danh sách Git Manager trong AMC.\n'
+          'Toàn bộ mã nguồn và thư mục trên máy tính của bạn được giữ nguyên.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            key: const Key('git-remove-confirm-btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppCyberTheme.palette.danger,
+            ),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Xoá khỏi danh mục'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _controller.removeRepo(repo);
+    }
   }
 
   Future<void> _confirmPush(GitRepoEntry repo, GitRepoStatus status) async {
@@ -249,6 +322,143 @@ class _GitManagerViewState extends State<GitManagerView>
     nameCtrl.dispose();
     if (created == true && branchName.isNotEmpty && mounted) {
       await _controller.createBranch(branchName, checkout: checkout);
+    }
+  }
+
+  Future<void> _confirmDeleteBranch(
+    GitRepoStatus status,
+    GitBranchInfo branch,
+  ) async {
+    final palette = AppCyberTheme.palette;
+    final isDefault = branch.name == status.defaultBranch;
+    var force = false;
+    final choice = await showDialog<({bool force})>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setState) => AlertDialog(
+          title: Text('Xoá nhánh local "${branch.name}"?'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Thao tác này chỉ xoá nhánh local trên máy, không xoá nhánh trên remote (${status.remoteName}).',
+                  style: AppCyberTheme.uiTextStyle(
+                    size: 12.2,
+                    color: palette.textMuted,
+                  ),
+                ),
+                if (branch.upstream != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Upstream: ${branch.upstream}'
+                    '${branch.ahead > 0 ? ' (còn ${branch.ahead} commit chưa push)' : ''}',
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 11.4,
+                      color: branch.ahead > 0
+                          ? palette.warning
+                          : palette.textMuted,
+                    ),
+                  ),
+                ],
+                if (isDefault) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: palette.warning.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: palette.warning.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          size: 16,
+                          color: palette.warning,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Đây là nhánh mặc định (${status.defaultBranch}) của repository.',
+                            style: AppCyberTheme.uiTextStyle(
+                              size: 11.8,
+                              color: palette.warning,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  key: const Key('git-delete-branch-force'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: force,
+                  onChanged: (v) => setState(() => force = v ?? false),
+                  title: const Text(
+                    'Xoá cưỡng bức (-D, kể cả khi chưa merge)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(null),
+              child: const Text('Huỷ'),
+            ),
+            FilledButton(
+              key: const Key('git-delete-branch-confirm'),
+              style: FilledButton.styleFrom(backgroundColor: palette.danger),
+              onPressed: () => Navigator.of(context).pop((force: force)),
+              child: Text(force ? 'Xoá cưỡng bức (-D)' : 'Xoá nhánh'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    final outcome = await _controller.deleteBranch(
+      branch.name,
+      force: choice.force,
+    );
+    if (!mounted || outcome.succeeded || choice.force || !outcome.branchNotMerged) {
+      return;
+    }
+
+    final confirmForce = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('Nhánh "${branch.name}" chưa được merge'),
+        content: Text(
+          'Nhánh local "${branch.name}" có commit chưa được merge vào nhánh hiện tại (${status.branch}).\n\n'
+          'Bạn có chắc chắn muốn xoá cưỡng bức (git branch -D) không?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton(
+            key: const Key('git-delete-branch-force-confirm'),
+            style: FilledButton.styleFrom(backgroundColor: palette.danger),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Xoá cưỡng bức (-D)'),
+          ),
+        ],
+      ),
+    );
+    if (confirmForce == true && mounted) {
+      await _controller.deleteBranch(branch.name, force: true);
     }
   }
 
@@ -409,6 +619,20 @@ class _GitManagerViewState extends State<GitManagerView>
               ],
             ),
             actions: [
+              FilledButton.tonalIcon(
+                key: const Key('git-add-repo-btn'),
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: _controller.isBusy
+                    ? null
+                    : () => unawaited(
+                        showAddRepoDialog(context, controller: _controller),
+                      ),
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('Thêm repo'),
+              ),
+              const SizedBox(width: 4),
               TextButton.icon(
                 key: const Key('git-github-auth-btn'),
                 onPressed: () => showGitHubAuthDialog(
@@ -460,12 +684,51 @@ class _GitManagerViewState extends State<GitManagerView>
                         Expanded(
                           child: selected == null
                               ? Center(
-                                  child: Text(
-                                    'Chọn một repository bên trái để bắt đầu.',
-                                    style: AppCyberTheme.uiTextStyle(
-                                      size: 13,
-                                      color: palette.textMuted,
-                                    ),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        _controller.entries.isEmpty
+                                            ? 'Chưa có repository nào trong danh mục.'
+                                            : 'Chọn một repository bên trái để bắt đầu.',
+                                        style: AppCyberTheme.uiTextStyle(
+                                          size: 13,
+                                          color: palette.textMuted,
+                                        ),
+                                      ),
+                                      if (_controller.entries.isEmpty) ...[
+                                        const SizedBox(height: 12),
+                                        Wrap(
+                                          spacing: 8,
+                                          children: [
+                                            FilledButton.icon(
+                                              onPressed: () => unawaited(
+                                                showAddRepoDialog(
+                                                  context,
+                                                  controller: _controller,
+                                                ),
+                                              ),
+                                              icon: const Icon(
+                                                Icons.add,
+                                                size: 16,
+                                              ),
+                                              label: const Text('Thêm repo'),
+                                            ),
+                                            OutlinedButton.icon(
+                                              onPressed: _controller
+                                                  .reimportDefaultCatalog,
+                                              icon: const Icon(
+                                                Icons.sync_outlined,
+                                                size: 16,
+                                              ),
+                                              label: const Text(
+                                                'Nhập lại 21 repo mẫu',
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 )
                               : _buildRepoWorkspace(context, selected, status),
@@ -629,6 +892,8 @@ class _GitManagerViewState extends State<GitManagerView>
     GitRepoStatus? status,
   ) {
     final palette = AppCyberTheme.palette;
+    final storeStatus = _releaseStoreStatusFor(repo);
+    final hasReleaseController = Get.isRegistered<HomeController>();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -668,6 +933,16 @@ class _GitManagerViewState extends State<GitManagerView>
                                 label: 'Đã triển khai',
                                 color: palette.success,
                               ),
+                            if (storeStatus.hasChPlay)
+                              _MetaBadge(
+                                label: 'CH Play',
+                                color: palette.success,
+                              ),
+                            if (storeStatus.hasAppStore)
+                              _MetaBadge(
+                                label: 'App Store',
+                                color: palette.info,
+                              ),
                             if (status != null && status.branch.isNotEmpty)
                               _MetaBadge(
                                 label:
@@ -678,7 +953,7 @@ class _GitManagerViewState extends State<GitManagerView>
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          '${repo.identity?.fullName ?? repo.remoteUrl}'
+                          '${repo.identity?.fullName ?? (repo.hasRemoteUrl ? repo.remoteUrl : 'Local repo (chưa có remote)')}'
                           '${repo.hasLocalPath ? '  ·  ${repo.localPath}' : '  ·  Chưa liên kết thư mục local'}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
@@ -751,13 +1026,38 @@ class _GitManagerViewState extends State<GitManagerView>
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  OutlinedButton.icon(
-                    onPressed: () => unawaited(_controller.openOnGitHub(repo)),
-                    icon: const Icon(Icons.open_in_new, size: 15),
-                    label: const Text('GitHub'),
-                  ),
+                  if (repo.hasWebUrl)
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          unawaited(_controller.openOnGitHub(repo)),
+                      icon: const Icon(Icons.open_in_new, size: 15),
+                      label: const Text('GitHub'),
+                    ),
                   if (repo.hasLocalPath) ...[
+                    if (hasReleaseController)
+                      Tooltip(
+                        message:
+                            'Nạp repo vào dự án Release và mở trình thiết lập store (Keystore CH Play & P8 App Store)',
+                        child: FilledButton.tonalIcon(
+                          key: const Key('git-link-to-release-btn'),
+                          onPressed: _controller.isBusy
+                              ? null
+                              : () => unawaited(
+                                  _linkRepoToReleaseAndSetupStores(repo),
+                                ),
+                          icon: const Icon(
+                            Icons.rocket_launch_outlined,
+                            size: 16,
+                          ),
+                          label: Text(
+                            storeStatus.hasChPlay || storeStatus.hasAppStore
+                                ? 'Mở & Setup Store'
+                                : 'Link vào Release',
+                          ),
+                        ),
+                      ),
                     OutlinedButton.icon(
                       onPressed: () =>
                           unawaited(_controller.openInFinder(repo.localPath!)),
@@ -819,22 +1119,130 @@ class _GitManagerViewState extends State<GitManagerView>
                       icon: const Icon(Icons.folder_outlined, size: 16),
                       label: const Text('Liên kết thư mục'),
                     ),
-                    FilledButton.tonalIcon(
-                      key: const Key('git-clone-btn'),
-                      onPressed: _controller.isBusy
-                          ? null
-                          : () => unawaited(_pickAndCloneRepo(repo)),
-                      icon: const Icon(Icons.download_outlined, size: 16),
-                      label: const Text('Clone repo'),
-                    ),
+                    if (repo.hasRemoteUrl)
+                      FilledButton.tonalIcon(
+                        key: const Key('git-clone-btn'),
+                        onPressed: _controller.isBusy
+                            ? null
+                            : () => unawaited(_pickAndCloneRepo(repo)),
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: const Text('Clone repo'),
+                      ),
+                    if (hasReleaseController)
+                      Tooltip(
+                        message:
+                            'Chọn thư mục repo trên máy rồi tự động nạp vào Release & mở trình thiết lập store',
+                        child: OutlinedButton.icon(
+                          key: const Key('git-link-to-release-btn'),
+                          onPressed: _controller.isBusy
+                              ? null
+                              : () => unawaited(
+                                  _linkRepoToReleaseAndSetupStores(repo),
+                                ),
+                          icon: const Icon(
+                            Icons.rocket_launch_outlined,
+                            size: 15,
+                          ),
+                          label: const Text('Link vào Release'),
+                        ),
+                      ),
                   ],
-                  if (_controller.githubAccount.authenticated)
+                  if (_controller.githubAccount.authenticated &&
+                      repo.identity != null)
                     OutlinedButton.icon(
                       onPressed: () =>
                           unawaited(_controller.checkSelectedRepoGitHubAccess()),
                       icon: const Icon(Icons.shield_outlined, size: 15),
                       label: Text(_accessLabel(repo.key)),
                     ),
+                  PopupMenuButton<String>(
+                    key: const Key('git-repo-more-menu'),
+                    tooltip: 'Tuỳ chọn repo',
+                    enabled: !_controller.isBusy,
+                    onSelected: (action) {
+                      if (action == 'edit') {
+                        unawaited(
+                          showEditRepoDialog(
+                            context,
+                            controller: _controller,
+                            repo: repo,
+                          ),
+                        );
+                      } else if (action == 'unlink') {
+                        unawaited(_controller.unlinkLocalFolder(repo));
+                      } else if (action == 'remove') {
+                        unawaited(_confirmRemoveRepo(repo));
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'edit',
+                        child: Row(
+                          children: [
+                            Icon(Icons.edit_outlined, size: 16),
+                            SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Sửa thông tin repo',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (repo.hasLocalPath)
+                        const PopupMenuItem(
+                          value: 'unlink',
+                          child: Row(
+                            children: [
+                              Icon(Icons.link_off_outlined, size: 16),
+                              SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  'Gỡ liên kết thư mục local',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      PopupMenuItem(
+                        value: 'remove',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.delete_outline,
+                              size: 16,
+                              color: palette.danger,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Xoá khỏi danh mục',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(color: palette.danger),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: palette.line),
+                      ),
+                      child: Icon(
+                        Icons.more_horiz,
+                        size: 17,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ),
                 ],
               ),
               if (_controller.statusBanner.isNotEmpty) ...[
@@ -1005,18 +1413,23 @@ class _GitManagerViewState extends State<GitManagerView>
                     icon: const Icon(Icons.cancel_outlined, size: 15),
                     label: const Text('Huỷ merge'),
                   ),
-                FilledButton.icon(
-                  key: const Key('git-create-pr-btn'),
-                  onPressed: _controller.isBusy
-                      ? null
-                      : () => showCreatePrDialog(
-                          context,
-                          controller: _controller,
-                          repo: repo,
-                          status: status,
-                        ),
-                  icon: const Icon(Icons.call_merge_outlined, size: 15),
-                  label: const Text('Tạo PR'),
+                Tooltip(
+                  message: repo.identity == null
+                      ? 'Cần cấu hình URL remote GitHub để tạo Pull Request'
+                      : '',
+                  child: FilledButton.icon(
+                    key: const Key('git-create-pr-btn'),
+                    onPressed: _controller.isBusy || repo.identity == null
+                        ? null
+                        : () => showCreatePrDialog(
+                            context,
+                            controller: _controller,
+                            repo: repo,
+                            status: status,
+                          ),
+                    icon: const Icon(Icons.call_merge_outlined, size: 15),
+                    label: const Text('Tạo PR'),
+                  ),
                 ),
                 IconButton(
                   tooltip: 'Làm mới trạng thái Git',
@@ -1090,9 +1503,11 @@ class _GitManagerViewState extends State<GitManagerView>
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  suggested != null
-                      ? 'Gợi ý: $suggested\nChọn thư mục sẵn có hoặc clone mới từ GitHub.'
-                      : 'Repo chưa được tìm thấy trong ~/Work/source. Bạn có thể liên kết thư mục sẵn có hoặc clone mới.',
+                  !repo.hasRemoteUrl
+                      ? 'Chọn thư mục Git sẵn có trên máy để liên kết.'
+                      : (suggested != null
+                            ? 'Gợi ý: $suggested\nChọn thư mục sẵn có hoặc clone mới từ GitHub.'
+                            : 'Repo chưa được tìm thấy trong ~/Work/source. Bạn có thể liên kết thư mục sẵn có hoặc clone mới.'),
                   textAlign: TextAlign.center,
                   style: AppCyberTheme.uiTextStyle(
                     size: 12.2,
@@ -1110,18 +1525,21 @@ class _GitManagerViewState extends State<GitManagerView>
                       icon: const Icon(Icons.folder_outlined, size: 16),
                       label: const Text('Liên kết thư mục sẵn có'),
                     ),
-                    FilledButton.tonalIcon(
-                      onPressed: _controller.isBusy
-                          ? null
-                          : () => unawaited(_pickAndCloneRepo(repo)),
-                      icon: const Icon(Icons.download_outlined, size: 16),
-                      label: const Text('Clone từ GitHub'),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: () => unawaited(_controller.openOnGitHub(repo)),
-                      icon: const Icon(Icons.open_in_new, size: 16),
-                      label: const Text('Mở GitHub'),
-                    ),
+                    if (repo.hasRemoteUrl)
+                      FilledButton.tonalIcon(
+                        onPressed: _controller.isBusy
+                            ? null
+                            : () => unawaited(_pickAndCloneRepo(repo)),
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: const Text('Clone từ GitHub'),
+                      ),
+                    if (repo.hasWebUrl)
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            unawaited(_controller.openOnGitHub(repo)),
+                        icon: const Icon(Icons.open_in_new, size: 16),
+                        label: const Text('Mở GitHub'),
+                      ),
                   ],
                 ),
               ],
@@ -1142,30 +1560,57 @@ class _GitManagerViewState extends State<GitManagerView>
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-                child: Row(
-                  children: [
-                    Text(
-                      'Staged: ${status.stagedCount} · Unstaged: ${status.unstagedCount}',
-                      style: AppCyberTheme.dataTextStyle(
-                        size: 11,
-                        color: palette.textMuted,
-                        weight: FontWeight.w700,
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
+                    runSpacing: 2,
+                    children: [
+                      Text(
+                        'Staged: ${status.stagedCount} · Unstaged: ${status.unstagedCount}',
+                        style: AppCyberTheme.dataTextStyle(
+                          size: 11,
+                          color: palette.textMuted,
+                          weight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: _controller.isBusy || status.files.isEmpty
-                          ? null
-                          : _controller.stageAll,
-                      child: const Text('Stage all'),
-                    ),
-                    TextButton(
-                      onPressed: _controller.isBusy || status.stagedCount == 0
-                          ? null
-                          : _controller.unstageAll,
-                      child: const Text('Unstage'),
-                    ),
-                  ],
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              minimumSize: Size.zero,
+                            ),
+                            onPressed:
+                                _controller.isBusy || status.files.isEmpty
+                                ? null
+                                : _controller.stageAll,
+                            child: const Text('Stage all'),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              minimumSize: Size.zero,
+                            ),
+                            onPressed:
+                                _controller.isBusy || status.stagedCount == 0
+                                ? null
+                                : _controller.unstageAll,
+                            child: const Text('Unstage'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
               Divider(height: 1, color: palette.line),
@@ -1357,15 +1802,19 @@ class _GitManagerViewState extends State<GitManagerView>
             children: [
               Row(
                 children: [
-                  Text(
-                    'Nhánh local (mặc định: ${status.defaultBranch})',
-                    style: AppCyberTheme.uiTextStyle(
-                      size: 12.5,
-                      color: palette.textPrimary,
-                      weight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      'Nhánh local (mặc định: ${status.defaultBranch})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 12.5,
+                        color: palette.textPrimary,
+                        weight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   FilledButton.tonalIcon(
                     onPressed: _controller.isBusy
                         ? null
@@ -1386,6 +1835,8 @@ class _GitManagerViewState extends State<GitManagerView>
                   ),
                   title: Text(
                     b.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: AppCyberTheme.dataTextStyle(
                       size: 12.2,
                       color: palette.textPrimary,
@@ -1395,6 +1846,8 @@ class _GitManagerViewState extends State<GitManagerView>
                   subtitle: b.upstream != null
                       ? Text(
                           '${b.upstream}${b.ahead > 0 ? ' ↑${b.ahead}' : ''}${b.behind > 0 ? ' ↓${b.behind}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: AppCyberTheme.dataTextStyle(
                             size: 11,
                             color: palette.textMuted,
@@ -1404,9 +1857,15 @@ class _GitManagerViewState extends State<GitManagerView>
                   trailing: b.isCurrent
                       ? _MetaBadge(label: 'Hiện tại', color: palette.success)
                       : Wrap(
-                          spacing: 6,
+                          spacing: 4,
                           children: [
                             OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
+                              ),
                               onPressed: _controller.isBusy
                                   ? null
                                   : () => unawaited(
@@ -1415,12 +1874,36 @@ class _GitManagerViewState extends State<GitManagerView>
                               child: const Text('Chuyển'),
                             ),
                             TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
                               onPressed: _controller.isBusy
                                   ? null
                                   : () => unawaited(
                                       _controller.mergeBranch(b.name),
                                     ),
                               child: const Text('Merge'),
+                            ),
+                            TextButton(
+                              key: Key('git-delete-branch-${b.name}'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                              ),
+                              onPressed: _controller.isBusy
+                                  ? null
+                                  : () => unawaited(
+                                      _confirmDeleteBranch(status, b),
+                                    ),
+                              child: Text(
+                                'Xoá',
+                                style: TextStyle(color: palette.danger),
+                              ),
                             ),
                           ],
                         ),
@@ -1435,15 +1918,19 @@ class _GitManagerViewState extends State<GitManagerView>
             children: [
               Row(
                 children: [
-                  Text(
-                    'Stash (${status.stashes.length})',
-                    style: AppCyberTheme.uiTextStyle(
-                      size: 12.5,
-                      color: palette.textPrimary,
-                      weight: FontWeight.w700,
+                  Expanded(
+                    child: Text(
+                      'Stash (${status.stashes.length})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 12.5,
+                        color: palette.textPrimary,
+                        weight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   FilledButton.tonalIcon(
                     onPressed: _controller.isBusy || status.isClean
                         ? null
@@ -1631,7 +2118,10 @@ class _RepoCatalogCard extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                entry.identity?.fullName ?? entry.remoteUrl,
+                entry.identity?.fullName ??
+                    (entry.hasRemoteUrl
+                        ? entry.remoteUrl
+                        : (entry.localPath ?? 'Local repo')),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppCyberTheme.dataTextStyle(

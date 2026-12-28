@@ -120,6 +120,21 @@ void main() {
   });
 
   group('generated release note validation', () {
+    test('accepts structured Vietnamese bullet notes with app name and CTA', () {
+      expect(
+        isUsableGeneratedReleaseNote(
+          notes:
+              'Xin chào! FizaHUB 2.8.2 có gì mới:\n'
+              '- Cập nhật mục Dịch vụ trên trang chủ, hiển thị TMĐT và X Border thành hai mục riêng\n'
+              '- Tự động ghi doanh thu bán hàng trên FizaHUB theo ngày vào sổ S1a-HKD khi có dữ liệu\n'
+              '- Cho phép thử đồng bộ lại hồ sơ khai thuế nếu lần lưu trước chưa thành công\n'
+              'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng FizaHUB!',
+          appDisplayName: 'FizaHUB',
+        ),
+        isTrue,
+      );
+    });
+
     test('accepts complete user-facing notes', () {
       expect(
         isUsableGeneratedReleaseNote(
@@ -248,6 +263,181 @@ void main() {
         ),
       );
       expect(fallback.inputs, isEmpty);
+    });
+
+    test('uses Workers AI directly when Gemini API key is empty', () async {
+      gemini = await _GeminiStub.start(500, {
+        'error': {'message': 'should not be called'},
+      });
+      final fallback = _FakeFallback([
+        (app) =>
+            'Xin chào! $app 2.8.2 có gì mới:\n'
+            '• **Cập nhật** mục Dịch vụ trên trang chủ, hiển thị TMĐT và X Border thành hai mục riêng\n'
+            '* Tự động ghi doanh thu bán hàng theo ngày vào sổ S1a-HKD khi có dữ liệu\n'
+            'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng $app!',
+      ]);
+
+      final result = await ReleaseNoteGenerationService(
+        quotaFallback: fallback,
+        geminiEndpoint: gemini.endpoint,
+      ).generate(
+        project: ReleaseProject(
+          path: repo.path,
+          scripts: const [],
+          fastlaneLanes: const [],
+          hasLegacyDistributionPrompt: false,
+          hasPlayReleaseTools: false,
+          pubspecVersion: '2.8.2+105',
+        ),
+        apiKey: '',
+        customPrompt: '',
+        releaseVersionName: '2.8.2',
+      );
+
+      expect(result.usedQuotaFallback, isTrue);
+      expect(gemini.requests, 0);
+      expect(fallback.inputs.single, contains('Version: 2.8.2'));
+      expect(
+        result.notes,
+        contains(
+          '- Cập nhật mục Dịch vụ trên trang chủ, hiển thị TMĐT và X Border thành hai mục riêng',
+        ),
+      );
+      expect(
+        result.notes,
+        contains(
+          '- Tự động ghi doanh thu bán hàng theo ngày vào sổ S1a-HKD khi có dữ liệu',
+        ),
+      );
+    });
+
+    test(
+      'filters merge/chore commits and scopes range after last release commit',
+      () async {
+        gemini = await _GeminiStub.start(200, {
+          'output_text':
+              'Xin chào! FizaHUB 2.8.2 có gì mới:\n'
+              '- Cập nhật mục Dịch vụ trên trang chủ và lối tắt mới\n'
+              'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng FizaHUB!',
+        });
+        await _gitCommitIn(repo.path, 'feat: old feature before release');
+        await _gitCommitIn(repo.path, 'chore(release): v2.8.1+104');
+        await _gitCommitIn(
+          repo.path,
+          'Merge pull request #18 from escovietnam-vn/feat/lending-survey',
+        );
+        await _gitCommitIn(
+          repo.path,
+          'chore: migrate Android build tooling and update Flutter tests',
+        );
+        await _gitCommitIn(
+          repo.path,
+          'chore: stop tracking Codex remote attachments',
+        );
+        await _gitCommitIn(
+          repo.path,
+          'fix(home): align commerce cards with service shortcuts',
+        );
+        await _gitCommitIn(
+          repo.path,
+          'feat: add lending survey and home quick access',
+        );
+
+        final fallback = _FakeFallback([
+          (_) =>
+              'Xin chào! FizaHUB 2.8.2 có gì mới:\n'
+              '- Cập nhật mục Dịch vụ trên trang chủ và bổ sung khảo sát vay vốn\n'
+              'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng FizaHUB!',
+        ]);
+        await File(
+          p.join(
+            repo.path,
+            'android',
+            'app',
+            'src',
+            'main',
+            'AndroidManifest.xml',
+          ),
+        ).create(recursive: true);
+        await File(
+          p.join(
+            repo.path,
+            'android',
+            'app',
+            'src',
+            'main',
+            'AndroidManifest.xml',
+          ),
+        ).writeAsString(
+          '<manifest><application android:label="FizaHUB" /></manifest>',
+        );
+
+        final result = await ReleaseNoteGenerationService(
+          quotaFallback: fallback,
+          geminiEndpoint: gemini.endpoint,
+        ).generate(
+          project: ReleaseProject(
+            path: repo.path,
+            scripts: const [],
+            fastlaneLanes: const [],
+            hasLegacyDistributionPrompt: false,
+            hasPlayReleaseTools: false,
+            pubspecVersion: '2.8.2+105',
+          ),
+          apiKey: '',
+          customPrompt: '',
+          releaseVersionName: '2.8.2',
+        );
+
+        expect(result.gitRangeLabel, 'v2.8.1+104..HEAD');
+        expect(result.commitCount, 2);
+        expect(fallback.inputs.single, contains('fix(home): align commerce cards'));
+        expect(fallback.inputs.single, contains('feat: add lending survey'));
+        expect(fallback.inputs.single, isNot(contains('Merge pull request')));
+        expect(
+          fallback.inputs.single,
+          isNot(contains('stop tracking Codex remote attachments')),
+        );
+        expect(
+          fallback.inputs.single,
+          isNot(contains('old feature before release')),
+        );
+      },
+    );
+
+    test('retries and falls back cleanly when model echoes raw commits', () async {
+      gemini = await _GeminiStub.start(500, {});
+      final fallback = _FakeFallback([
+        (_) =>
+            '- Merge pull request #18 from escovietnam-vn/feat/lending-survey\n'
+            '- chore: stop tracking Codex remote attachments',
+        (_) =>
+            '- Merge branch feat/lending-survey into main\n'
+            '- fix(home): align commerce cards',
+      ]);
+
+      final result = await ReleaseNoteGenerationService(
+        quotaFallback: fallback,
+        geminiEndpoint: gemini.endpoint,
+      ).generate(
+        project: ReleaseProject(
+          path: repo.path,
+          scripts: const [],
+          fastlaneLanes: const [],
+          hasLegacyDistributionPrompt: false,
+          hasPlayReleaseTools: false,
+          pubspecVersion: '2.8.2+105',
+        ),
+        apiKey: '',
+        customPrompt: '',
+        releaseVersionName: '2.8.2',
+      );
+
+      expect(fallback.inputs, hasLength(2));
+      expect(result.notes, startsWith('Xin chào! '));
+      expect(result.notes, contains('2.8.2 có gì mới:'));
+      expect(result.notes, contains('- Cải thiện hiệu năng, độ ổn định'));
+      expect(result.notes, isNot(contains('Merge pull request')));
     });
 
     test('explains both failures when Workers AI fails too', () async {
@@ -383,6 +573,27 @@ class _FakeFallback implements ReleaseNoteFallbackModel {
       r'App display name: (.+)',
     ).firstMatch(input)!.group(1)!.trim();
     return _answers[inputs.length - 1](appName);
+  }
+}
+
+Future<void> _gitCommitIn(String directoryPath, String message) async {
+  final result = await Process.run(
+    'git',
+    [
+      '-c',
+      'user.email=dev@example.com',
+      '-c',
+      'user.name=Dev',
+      'commit',
+      '--allow-empty',
+      '-q',
+      '-m',
+      message,
+    ],
+    workingDirectory: directoryPath,
+  );
+  if (result.exitCode != 0) {
+    throw StateError('git commit failed: ${result.stderr}');
   }
 }
 

@@ -1,7 +1,7 @@
 name: app_management_center
 description: "Desktop project management and release automation center for Flutter projects."
 publish_to: 'none'
-version: 0.1.0+1
+version: 1.0.0+1
 
 environment:
   sdk: ^3.11.4

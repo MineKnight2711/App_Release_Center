@@ -43,6 +43,20 @@ class _ProjectPanel extends GetView<HomeController> {
                 label: Text(tr('project.choose_folder')),
               ),
             ),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: Tooltip(
+                message:
+                    'Liên kết repo Git trên máy (VD: numbala) vào Release rồi thiết lập Keystore CH Play & P8 App Store',
+                child: OutlinedButton.icon(
+                  key: const Key('project-link-git-repo'),
+                  onPressed: () => showLinkGitRepoToReleaseDialog(context),
+                  icon: const Icon(Icons.account_tree_outlined, size: 17),
+                  label: const Text('Link repo Git'),
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             Obx(() {
               AppLocaleService.currentLanguage;
@@ -546,6 +560,453 @@ class _ProjectStoreSetupSelection {
   final bool appStore;
 
   bool get hasAny => cloneAndroidCicd || chPlay || appStore;
+}
+
+Future<void> linkGitRepoToReleaseProject(
+  BuildContext context, {
+  required String projectPath,
+  GitRepoEntry? catalogEntry,
+  GitCatalogStore? catalogStore,
+  bool runSetupWizard = true,
+}) async {
+  if (!Get.isRegistered<HomeController>()) return;
+  final controller = Get.find<HomeController>();
+  final normalizedPath = p.normalize(projectPath.trim());
+  if (normalizedPath.isEmpty || !Directory(normalizedPath).existsSync()) {
+    controller.runner.appendSystemLog(
+      'Không tìm thấy thư mục repo Git: $projectPath',
+    );
+    return;
+  }
+
+  final rootContext = Navigator.of(context, rootNavigator: true).context;
+
+  // Keep Git Manager's catalog synced if the repo wasn't linked locally yet.
+  if (catalogEntry != null &&
+      (!catalogEntry.hasLocalPath ||
+          p.normalize(catalogEntry.localPath!) != normalizedPath)) {
+    try {
+      final store = catalogStore ?? GitCatalogStore();
+      await store.upsert(catalogEntry.copyWith(localPath: normalizedPath));
+    } catch (_) {
+      // Non-blocking: release onboarding proceeds even if catalog write fails.
+    }
+  }
+
+  await controller.loadProject(normalizedPath);
+  if (controller.project.value == null) return;
+
+  controller.runner.appendSystemLog(
+    'Đã liên kết repo Git "${catalogEntry?.name ?? p.basename(normalizedPath)}" vào dự án Release.',
+  );
+
+  if (Get.isRegistered<AppShellController>()) {
+    final shell = Get.find<AppShellController>();
+    shell.showFlowTab(ShellFlowTab.storeVersions);
+    shell.setProjectPanelVisible(true);
+  }
+
+  if (runSetupWizard && rootContext.mounted) {
+    await _runProjectSetupWizard(rootContext);
+  }
+}
+
+Future<void> showLinkGitRepoToReleaseDialog(
+  BuildContext context, {
+  GitCatalogStore? catalogStore,
+  LocalGitRepoDiscoveryService discoveryService =
+      const LocalGitRepoDiscoveryService(),
+}) async {
+  if (!Get.isRegistered<HomeController>()) return;
+  final controller = Get.find<HomeController>();
+  final store = catalogStore ?? GitCatalogStore();
+
+  final extraScanRoots = <String>{
+    if (controller.project.value != null)
+      p.dirname(controller.project.value!.path),
+    for (final recent in controller.recentPaths) p.dirname(recent),
+    for (final play in controller.chPlayProjects) p.dirname(play.path),
+    for (final ios in controller.appStoreProjects) p.dirname(ios.path),
+  };
+
+  final candidates = await discoveryService.discover(
+    catalogStore: store,
+    extraScanRoots: extraScanRoots,
+    chPlayProjects: controller.chPlayProjects,
+    appStoreProjects: controller.appStoreProjects,
+  );
+  if (!context.mounted) return;
+
+  final selectedTarget =
+      await showDialog<({String path, GitRepoEntry? catalogEntry})>(
+        context: context,
+        builder: (dialogContext) => _LinkGitRepoPickerDialog(
+          candidates: candidates,
+          defaultSourceRoot: store.defaultSourceRoot,
+        ),
+      );
+
+  if (selectedTarget == null || !context.mounted) return;
+  await linkGitRepoToReleaseProject(
+    context,
+    projectPath: selectedTarget.path,
+    catalogEntry: selectedTarget.catalogEntry,
+    catalogStore: store,
+    runSetupWizard: true,
+  );
+}
+
+class _LinkGitRepoPickerDialog extends StatefulWidget {
+  const _LinkGitRepoPickerDialog({
+    required this.candidates,
+    required this.defaultSourceRoot,
+  });
+
+  final List<LinkableGitRepoCandidate> candidates;
+  final String defaultSourceRoot;
+
+  @override
+  State<_LinkGitRepoPickerDialog> createState() =>
+      _LinkGitRepoPickerDialogState();
+}
+
+class _LinkGitRepoPickerDialogState extends State<_LinkGitRepoPickerDialog> {
+  final _searchController = TextEditingController();
+  String _query = '';
+  late String _filterMode = widget.candidates.any((c) => c.hasLocalPath)
+      ? 'local'
+      : 'all';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    final candidates = widget.candidates;
+    final normalizedQuery = _query.trim().toLowerCase();
+    final filtered = candidates
+        .where((candidate) {
+          if (_filterMode == 'local' && !candidate.hasLocalPath) return false;
+          if (_filterMode == 'unconfigured' &&
+              (!candidate.hasLocalPath || candidate.isFullyConfigured)) {
+            return false;
+          }
+          if (normalizedQuery.isEmpty) return true;
+          return candidate.name.toLowerCase().contains(normalizedQuery) ||
+              (candidate.localPath?.toLowerCase().contains(normalizedQuery) ??
+                  false) ||
+              candidate.remoteUrl.toLowerCase().contains(normalizedQuery) ||
+              (candidate.group?.label.toLowerCase().contains(normalizedQuery) ??
+                  false);
+        })
+        .toList(growable: false);
+
+    final localCount = candidates.where((c) => c.hasLocalPath).length;
+    final unconfiguredCount = candidates
+        .where((c) => c.hasLocalPath && !c.isFullyConfigured)
+        .length;
+
+    return AlertDialog(
+      key: const Key('link-git-repo-dialog'),
+      backgroundColor: AppCyberTheme.panelBackgroundStrong,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: palette.cardBorder),
+      ),
+      title: const _PanelTitle(
+        icon: Icons.account_tree_outlined,
+        title: 'Link repo Git vào Release',
+      ),
+      content: SizedBox(
+        width: 580,
+        height: 460,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Chọn repo Git trên máy (VD: numbala) để nạp vào dự án Release rồi chạy trình thiết lập store (Keystore CH Play & P8 App Store).',
+              style: AppCyberTheme.dataTextStyle(
+                size: 11,
+                color: AppCyberTheme.textMuted,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              key: const Key('link-git-repo-search'),
+              controller: _searchController,
+              autofocus: true,
+              onChanged: (value) => setState(() => _query = value),
+              decoration: InputDecoration(
+                hintText: 'Tìm repo Git (VD: numbala, autobis, fizahub)…',
+                prefixIcon: const Icon(Icons.search_outlined, size: 18),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _query = '');
+                        },
+                        icon: const Icon(Icons.close, size: 16),
+                      ),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ChoiceChip(
+                  label: Text('Có trên máy ($localCount)'),
+                  selected: _filterMode == 'local',
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => _filterMode = 'local'),
+                ),
+                ChoiceChip(
+                  label: Text('Chưa setup store ($unconfiguredCount)'),
+                  selected: _filterMode == 'unconfigured',
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) =>
+                      setState(() => _filterMode = 'unconfigured'),
+                ),
+                ChoiceChip(
+                  label: Text('Tất cả (${candidates.length})'),
+                  selected: _filterMode == 'all',
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (_) => setState(() => _filterMode = 'all'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: filtered.isEmpty
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.folder_off_outlined,
+                            size: 28,
+                            color: AppCyberTheme.textMuted.withValues(
+                              alpha: 0.6,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Không tìm thấy repo Git phù hợp trong danh sách.',
+                            style: AppCyberTheme.uiTextStyle(
+                              size: 12,
+                              color: AppCyberTheme.textMuted,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Bạn có thể bấm "Chọn thư mục Git khác…" bên dưới.',
+                            style: AppCyberTheme.dataTextStyle(
+                              size: 10.6,
+                              color: AppCyberTheme.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : ListView.separated(
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) => const SizedBox(height: 6),
+                      itemBuilder: (context, index) {
+                        final candidate = filtered[index];
+                        return _LinkableGitRepoTile(
+                          candidate: candidate,
+                          onLinkLocal: candidate.hasLocalPath
+                              ? () => Navigator.of(context).pop((
+                                  path: candidate.localPath!,
+                                  catalogEntry: candidate.catalogEntry,
+                                ))
+                              : null,
+                          onPickFolder: () async {
+                            final picked = await file_selector.getDirectoryPath(
+                              confirmButtonText: 'Chọn thư mục repo',
+                              initialDirectory:
+                                  widget.defaultSourceRoot.isEmpty
+                                  ? null
+                                  : widget.defaultSourceRoot,
+                            );
+                            if (picked == null || !context.mounted) return;
+                            Navigator.of(context).pop((
+                              path: picked,
+                              catalogEntry: candidate.catalogEntry,
+                            ));
+                          },
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          key: const Key('link-git-repo-browse-other'),
+          onPressed: () async {
+            final picked = await file_selector.getDirectoryPath(
+              confirmButtonText: 'Chọn thư mục Git',
+              initialDirectory: widget.defaultSourceRoot.isEmpty
+                  ? null
+                  : widget.defaultSourceRoot,
+            );
+            if (picked == null || !context.mounted) return;
+            Navigator.of(context).pop((path: picked, catalogEntry: null));
+          },
+          icon: const Icon(Icons.folder_open_outlined, size: 16),
+          label: const Text('Chọn thư mục Git khác…'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Đóng'),
+        ),
+      ],
+    );
+  }
+}
+
+class _LinkableGitRepoTile extends StatelessWidget {
+  const _LinkableGitRepoTile({
+    required this.candidate,
+    required this.onLinkLocal,
+    required this.onPickFolder,
+  });
+
+  final LinkableGitRepoCandidate candidate;
+  final VoidCallback? onLinkLocal;
+  final VoidCallback onPickFolder;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    return Container(
+      key: Key('link-git-repo-row-${candidate.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: palette.panel.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: candidate.hasLocalPath && !candidate.isFullyConfigured
+              ? palette.accent.withValues(alpha: 0.35)
+              : palette.line,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            candidate.hasLocalPath
+                ? Icons.account_tree_outlined
+                : Icons.cloud_outlined,
+            size: 18,
+            color: candidate.hasLocalPath
+                ? palette.accent
+                : AppCyberTheme.textMuted,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      candidate.name,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 12.2,
+                        color: AppCyberTheme.textPrimary,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                    if (candidate.hasAndroid)
+                      _MetaChip(
+                        icon: Icons.android_outlined,
+                        label: candidate.hasChPlayConfigured
+                            ? 'CH Play ✓'
+                            : 'Android',
+                        highlighted: candidate.hasChPlayConfigured,
+                      ),
+                    if (candidate.hasIos)
+                      _MetaChip(
+                        icon: Icons.phone_iphone_outlined,
+                        label: candidate.hasAppStoreConfigured
+                            ? 'App Store ✓'
+                            : 'iOS',
+                        highlighted: candidate.hasAppStoreConfigured,
+                      ),
+                    if (candidate.hasLocalPath &&
+                        !candidate.hasAnyStoreConfigured)
+                      const _MetaChip(
+                        icon: Icons.add_task_outlined,
+                        label: 'Chưa setup store',
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  candidate.hasLocalPath
+                      ? candidate.localPath!
+                      : candidate.displayRemote.isNotEmpty
+                      ? '${candidate.displayRemote} · Chưa có thư mục local'
+                      : 'Chưa có thư mục local',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppCyberTheme.dataTextStyle(
+                    size: 10.4,
+                    color: AppCyberTheme.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          if (onLinkLocal != null)
+            FilledButton.tonalIcon(
+              key: Key('link-git-repo-action-${candidate.id}'),
+              onPressed: onLinkLocal,
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
+              icon: const Icon(Icons.rocket_launch_outlined, size: 15),
+              label: Text(
+                candidate.isFullyConfigured ? 'Mở & Setup' : 'Link & Setup',
+              ),
+            )
+          else
+            OutlinedButton.icon(
+              key: Key('link-git-repo-pick-${candidate.id}'),
+              onPressed: onPickFolder,
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
+              icon: const Icon(Icons.folder_outlined, size: 15),
+              label: const Text('Chọn thư mục'),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 Future<void> _runProjectSetupWizard(BuildContext context) async {

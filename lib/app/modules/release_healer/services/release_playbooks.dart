@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
+import 'package:app_management_center/app/services/ios_export_compliance_service.dart';
 import 'package:path/path.dart' as p;
 
 /// Tier 1 deterministic playbooks for well-known, high-frequency release errors
@@ -64,6 +65,21 @@ class ReleasePlaybookRegistry {
         alreadyAppliedRules,
       ),
       'flutter_pub_sync_required' => _flutterPubSync(
+        diagnosis,
+        context,
+        alreadyAppliedRules,
+      ),
+      'ios_missing_export_compliance' => _iosMissingExportCompliance(
+        diagnosis,
+        context,
+        alreadyAppliedRules,
+      ),
+      'fastlane_version_script_parse' => _directPubspecVersionSync(
+        diagnosis,
+        context,
+        alreadyAppliedRules,
+      ),
+      'fastlane_locale_utf8' => _fastlaneLocaleUtf8Fallback(
         diagnosis,
         context,
         alreadyAppliedRules,
@@ -583,6 +599,102 @@ class ReleasePlaybookRegistry {
     );
   }
 
+  Future<ReleaseFixProposal?> _directPubspecVersionSync(
+    ReleaseErrorDiagnosis diagnosis,
+    ReleaseHealContext context,
+    Set<String> applied,
+  ) async {
+    const playbookId = 'pb_direct_pubspec_version_sync';
+    if (applied.contains(playbookId)) return null;
+
+    final targetName = context.targetVersionName?.trim();
+    final targetCode = context.targetVersionCode;
+    if ((targetName == null || targetName.isEmpty) && targetCode == null) {
+      return null;
+    }
+
+    final pubspecFile = File(p.join(context.projectPath, 'pubspec.yaml'));
+    if (!await pubspecFile.exists()) return null;
+
+    final source = await pubspecFile.readAsString();
+    final versionLineMatch = RegExp(
+      r'^(\s*version:\s*)([^\s+]+)\+(\d+)([^\r\n]*)$',
+      multiLine: true,
+    ).firstMatch(source);
+    if (versionLineMatch == null) return null;
+
+    final prefix = versionLineMatch.group(1)!;
+    final currentName = versionLineMatch.group(2)!;
+    final currentCode = int.tryParse(versionLineMatch.group(3)!) ?? 0;
+    final suffix = versionLineMatch.group(4) ?? '';
+
+    final desiredName =
+        targetName != null && targetName.isNotEmpty ? targetName : currentName;
+    final desiredCode = targetCode ?? currentCode;
+    final oldLine = versionLineMatch.group(0)!;
+    final newLine = '$prefix$desiredName+$desiredCode$suffix';
+
+    if (oldLine == newLine) {
+      return ReleaseFixProposal(
+        strategy: ReleaseHealStrategy.playbook,
+        ruleId: playbookId,
+        diagnosisSummary:
+            'Script cập nhật version không parse được output Fastlane, nhưng pubspec.yaml đã khớp sẵn version $desiredName+$desiredCode. Tự xác minh và tiếp tục luồng release.',
+        category: ReleaseErrorCategory.fastlaneEnvironment,
+        confidence: 1.0,
+        directVersionSynced: true,
+        newVersionCode: desiredCode,
+        providerLabel: 'Playbook · Direct Pubspec Version Sync',
+      );
+    }
+
+    return ReleaseFixProposal(
+      strategy: ReleaseHealStrategy.playbook,
+      ruleId: playbookId,
+      diagnosisSummary:
+          'Script cập nhật version không parse được output Fastlane. Tự ghi trực tiếp version $desiredName+$desiredCode vào pubspec.yaml và tiếp tục luồng release.',
+      category: ReleaseErrorCategory.fastlaneEnvironment,
+      confidence: 1.0,
+      filePatches: [
+        ReleaseFilePatch(
+          relativePath: 'pubspec.yaml',
+          searchBlock: oldLine,
+          replaceBlock: newLine,
+          reason:
+              'Đồng bộ trực tiếp version thành $desiredName+$desiredCode trong pubspec.yaml.',
+        ),
+      ],
+      directVersionSynced: true,
+      newVersionCode: desiredCode,
+      providerLabel: 'Playbook · Direct Pubspec Version Sync',
+    );
+  }
+
+  Future<ReleaseFixProposal?> _fastlaneLocaleUtf8Fallback(
+    ReleaseErrorDiagnosis diagnosis,
+    ReleaseHealContext context,
+    Set<String> applied,
+  ) async {
+    // If this occurred during version code/name step, direct pubspec sync heals it cleanly.
+    final direct = await _directPubspecVersionSync(diagnosis, context, applied);
+    if (direct != null) return direct;
+
+    // Otherwise retry non-upload steps with UTF-8 locale already enforced by runner.
+    if (context.isUploadStep) return null;
+    const playbookId = 'pb_fastlane_locale_utf8';
+    if (applied.contains(playbookId)) return null;
+    return const ReleaseFixProposal(
+      strategy: ReleaseHealStrategy.playbook,
+      ruleId: playbookId,
+      diagnosisSummary:
+          'Chạy lại lệnh Fastlane với môi trường UTF-8 (LANG/LC_ALL=en_US.UTF-8).',
+      category: ReleaseErrorCategory.fastlaneEnvironment,
+      confidence: 0.9,
+      requiresRebuild: true,
+      providerLabel: 'Playbook · Fastlane UTF-8 Locale',
+    );
+  }
+
   Future<ReleaseFixProposal?> _fastlaneBundlerMismatch(
     ReleaseErrorDiagnosis diagnosis,
     ReleaseHealContext context,
@@ -676,6 +788,53 @@ class ReleasePlaybookRegistry {
       confidence: 0.99,
       filePatches: patches,
       providerLabel: 'Playbook · Changelog Limit',
+    );
+  }
+
+  Future<ReleaseFixProposal?> _iosMissingExportCompliance(
+    ReleaseErrorDiagnosis diagnosis,
+    ReleaseHealContext context,
+    Set<String> applied,
+  ) async {
+    const playbookId = 'pb_ios_export_compliance_plist';
+    if (applied.contains(playbookId)) return null;
+
+    const compliance = IosExportComplianceService();
+    final inspection = await compliance.inspectProject(context.projectPath);
+    if (!inspection.needsFix) return null;
+
+    final patches = <ReleaseFilePatch>[];
+    for (final item in inspection.missingFiles) {
+      final file = File(item.absolutePath);
+      if (!await file.exists()) continue;
+      final source = await file.readAsString();
+      final updated = IosExportComplianceService.insertExportComplianceIntoXmlPlist(
+        source,
+      );
+      if (updated == null) continue;
+      patches.add(
+        ReleaseFilePatch(
+          relativePath: item.relativePath,
+          searchBlock: source,
+          replaceBlock: updated,
+          reason:
+              'Bổ sung ITSAppUsesNonExemptEncryption=false để tránh lỗi Missing Compliance trên TestFlight.',
+        ),
+      );
+    }
+
+    if (patches.isEmpty) return null;
+
+    return ReleaseFixProposal(
+      strategy: ReleaseHealStrategy.playbook,
+      ruleId: playbookId,
+      diagnosisSummary:
+          'Tự động bổ sung ITSAppUsesNonExemptEncryption=false vào ${patches.map((e) => e.relativePath).join(', ')} để hết lỗi Missing Compliance.',
+      category: ReleaseErrorCategory.fastlaneEnvironment,
+      confidence: 0.99,
+      filePatches: patches,
+      requiresRebuild: true,
+      providerLabel: 'Playbook · iOS Export Compliance',
     );
   }
 

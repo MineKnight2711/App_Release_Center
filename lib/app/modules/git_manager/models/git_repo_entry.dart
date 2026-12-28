@@ -182,9 +182,32 @@ class GitRepoEntry {
   String get repoName => identity?.repo ?? name;
   String get host => identity?.host ?? 'github.com';
   String get githubWebUrl => identity?.webUrl ?? remoteUrl;
+  bool get hasRemoteUrl => remoteUrl.trim().isNotEmpty;
+  bool get hasWebUrl =>
+      identity != null ||
+      remoteUrl.startsWith('https://') ||
+      remoteUrl.startsWith('http://');
   bool get hasLocalPath => localPath != null && localPath!.trim().isNotEmpty;
   bool get isDeployed => deploymentStatus == GitDeploymentStatus.deployed;
   bool get isPaused => maintenanceStatus == GitMaintenanceStatus.paused;
+
+  /// Generates a stable catalog key for a repository: canonical
+  /// `host/owner/repo` when [remoteUrl] parses cleanly, or a normalized
+  /// `local/<path>` key for local-only Git repositories without a remote yet.
+  static String buildCatalogKey({
+    String remoteUrl = '',
+    String? localPath,
+    String fallback = '',
+  }) {
+    final canonical = GitRepoIdentity.canonicalKeyOf(remoteUrl);
+    if (canonical != null) return canonical;
+    final cleanLocal = localPath?.trim() ?? '';
+    if (cleanLocal.isNotEmpty) {
+      final normalized = cleanLocal.replaceAll(r'\', '/').toLowerCase();
+      return 'local/$normalized';
+    }
+    return fallback.trim().toLowerCase();
+  }
 
   GitRepoEntry copyWith({
     String? key,

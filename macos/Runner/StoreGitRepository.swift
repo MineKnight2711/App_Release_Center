@@ -369,6 +369,48 @@ enum StoreGitRepository {
     }
   }
 
+  static func deleteBranch(at path: String, name: String, force: Bool) throws {
+    try withRepo(at: path) { repository in
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !trimmed.isEmpty else {
+        throw StoreGitFailure(code: "git_error", message: "Tên nhánh không được để trống.")
+      }
+      var ref: OpaquePointer?
+      try check(git_branch_lookup(&ref, repository, trimmed, GIT_BRANCH_LOCAL))
+      guard let branchRef = ref else {
+        throw StoreGitFailure(code: "git_error", message: "Không tìm thấy nhánh local \"\(trimmed)\".")
+      }
+      defer { git_reference_free(branchRef) }
+
+      if git_branch_is_head(branchRef) == 1 {
+        throw StoreGitFailure(
+          code: "git_error",
+          message: "Không thể xoá nhánh đang checkout hiện tại (\"\(trimmed)\"). Hãy chuyển sang nhánh khác trước."
+        )
+      }
+
+      if !force {
+        var headRef: OpaquePointer?
+        if git_repository_head(&headRef, repository) == 0, let head = headRef {
+          defer { git_reference_free(head) }
+          if let headOid = git_reference_target(head),
+             let branchOid = git_reference_target(branchRef) {
+            let same = git_oid_equal(headOid, branchOid) != 0
+            let merged = same || git_graph_descendant_of(repository, headOid, branchOid) == 1
+            if !merged {
+              throw StoreGitFailure(
+                code: "branch_not_merged",
+                message: "Nhánh \"\(trimmed)\" có commit chưa được merge. Dùng tuỳ chọn xoá cưỡng bức (-D) nếu chắc chắn muốn xoá."
+              )
+            }
+          }
+        }
+      }
+
+      try check(git_branch_delete(branchRef))
+    }
+  }
+
   static func fetch(at path: String, remote: String, token: String?) throws {
     try withRepo(at: path) { repository in
       var remotePtr: OpaquePointer?

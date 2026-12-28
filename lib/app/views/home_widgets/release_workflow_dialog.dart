@@ -1006,7 +1006,14 @@ class _ReleaseWorkflowDialogState extends State<_ReleaseWorkflowDialog> {
   }
 
   List<String> _stepLogLines(ReleaseWorkflowStepRun step) {
-    if (step.status == ReleaseStepStatus.running || step.logLines.isEmpty) {
+    if (step.status == ReleaseStepStatus.running) {
+      return controller.runner.logLines.toList();
+    }
+    if (step.status == ReleaseStepStatus.pending ||
+        step.status == ReleaseStepStatus.skipped) {
+      return step.logLines;
+    }
+    if (step.logLines.isEmpty) {
       return controller.runner.logLines.toList();
     }
     return step.logLines;
@@ -1016,8 +1023,14 @@ class _ReleaseWorkflowDialogState extends State<_ReleaseWorkflowDialog> {
     final output = <String>[];
     for (final step in run.steps) {
       output.add('[${step.status.name.toUpperCase()}] ${step.label}');
+      if (step.status == ReleaseStepStatus.pending) {
+        output.add('Chưa chạy.');
+        output.add('');
+        continue;
+      }
       final lines =
-          step.status == ReleaseStepStatus.running || step.logLines.isEmpty
+          step.status == ReleaseStepStatus.running ||
+              (step.logLines.isEmpty && step.status != ReleaseStepStatus.skipped)
           ? controller.runner.logLines.toList()
           : step.logLines;
       if (lines.isEmpty) {

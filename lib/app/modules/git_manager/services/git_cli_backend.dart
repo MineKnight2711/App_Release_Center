@@ -393,6 +393,35 @@ class GitCliBackend implements GitBackend {
   }
 
   @override
+  Future<void> deleteBranch(
+    String repoPath,
+    String branchName, {
+    bool force = false,
+  }) async {
+    final name = branchName.trim();
+    if (name.isEmpty) {
+      throw const GitOperationException('Tên nhánh không được để trống.');
+    }
+    final res = await _runRepo(repoPath, [
+      'branch',
+      force ? '-D' : '-d',
+      name,
+    ]);
+    if (res.exitCode != 0) {
+      final out = res.combinedOutput;
+      final notMerged =
+          out.contains('not fully merged') || out.contains('not merged');
+      throw GitOperationException(
+        notMerged
+            ? 'Nhánh "$name" có commit chưa được merge. Dùng tuỳ chọn xoá cưỡng bức (-D) nếu chắc chắn muốn xoá.'
+            : 'Không xoá được nhánh "$name": $out',
+        code: notMerged ? 'branch_not_merged' : 'git_error',
+        branchNotMerged: notMerged,
+      );
+    }
+  }
+
+  @override
   Future<void> fetch(
     String repoPath, {
     String remote = 'origin',

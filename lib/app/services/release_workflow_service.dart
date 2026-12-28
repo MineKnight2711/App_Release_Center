@@ -553,39 +553,199 @@ class ReleaseWorkflowService extends GetxService {
   Future<_StepResult> _updateVersionCode() async {
     final config = _config!;
     final run = currentRun.value!;
-    final nextCode = run.proposedVersion.split('+').last;
+    final parts = run.proposedVersion.split('+');
+    final nextName = parts.first;
+    final nextCode = parts.last;
+    final nextCodeInt = int.tryParse(nextCode);
+    final script = _requiredScript(
+      config.project,
+      ReleaseScriptKind.versionCode,
+    );
+
     return _withPlayEnvironment((environment) async {
-      final result = await runner.runWithOutput(
-        project: config.project,
-        script: _requiredScript(config.project, ReleaseScriptKind.versionCode),
-        args: ['manual', nextCode],
-        environment: environment,
-        clearLog: false,
-        allowDuringWorkflow: true,
+      Future<CommandRunResult> runScript({required bool trackStep}) {
+        return runner.runWithOutput(
+          project: config.project,
+          script: script,
+          args: ['manual', nextCode],
+          environment: environment,
+          clearLog: false,
+          allowDuringWorkflow: true,
+          trackWorkflowStep: trackStep,
+        );
+      }
+
+      final healer = autoHealer;
+      if (healer == null) {
+        final result = await runScript(trackStep: true);
+        _requireSuccess(result, 'Cập nhật version code');
+        return _StepResult(
+          exitCode: result.exitCode,
+          logLines: _outputLines(result.output),
+        );
+      }
+
+      final healed = await healer.runWithHealing<CommandRunResult>(
+        context: ReleaseHealContext(
+          projectPath: config.project.path,
+          projectName: config.playProject.name,
+          platform: ReleaseHealPlatform.android,
+          flowSource: ReleaseHealFlowSource.androidWorkflow,
+          stepLabel: 'Version code',
+          commandLabel: 'bash ${script.fileName} manual $nextCode',
+          enableAutoHeal: config.enableAutoHeal,
+          currentVersionCode: nextCodeInt,
+          targetVersionName: nextName,
+          targetVersionCode: nextCodeInt,
+          geminiApiKeyOverride: config.geminiApiKey,
+        ),
+        isCanceled: () => _cancelRequested,
+        requestApproval: config.onApproveFix,
+        execute: (attempt, state) async {
+          if (state.directVersionSynced && nextCodeInt != null) {
+            final verified = await chPlayInspector.readLocalVersion(
+              config.project.path,
+            );
+            if (verified != null && verified.code == nextCodeInt) {
+              const msg =
+                  '[Auto-Heal] Đã đồng bộ trực tiếp versionCode trong pubspec.yaml.';
+              runner.appendSystemLog(msg);
+              return const HealedAttemptOutput<CommandRunResult>(
+                succeeded: true,
+                value: CommandRunResult(exitCode: 0, output: '$msg\n'),
+                output: '$msg\n',
+                exitCode: 0,
+              );
+            }
+          }
+          final res = await runScript(trackStep: attempt == 1);
+          return HealedAttemptOutput<CommandRunResult>(
+            succeeded: res.exitCode == 0,
+            value: res,
+            output: res.output,
+            exitCode: res.exitCode,
+            errorMessage: res.exitCode == 0
+                ? null
+                : 'Cập nhật version code lỗi, exit code ${res.exitCode}.',
+          );
+        },
       );
-      _requireSuccess(result, 'Cập nhật version code');
+
+      if (!healed.succeeded || healed.value == null) {
+        throw _HealedWorkflowException(
+          healed.lastErrorMessage ??
+              'Cập nhật version code lỗi, exit code ${healed.lastExitCode ?? -1}.',
+          exitCode: healed.lastExitCode,
+          logLines: _outputLines(healed.lastOutput),
+          diagnosis: healed.diagnosis,
+          healAttempts: healed.attemptSummaries,
+        );
+      }
+
       return _StepResult(
-        exitCode: result.exitCode,
-        logLines: _outputLines(result.output),
+        exitCode: healed.value!.exitCode,
+        logLines: _outputLines(healed.value!.output),
+        errorCategory: healed.diagnosis?.category.name,
+        healAttempts: healed.attemptSummaries,
       );
     });
   }
 
   Future<_StepResult> _updateVersionName() async {
     final config = _config!;
-    final nextName = currentRun.value!.proposedVersion.split('+').first;
-    final result = await runner.runWithOutput(
-      project: config.project,
-      script: _requiredScript(config.project, ReleaseScriptKind.versionName),
-      args: ['manual', nextName],
-      environment: _baseEnvironment,
-      clearLog: false,
-      allowDuringWorkflow: true,
+    final run = currentRun.value!;
+    final parts = run.proposedVersion.split('+');
+    final nextName = parts.first;
+    final nextCodeInt = int.tryParse(parts.last);
+    final script = _requiredScript(
+      config.project,
+      ReleaseScriptKind.versionName,
     );
-    _requireSuccess(result, 'Cập nhật version name');
+
+    Future<CommandRunResult> runScript({required bool trackStep}) {
+      return runner.runWithOutput(
+        project: config.project,
+        script: script,
+        args: ['manual', nextName],
+        environment: _baseEnvironment,
+        clearLog: false,
+        allowDuringWorkflow: true,
+        trackWorkflowStep: trackStep,
+      );
+    }
+
+    final healer = autoHealer;
+    if (healer == null) {
+      final result = await runScript(trackStep: true);
+      _requireSuccess(result, 'Cập nhật version name');
+      return _StepResult(
+        exitCode: result.exitCode,
+        logLines: _outputLines(result.output),
+      );
+    }
+
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: config.project.path,
+        projectName: config.playProject.name,
+        platform: ReleaseHealPlatform.android,
+        flowSource: ReleaseHealFlowSource.androidWorkflow,
+        stepLabel: 'Version name',
+        commandLabel: 'bash ${script.fileName} manual $nextName',
+        enableAutoHeal: config.enableAutoHeal,
+        currentVersionCode: nextCodeInt,
+        targetVersionName: nextName,
+        targetVersionCode: nextCodeInt,
+        geminiApiKeyOverride: config.geminiApiKey,
+      ),
+      isCanceled: () => _cancelRequested,
+      requestApproval: config.onApproveFix,
+      execute: (attempt, state) async {
+        if (state.directVersionSynced) {
+          final verified = await chPlayInspector.readLocalVersion(
+            config.project.path,
+          );
+          if (verified != null && verified.name == nextName) {
+            const msg =
+                '[Auto-Heal] Đã đồng bộ trực tiếp versionName trong pubspec.yaml.';
+            runner.appendSystemLog(msg);
+            return const HealedAttemptOutput<CommandRunResult>(
+              succeeded: true,
+              value: CommandRunResult(exitCode: 0, output: '$msg\n'),
+              output: '$msg\n',
+              exitCode: 0,
+            );
+          }
+        }
+        final res = await runScript(trackStep: attempt == 1);
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : 'Cập nhật version name lỗi, exit code ${res.exitCode}.',
+        );
+      },
+    );
+
+    if (!healed.succeeded || healed.value == null) {
+      throw _HealedWorkflowException(
+        healed.lastErrorMessage ??
+            'Cập nhật version name lỗi, exit code ${healed.lastExitCode ?? -1}.',
+        exitCode: healed.lastExitCode,
+        logLines: _outputLines(healed.lastOutput),
+        diagnosis: healed.diagnosis,
+        healAttempts: healed.attemptSummaries,
+      );
+    }
+
     return _StepResult(
-      exitCode: result.exitCode,
-      logLines: _outputLines(result.output),
+      exitCode: healed.value!.exitCode,
+      logLines: _outputLines(healed.value!.output),
+      errorCategory: healed.diagnosis?.category.name,
+      healAttempts: healed.attemptSummaries,
     );
   }
 
@@ -595,28 +755,75 @@ class ReleaseWorkflowService extends GetxService {
     var succeeded = false;
     try {
       final refreshedProject = await catalog.inspect(config.project.path);
+      final proposedVersionName = normalizeReleaseVersionName(
+        currentRun.value!.proposedVersion,
+      );
+      final appDisplayName = await resolveReleaseNoteAppName(refreshedProject);
+      final trimmedApiKey = config.geminiApiKey.trim();
+      final hasGeminiKey = trimmedApiKey.isNotEmpty;
+      final hasWorkersAi = releaseNotesGenerator.hasFallbackModel;
+
       String notes;
       String source;
-      if (config.geminiApiKey.trim().isNotEmpty) {
+      if (hasGeminiKey || hasWorkersAi) {
         try {
           final generated = await releaseNotesGenerator.generate(
             project: refreshedProject,
-            apiKey: config.geminiApiKey,
+            apiKey: trimmedApiKey,
             customPrompt: config.releaseNotePrompt,
+            releaseVersionName: proposedVersionName,
           );
           notes = generated.notes;
-          final writer = generated.usedQuotaFallback
+          final writer = !hasGeminiKey
+              ? 'Workers AI (chưa có Gemini key)'
+              : generated.usedQuotaFallback
               ? 'Gemini hết quota; Workers AI'
               : 'Gemini';
           source =
               '$writer tạo từ ${generated.gitRangeLabel} (${generated.commitCount} commit).';
-        } catch (error) {
-          notes = await _fallbackReleaseNotes(config.project.path);
-          source = 'Gemini lỗi; đã dùng lịch sử Git thay thế: $error';
+        } catch (primaryError) {
+          GeneratedReleaseNotes? fallbackGenerated;
+          Object? fallbackError;
+          if (hasGeminiKey &&
+              hasWorkersAi &&
+              primaryError is! GeminiQuotaExceededException &&
+              !primaryError.toString().contains('Workers AI')) {
+            try {
+              fallbackGenerated = await releaseNotesGenerator.generate(
+                project: refreshedProject,
+                apiKey: '',
+                customPrompt: config.releaseNotePrompt,
+                releaseVersionName: proposedVersionName,
+              );
+            } catch (error) {
+              fallbackError = error;
+            }
+          }
+
+          if (fallbackGenerated != null) {
+            notes = fallbackGenerated.notes;
+            source =
+                'Gemini lỗi ($primaryError); Workers AI đã tạo thay từ '
+                '${fallbackGenerated.gitRangeLabel} (${fallbackGenerated.commitCount} commit).';
+          } else {
+            notes = buildSafeFallbackReleaseNote(
+              appDisplayName,
+              versionName: proposedVersionName,
+            );
+            final detail = fallbackError == null
+                ? '$primaryError'
+                : '$primaryError | Workers AI dự phòng lỗi: $fallbackError';
+            source =
+                'AI tạo release note lỗi ($detail); đã dùng mẫu release note an toàn thay vì commit thô.';
+          }
         }
       } else {
-        notes = await _fallbackReleaseNotes(config.project.path);
-        source = 'Không có Gemini key; đã dùng lịch sử Git thay thế.';
+        notes = buildSafeFallbackReleaseNote(
+          appDisplayName,
+          versionName: proposedVersionName,
+        );
+        source =
+            'Chưa có Gemini API key và chưa có Workers AI; đã dùng mẫu release note an toàn thay vì commit thô.';
       }
       notes = _limitPlayReleaseNotes(notes);
       final code = int.parse(currentRun.value!.proposedVersion.split('+').last);
@@ -640,41 +847,97 @@ class ReleaseWorkflowService extends GetxService {
       'status',
       '--porcelain',
     ]);
-    if (status.output.trim().isEmpty) {
-      final push = await runner.runCommandWithOutput(
-        workingDirectory: config.project.path,
-        statusLabel: 'git push origin ${run.currentBranch}',
-        activePath: 'release:git-push',
-        executable: 'git',
-        arguments: ['push', 'origin', run.currentBranch],
+    final isPushOnly = status.output.trim().isEmpty;
+    final commitScript = isPushOnly
+        ? null
+        : _requiredScript(config.project, ReleaseScriptKind.commit);
+    final message = 'chore(release): v${run.proposedVersion}';
+
+    Future<CommandRunResult> runCommitStep({required bool trackStep}) {
+      if (isPushOnly) {
+        return runner.runCommandWithOutput(
+          workingDirectory: config.project.path,
+          statusLabel: 'git push origin ${run.currentBranch}',
+          activePath: 'release:git-push',
+          executable: 'git',
+          arguments: ['push', 'origin', run.currentBranch],
+          clearLog: false,
+          allowDuringWorkflow: true,
+          trackWorkflowStep: trackStep,
+        );
+      }
+      return runner.runWithOutput(
+        project: config.project,
+        script: commitScript!,
+        args: [
+          '--yes',
+          message,
+          run.currentBranch,
+          'Release Android tự động lên ${run.track}.',
+        ],
+        environment: _baseEnvironment,
         clearLog: false,
         allowDuringWorkflow: true,
-      );
-      _requireSuccess(push, 'Git push');
-      return _StepResult(
-        exitCode: push.exitCode,
-        logLines: _outputLines(push.output),
+        trackWorkflowStep: trackStep,
       );
     }
 
-    final message = 'chore(release): v${run.proposedVersion}';
-    final result = await runner.runWithOutput(
-      project: config.project,
-      script: _requiredScript(config.project, ReleaseScriptKind.commit),
-      args: [
-        '--yes',
-        message,
-        run.currentBranch,
-        'Release Android tự động lên ${run.track}.',
-      ],
-      environment: _baseEnvironment,
-      clearLog: false,
-      allowDuringWorkflow: true,
+    final healer = autoHealer;
+    if (healer == null) {
+      final result = await runCommitStep(trackStep: true);
+      _requireSuccess(result, isPushOnly ? 'Git push' : 'Commit và push');
+      return _StepResult(
+        exitCode: result.exitCode,
+        logLines: _outputLines(result.output),
+      );
+    }
+
+    final healed = await healer.runWithHealing<CommandRunResult>(
+      context: ReleaseHealContext(
+        projectPath: config.project.path,
+        projectName: config.playProject.name,
+        platform: ReleaseHealPlatform.android,
+        flowSource: ReleaseHealFlowSource.androidWorkflow,
+        stepLabel: 'Commit & push',
+        commandLabel: isPushOnly
+            ? 'git push origin ${run.currentBranch}'
+            : 'bash ${commitScript!.fileName}',
+        enableAutoHeal: config.enableAutoHeal,
+        currentVersionCode: _currentProposedVersionCode(),
+        geminiApiKeyOverride: config.geminiApiKey,
+      ),
+      isCanceled: () => _cancelRequested,
+      requestApproval: config.onApproveFix,
+      execute: (attempt, state) async {
+        final res = await runCommitStep(trackStep: attempt == 1);
+        return HealedAttemptOutput<CommandRunResult>(
+          succeeded: res.exitCode == 0,
+          value: res,
+          output: res.output,
+          exitCode: res.exitCode,
+          errorMessage: res.exitCode == 0
+              ? null
+              : '${isPushOnly ? 'Git push' : 'Commit và push'} lỗi, exit code ${res.exitCode}.',
+        );
+      },
     );
-    _requireSuccess(result, 'Commit và push');
+
+    if (!healed.succeeded || healed.value == null) {
+      throw _HealedWorkflowException(
+        healed.lastErrorMessage ??
+            '${isPushOnly ? 'Git push' : 'Commit và push'} lỗi, exit code ${healed.lastExitCode ?? -1}.',
+        exitCode: healed.lastExitCode,
+        logLines: _outputLines(healed.lastOutput),
+        diagnosis: healed.diagnosis,
+        healAttempts: healed.attemptSummaries,
+      );
+    }
+
     return _StepResult(
-      exitCode: result.exitCode,
-      logLines: _outputLines(result.output),
+      exitCode: healed.value!.exitCode,
+      logLines: _outputLines(healed.value!.output),
+      errorCategory: healed.diagnosis?.category.name,
+      healAttempts: healed.attemptSummaries,
     );
   }
 
@@ -1369,29 +1632,32 @@ class ReleaseWorkflowService extends GetxService {
     }
   }
 
-  Future<String> _fallbackReleaseNotes(String projectPath) async {
-    final result = await _runGit(projectPath, const [
-      'log',
-      '-n',
-      '12',
-      '--pretty=format:%s',
-    ]);
-    final seen = <String>{};
-    final subjects = result.output
-        .split(RegExp(r'\r?\n'))
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty && seen.add(line.toLowerCase()))
-        .take(8)
-        .toList();
-    if (subjects.isEmpty) {
-      return 'Cải thiện độ ổn định và hiệu năng.';
-    }
-    return subjects.map((subject) => '- $subject').join('\n');
-  }
-
   String _limitPlayReleaseNotes(String notes) {
     final normalized = notes.trim().replaceAll(RegExp(r'\n{3,}'), '\n\n');
     if (normalized.length <= _playReleaseNoteLimit) return normalized;
+
+    // Preserve opening + closing lines by dropping trailing bullets first.
+    final lines = normalized
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .toList();
+    if (lines.length >= 4 &&
+        lines.any((line) => line.startsWith('- ')) &&
+        !lines.last.startsWith('- ')) {
+      final working = List<String>.from(lines);
+      while (working.length > 3 &&
+          working.join('\n').length > _playReleaseNoteLimit) {
+        final lastBulletIndex = working.lastIndexWhere(
+          (line) => line.startsWith('- '),
+        );
+        if (lastBulletIndex <= 0) break;
+        working.removeAt(lastBulletIndex);
+      }
+      final candidate = working.join('\n');
+      if (candidate.length <= _playReleaseNoteLimit) return candidate;
+    }
+
     final truncated = normalized.substring(0, _playReleaseNoteLimit - 1);
     final lastBreak = truncated.lastIndexOf('\n');
     return '${lastBreak > 100 ? truncated.substring(0, lastBreak) : truncated}…';
@@ -1462,8 +1728,10 @@ class ReleaseWorkflowService extends GetxService {
 
   void _requireSuccess(CommandRunResult result, String label) {
     if (result.exitCode != 0) {
-      throw ReleaseWorkflowException(
+      throw _HealedWorkflowException(
         '$label lỗi, exit code ${result.exitCode}.',
+        exitCode: result.exitCode,
+        logLines: _outputLines(result.output),
       );
     }
   }

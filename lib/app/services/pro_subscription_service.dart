@@ -5,6 +5,7 @@ import 'package:app_management_center/app/data/amc_api_client.dart';
 import 'package:app_management_center/app/models/pro_entitlement.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
+import 'package:app_management_center/app/theme/battery_progress_style.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:get/get.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -199,6 +200,8 @@ class ProSubscriptionService extends GetxService {
   // Live 30-second Pro theme preview state for Free users
   final previewTheme = Rxn<AppThemeChoice>();
   final previewSecondsLeft = 0.obs;
+  final _previewBatteryStyle = Rxn<BatteryProgressStyle>();
+  final _previewShowsBatterySample = false.obs;
   AppThemeChoice? _previewFallbackTheme;
   Timer? _previewTimer;
 
@@ -216,6 +219,15 @@ class ProSubscriptionService extends GetxService {
       billingAdminEmails.contains(currentEmail) || serverIsAdmin.value;
 
   bool get isPreviewing => previewTheme.value != null;
+
+  bool get hasProVisualAccess => isPro || isPreviewing;
+
+  BatteryProgressStyle? get previewBatteryStyle => _previewBatteryStyle.value;
+  bool get previewShowsBatterySample => _previewShowsBatterySample.value;
+
+  void setPreviewBatteryStyle(BatteryProgressStyle style) {
+    if (isPreviewing && !isPro) _previewBatteryStyle.value = style;
+  }
 
   bool canUseTheme(AppThemeChoice choice) {
     if (!choice.isPro) return true;
@@ -395,7 +407,10 @@ class ProSubscriptionService extends GetxService {
 
   /// Starts a 30-second live preview of a Pro theme for Free users so they can
   /// experience Clay 3D / Glassmorphism on their own workspace before upgrading.
-  Future<void> startPreview(AppThemeChoice choice) async {
+  Future<void> startPreview(
+    AppThemeChoice choice, {
+    bool showBatterySample = false,
+  }) async {
     if (!choice.isPro) {
       await theme.setChoice(choice);
       return;
@@ -413,16 +428,18 @@ class ProSubscriptionService extends GetxService {
     }
     previewTheme.value = choice;
     previewSecondsLeft.value = previewDurationSeconds;
-    await theme.setChoice(choice);
+    _previewShowsBatterySample.value = showBatterySample;
+    final themeChange = theme.setChoice(choice);
 
     _previewTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      final next = previewSecondsLeft.value - 1;
+      final next = previewDurationSeconds - timer.tick;
       if (next <= 0) {
         stopPreview(restoreTheme: true);
       } else {
         previewSecondsLeft.value = next;
       }
     });
+    await themeChange;
   }
 
   void stopPreview({bool restoreTheme = true}) {
@@ -432,6 +449,8 @@ class ProSubscriptionService extends GetxService {
     final wasPreviewing = previewTheme.value != null;
     previewTheme.value = null;
     previewSecondsLeft.value = 0;
+    _previewBatteryStyle.value = null;
+    _previewShowsBatterySample.value = false;
     _previewFallbackTheme = null;
     if (restoreTheme && wasPreviewing && !isPro) {
       unawaited(theme.setChoice(fallback));
@@ -610,3 +629,7 @@ bool isCurrentUserPro() {
   if (!Get.isRegistered<ProSubscriptionService>()) return true;
   return Get.find<ProSubscriptionService>().isPro;
 }
+
+bool hasProVisualAccessForCurrentUser() =>
+    Get.isRegistered<ProSubscriptionService>() &&
+    Get.find<ProSubscriptionService>().hasProVisualAccess;

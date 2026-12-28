@@ -1,354 +1,326 @@
 part of '../home_view.dart';
 
-class GlobalCommandProgress extends StatefulWidget {
-  const GlobalCommandProgress({super.key, required this.runner});
+class GlobalCommandProgress extends StatelessWidget {
+  const GlobalCommandProgress({
+    super.key,
+    required this.runner,
+    this.secondaryRunner,
+    this.onTapSecondary,
+    this.onStopSecondary,
+  });
 
   final ReleaseRunnerService runner;
-
-  @override
-  State<GlobalCommandProgress> createState() => _GlobalCommandProgressState();
-}
-
-class _GlobalCommandProgressState extends State<GlobalCommandProgress>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _chargeController;
-  bool _shouldAnimate = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _chargeController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1350),
-    );
-  }
-
-  @override
-  void dispose() {
-    _chargeController.dispose();
-    super.dispose();
-  }
+  final ReleaseRunnerService? secondaryRunner;
+  final VoidCallback? onTapSecondary;
+  final VoidCallback? onStopSecondary;
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    // The charge wave ticks every vsync; keep it from repainting the page.
-    return RepaintBoundary(child: _buildBar(context, reduceMotion));
-  }
+    return RepaintBoundary(
+      child: Obx(() {
+        final pro = Get.isRegistered<ProSubscriptionService>()
+            ? Get.find<ProSubscriptionService>()
+            : null;
+        final settings = Get.isRegistered<AppSettingsService>()
+            ? Get.find<AppSettingsService>()
+            : null;
+        final theme = Get.isRegistered<ThemeService>()
+            ? Get.find<ThemeService>().choice.value
+            : AppCyberTheme.activeChoice;
+        final palette = AppCyberTheme.paletteFor(theme);
+        final hasProAccess = hasProVisualAccessForCurrentUser();
+        final style = resolveEffectiveBatteryStyle(
+          preference:
+              pro?.previewBatteryStyle ??
+              settings?.batteryProgressStyle.value ??
+              BatteryProgressStyle.auto,
+          theme: theme,
+          hasProVisualAccess: hasProAccess,
+        );
 
-  Widget _buildBar(BuildContext context, bool reduceMotion) {
-    return Obx(() {
-      final runner = widget.runner;
-      final progress = runner.overallProgress.value.clamp(0.0, 1.0);
-      final currentStep = runner.workflowStep.value;
-      final totalSteps = runner.workflowTotalSteps.value;
-      final isRunning =
-          runner.isWorkflowRunning.value || runner.isRunning.value;
-      final isCompleted = !isRunning && progress >= 1;
-      final isFailed =
-          !isRunning && runner.runState.value == ReleaseRunnerState.failed;
-      final accentColor = isFailed
-          ? Theme.of(context).colorScheme.error
-          : isCompleted
-          ? AppCyberTheme.neonGreen
-          : isRunning
-          ? AppCyberTheme.electricBlue
-          : AppCyberTheme.textMuted;
-      final stepText = totalSteps > 0
-          ? 'BƯỚC $currentStep/$totalSteps'
-          : 'SẴN SÀNG';
-      final percent = '${(progress * 100).round()}%';
-      _syncChargeAnimation(isRunning && !reduceMotion);
+        final actualProgress = runner.overallProgress.value.clamp(0.0, 1.0);
+        final runState = runner.runState.value;
+        final isRunning =
+            runner.isWorkflowRunning.value || runner.isRunning.value;
+        // The trial provides a sample when the dock has no live command status.
+        final isSample =
+            (pro?.previewShowsBatterySample ?? false) &&
+            !isRunning &&
+            runState == ReleaseRunnerState.idle;
+        final status = switch (runState) {
+          _ when isRunning || isSample => BatteryProgressStatus.running,
+          ReleaseRunnerState.failed => BatteryProgressStatus.failed,
+          _ when actualProgress >= 1 => BatteryProgressStatus.completed,
+          _ => BatteryProgressStatus.idle,
+        };
+        final progress = isSample ? 0.68 : actualProgress;
+        final label = isSample
+            ? tr('battery.preview_label')
+            : runner.overallProgressLabel.value;
+        final steps = runner.workflowTotalSteps.value;
+        final step = runner.workflowStep.value;
+        final stepText = isSample
+            ? tr('battery.sample')
+            : steps > 0
+            ? tr('battery.step', {'step': step, 'total': steps})
+            : tr('battery.ready');
+        final percent = '${(progress * 100).round()}%';
+        final accent = status.accent(palette);
+        final secondary = secondaryRunner;
+        final secondaryRunning =
+            secondary != null &&
+            (secondary.isRunning.value || secondary.isWorkflowRunning.value);
 
-      final palette = AppCyberTheme.palette;
-      if (palette.isGlass && Get.isRegistered<AppSettingsService>()) {
-        final settings = Get.find<AppSettingsService>();
-        settings.glassTransparency.value;
-        settings.glassGloss.value;
-        settings.glassBlur.value;
-      }
-      final blur = AppCyberTheme.effectiveGlassBlurSigma * 0.85;
-      final bar = Semantics(
-        container: true,
-        label: runner.overallProgressLabel.value,
-        value: percent,
-        child: Container(
-          key: const Key('global-command-progress'),
-          height: 58,
-          padding: const EdgeInsets.fromLTRB(16, 7, 16, 8),
-          decoration: BoxDecoration(
-            color: palette.isGlass
-                ? AppCyberTheme.glassPanelFill(palette)
-                : AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.96),
-            border: Border(
-              top: BorderSide(
-                color: palette.isGlass && !isRunning
-                    ? palette.glassRimTop.withValues(
-                        alpha: palette.isDark ? 0.28 : 0.82,
-                      )
-                    : accentColor.withValues(
-                        alpha: palette.hasGlow ? 0.5 : 0.28,
-                      ),
-              ),
-            ),
-            boxShadow: palette.hasGlow && isRunning
-                ? [
-                    BoxShadow(
-                      color: accentColor.withValues(alpha: 0.16),
-                      blurRadius: 18,
-                      offset: const Offset(0, -4),
-                    ),
-                  ]
-                : const [],
-          ),
-          child: Row(
-            children: [
-              AnimatedBuilder(
-                animation: _chargeController,
-                builder: (context, child) {
-                  final phase = _chargeController.value;
-                  final pulse = isRunning
-                      ? 0.94 + (1 - (phase * 2 - 1).abs()) * 0.1
-                      : 1.0;
-                  return Transform.scale(
-                    scale: pulse,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: accentColor.withValues(
-                          alpha: AppCyberTheme.palette.hasGlow ? 0.12 : 0.08,
-                        ),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: accentColor.withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: SizedBox.square(
-                        dimension: 34,
-                        child: Icon(
-                          isFailed
-                              ? Icons.error_outline_rounded
-                              : isCompleted
-                              ? Icons.check_rounded
-                              : isRunning
-                              ? Icons.bolt_rounded
-                              : Icons.battery_0_bar_rounded,
-                          size: 20,
-                          color: accentColor,
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            runner.overallProgressLabel.value,
-                            key: const Key('global-command-progress-label'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppCyberTheme.dataTextStyle(
-                              size: 10.6,
-                              color: isRunning
-                                  ? AppCyberTheme.textPrimary
-                                  : AppCyberTheme.textMuted,
-                              weight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Text(
-                          '$stepText  |  $percent',
-                          key: const Key('global-command-progress-value'),
-                          style: AppCyberTheme.dataTextStyle(
-                            size: 10.2,
-                            color: accentColor,
-                            weight: FontWeight.w800,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: progress),
-                      duration: const Duration(milliseconds: 360),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, animatedProgress, child) {
-                        return AnimatedBuilder(
-                          animation: _chargeController,
-                          builder: (context, child) => CustomPaint(
-                            key: const Key('global-command-battery-track'),
-                            painter: _BatteryChargePainter(
-                              progress: animatedProgress,
-                              phase: _chargeController.value,
-                              accentColor: accentColor,
-                              trackColor: AppCyberTheme.palette.hasGlow
-                                  ? AppCyberTheme.palette.accent.withValues(
-                                      alpha: 0.09,
-                                    )
-                                  : AppCyberTheme.palette.line.withValues(
-                                      alpha: 0.35,
-                                    ),
-                              isCharging: isRunning,
-                            ),
-                            child: const SizedBox(
-                              width: double.infinity,
-                              height: 13,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+        if (palette.isGlass && settings != null) {
+          settings.glassTransparency.value;
+          settings.glassBlur.value;
+        }
+        final blur = AppCyberTheme.effectiveGlassBlurSigma * 0.85;
+        final dock = Semantics(
+          container: true,
+          label: label,
+          value: percent,
+          child: Container(
+            key: const Key('global-command-progress'),
+            constraints: const BoxConstraints(minHeight: 58),
+            padding: const EdgeInsets.fromLTRB(16, 7, 16, 8),
+            decoration: BoxDecoration(
+              color: palette.isGlass
+                  ? AppCyberTheme.glassPanelFill(palette)
+                  : (palette.isClay ? palette.panel : palette.panelStrong)
+                        .withValues(alpha: 0.96),
+              border: Border(
+                top: BorderSide(
+                  color:
+                      palette.isGlass && status != BatteryProgressStatus.running
+                      ? palette.glassRimTop.withValues(
+                          alpha: palette.isDark ? 0.28 : 0.82,
+                        )
+                      : accent.withValues(alpha: palette.hasGlow ? 0.5 : 0.28),
                 ),
               ),
-            ],
+              boxShadow: [
+                if (palette.hasGlow && status == BatteryProgressStatus.running)
+                  BoxShadow(
+                    color: accent.withValues(alpha: 0.16),
+                    blurRadius: 18,
+                    offset: const Offset(0, -4),
+                  ),
+                if (palette.isClay)
+                  BoxShadow(
+                    color: palette.clayShadowDark,
+                    blurRadius: 14,
+                    spreadRadius: -4,
+                    offset: const Offset(0, -4),
+                  ),
+              ],
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 440;
+                return Row(
+                  children: [
+                    _CommandBatteryIcon(
+                      status: status,
+                      style: style,
+                      palette: palette,
+                    ),
+                    SizedBox(width: compact ? 8 : 12),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          LayoutBuilder(
+                            builder: (context, constraints) => Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    label,
+                                    key: const Key(
+                                      'global-command-progress-label',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppCyberTheme.dataTextStyle(
+                                      size: 10.6,
+                                      color:
+                                          status ==
+                                              BatteryProgressStatus.running
+                                          ? palette.textPrimary
+                                          : palette.textMuted,
+                                      weight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: constraints.maxWidth * 0.6,
+                                  ),
+                                  child: Text(
+                                    '$stepText  |  $percent',
+                                    key: const Key(
+                                      'global-command-progress-value',
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppCyberTheme.dataTextStyle(
+                                      size: 10.2,
+                                      color: accent,
+                                      weight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          BatteryProgressTrack(
+                            paintKey: const Key('global-command-battery-track'),
+                            style: style,
+                            palette: palette,
+                            status: status,
+                            progress: progress,
+                            animateProgress: !isSample,
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (secondaryRunning)
+                      Padding(
+                        padding: EdgeInsets.only(left: compact ? 6 : 12),
+                        child: _buildSecondaryPill(context, palette, compact),
+                      ),
+                  ],
+                );
+              },
+            ),
           ),
-        ),
-      );
+        );
 
-      if (!palette.isGlass || blur <= 0.1) return bar;
-      return ClipRect(
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-          child: bar,
-        ),
-      );
-    });
+        if (!palette.isGlass || blur <= 0.1) return dock;
+        return ClipRect(
+          child: BackdropFilter(
+            filter: ui.ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+            child: dock,
+          ),
+        );
+      }),
+    );
   }
 
-  void _syncChargeAnimation(bool shouldAnimate) {
-    if (_shouldAnimate == shouldAnimate) return;
-    _shouldAnimate = shouldAnimate;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _shouldAnimate != shouldAnimate) return;
-      if (shouldAnimate) {
-        _chargeController.repeat();
-      } else {
-        _chargeController
-          ..stop()
-          ..value = 0;
-      }
-    });
+  Widget _buildSecondaryPill(
+    BuildContext context,
+    AppPalette palette,
+    bool compact,
+  ) {
+    final label = trBi('ARF iOS · Đang chạy', 'ARF iOS · Running');
+    return Material(
+      color: Colors.transparent,
+      child: Tooltip(
+        message: label,
+        child: InkWell(
+          key: const Key('global-parallel-arf-pill'),
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTapSecondary,
+          child: Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 6 : 10,
+              vertical: 5,
+            ),
+            decoration: BoxDecoration(
+              color: palette.info.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: palette.info.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox.square(
+                  dimension: 12,
+                  child: MediaQuery.disableAnimationsOf(context)
+                      ? Icon(Icons.sync_rounded, size: 12, color: palette.info)
+                      : CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: palette.info,
+                        ),
+                ),
+                if (!compact) ...[
+                  const SizedBox(width: 7),
+                  Text(
+                    label,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 10.4,
+                      color: palette.info,
+                      weight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+                if (onStopSecondary != null) ...[
+                  const SizedBox(width: 6),
+                  InkWell(
+                    onTap: onStopSecondary,
+                    borderRadius: BorderRadius.circular(999),
+                    child: Icon(
+                      Icons.stop_circle_outlined,
+                      size: 15,
+                      color: palette.info,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
-class _BatteryChargePainter extends CustomPainter {
-  const _BatteryChargePainter({
-    required this.progress,
-    required this.phase,
-    required this.accentColor,
-    required this.trackColor,
-    required this.isCharging,
+class _CommandBatteryIcon extends StatelessWidget {
+  const _CommandBatteryIcon({
+    required this.status,
+    required this.style,
+    required this.palette,
   });
 
-  final double progress;
-  final double phase;
-  final Color accentColor;
-  final Color trackColor;
-  final bool isCharging;
+  final BatteryProgressStatus status;
+  final BatteryProgressStyle style;
+  final AppPalette palette;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    const terminalWidth = 4.0;
-    const terminalGap = 2.0;
-    final bodyWidth = size.width - terminalWidth - terminalGap;
-    if (bodyWidth <= 6 || size.height <= 4) return;
-
-    final bodyRect = Rect.fromLTWH(0, 0, bodyWidth, size.height);
-    final bodyRRect = RRect.fromRectAndRadius(
-      bodyRect,
-      const Radius.circular(3),
-    );
-    canvas.drawRRect(bodyRRect, Paint()..color = trackColor);
-    canvas.drawRRect(
-      bodyRRect,
-      Paint()
-        ..color = accentColor.withValues(alpha: 0.55)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
-
-    final terminalRect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(
-        bodyWidth + terminalGap,
-        size.height * 0.3,
-        terminalWidth,
-        size.height * 0.4,
+  Widget build(BuildContext context) {
+    final accent = status.accent(palette);
+    final clay = style == BatteryProgressStyle.claySculpted;
+    final glass =
+        style == BatteryProgressStyle.liquidWave ||
+        style == BatteryProgressStyle.hyperCharge;
+    final plasma =
+        style == BatteryProgressStyle.electricCharge ||
+        style == BatteryProgressStyle.hyperCharge;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: clay ? palette.panelStrong : accent.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(clay || glass ? 10 : 6),
+        border: Border.all(
+          color: clay ? palette.line : accent.withValues(alpha: 0.45),
+        ),
+        boxShadow: [
+          if (clay)
+            BoxShadow(
+              color: palette.isClay ? palette.clayShadowDark : Colors.black26,
+              offset: const Offset(0, 3),
+              blurRadius: 7,
+            ),
+          if (plasma && status == BatteryProgressStatus.running)
+            BoxShadow(color: accent.withValues(alpha: 0.32), blurRadius: 12),
+        ],
       ),
-      const Radius.circular(1),
+      child: SizedBox.square(
+        dimension: 34,
+        child: Icon(status.icon, size: 20, color: accent),
+      ),
     );
-    canvas.drawRRect(
-      terminalRect,
-      Paint()..color = accentColor.withValues(alpha: 0.65),
-    );
-
-    final innerRect = bodyRect.deflate(2.5);
-    if (innerRect.width <= 0 || innerRect.height <= 0) return;
-    const gap = 2.0;
-    final segmentCount = ((innerRect.width + gap) / 18).floor().clamp(4, 28);
-    final segmentWidth =
-        (innerRect.width - gap * (segmentCount - 1)) / segmentCount;
-    final normalizedProgress = progress.clamp(0.0, 1.0);
-    final waveCenter = phase * (segmentCount + 4) - 2;
-
-    canvas.save();
-    canvas.clipRRect(bodyRRect);
-    for (var index = 0; index < segmentCount; index++) {
-      final segmentStart = index / segmentCount;
-      final segmentEnd = (index + 1) / segmentCount;
-      final fillFraction =
-          ((normalizedProgress - segmentStart) / (segmentEnd - segmentStart))
-              .clamp(0.0, 1.0);
-      final left = innerRect.left + index * (segmentWidth + gap);
-      final cellRect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(left, innerRect.top, segmentWidth, innerRect.height),
-        const Radius.circular(1.5),
-      );
-
-      if (fillFraction > 0) {
-        final filledRect = Rect.fromLTWH(
-          left,
-          innerRect.top,
-          segmentWidth * fillFraction,
-          innerRect.height,
-        );
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(filledRect, const Radius.circular(1.5)),
-          Paint()..color = accentColor.withValues(alpha: 0.86),
-        );
-      }
-
-      if (isCharging) {
-        final distance = (index - waveCenter).abs();
-        final waveStrength = (1 - distance / 2.2).clamp(0.0, 1.0);
-        if (waveStrength > 0) {
-          canvas.drawRRect(
-            cellRect,
-            Paint()
-              ..color = accentColor.withValues(
-                alpha: 0.08 + waveStrength * 0.42,
-              ),
-          );
-        }
-      }
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _BatteryChargePainter oldDelegate) {
-    return progress != oldDelegate.progress ||
-        phase != oldDelegate.phase ||
-        accentColor != oldDelegate.accentColor ||
-        trackColor != oldDelegate.trackColor ||
-        isCharging != oldDelegate.isCharging;
   }
 }
 
@@ -1060,6 +1032,10 @@ class _HudBackdrop extends StatelessWidget {
 
     final settings = Get.find<AppSettingsService>();
     return Obx(() {
+      if (Get.isRegistered<ProSubscriptionService>() &&
+          !hasProVisualAccessForCurrentUser()) {
+        return defaultBackdrop;
+      }
       final preset = settings.wallpaperPreset.value;
       final path = settings.wallpaperPath.value;
       final dim = settings.wallpaperDim.value;

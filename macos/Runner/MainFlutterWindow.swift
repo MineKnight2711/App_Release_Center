@@ -127,9 +127,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
           }
         }
       case "readRemoteUrl", "gitStatus", "gitDiff", "gitStage", "gitUnstage",
-           "gitCommit", "gitCreateBranch", "gitCheckout", "gitFetch", "gitPull",
-           "gitPush", "gitStash", "gitMerge", "gitAbortMerge", "gitClone",
-           "gitTrackedFiles":
+           "gitCommit", "gitCreateBranch", "gitCheckout", "gitDeleteBranch",
+           "gitFetch", "gitPull", "gitPush", "gitStash", "gitMerge",
+           "gitAbortMerge", "gitClone", "gitTrackedFiles":
         self.handleStoreGitMethod(call.method, arguments: arguments, result: result)
       default:
         result(FlutterMethodNotImplemented)
@@ -144,8 +144,8 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   ) {
     let writeMethods: Set<String> = [
       "gitStage", "gitUnstage", "gitCommit", "gitCreateBranch", "gitCheckout",
-      "gitFetch", "gitPull", "gitPush", "gitStash", "gitMerge", "gitAbortMerge",
-      "gitClone",
+      "gitDeleteBranch", "gitFetch", "gitPull", "gitPush", "gitStash",
+      "gitMerge", "gitAbortMerge", "gitClone",
     ]
     let requireWrite = writeMethods.contains(method)
 
@@ -234,6 +234,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         case "gitCheckout":
           let name = (arguments["branchName"] as? String) ?? ""
           try StoreGitRepository.checkout(at: targetPath, branchName: name)
+          payload = true
+        case "gitDeleteBranch":
+          let name = (arguments["branchName"] as? String) ?? ""
+          let force = (arguments["force"] as? Bool) ?? false
+          try StoreGitRepository.deleteBranch(at: targetPath, name: name, force: force)
           payload = true
         case "gitFetch":
           let remote = (arguments["remote"] as? String) ?? "origin"

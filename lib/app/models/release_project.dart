@@ -29,6 +29,8 @@ class ReleaseProject {
   Directory get directory => Directory(path);
   Directory get autoDirectory => Directory(p.join(path, 'auto'));
   Directory get androidDirectory => Directory(p.join(path, 'android'));
+  Directory get iosDirectory => Directory(p.join(path, 'ios'));
+  bool get hasIosDirectory => iosDirectory.existsSync();
 
   ReleaseScript? get imageValidator {
     return scriptByName('check_play_images.dart');

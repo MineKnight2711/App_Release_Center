@@ -205,6 +205,25 @@ List<_PaletteCommand> _buildPaletteCommands({
         await _runProjectSetupWizard(context);
       },
     ),
+    _PaletteCommand(
+      id: 'project.linkGitRepo',
+      group: 'Dự án',
+      icon: Icons.account_tree_outlined,
+      title: 'Link repo Git vào Release…',
+      subtitle:
+          'Chọn repo Git trên máy (VD: numbala) rồi thiết lập CH Play Keystore & App Store P8',
+      keywords: const [
+        'git',
+        'repo',
+        'link',
+        'numbala',
+        'setup',
+        'store',
+        'keystore',
+        'p8',
+      ],
+      run: showLinkGitRepoToReleaseDialog,
+    ),
   ];
 
   // Recent projects come next: switching project is the single most common
@@ -284,6 +303,44 @@ List<_PaletteCommand> _buildPaletteCommands({
         context,
         projectPath: controller.project.value?.path,
       ),
+    ),
+    _PaletteCommand(
+      id: 'release.fixIosComplianceCurrent',
+      group: 'Release',
+      icon: Icons.verified_user_outlined,
+      title: 'Fix iOS Missing Compliance (dự án hiện tại)',
+      subtitle:
+          'Thêm ITSAppUsesNonExemptEncryption=false vào ios/Runner/Info.plist nếu chưa khai báo',
+      keywords: const [
+        'ios',
+        'compliance',
+        'missing compliance',
+        'encryption',
+        'info.plist',
+        'testflight',
+      ],
+      enabled: hasProject && !controller.isFixingIosCompliance.value,
+      disabledReason: hasProject ? 'Đang xử lý' : noProject,
+      run: (_) => controller.fixCurrentProjectIosMissingCompliance(),
+    ),
+    _PaletteCommand(
+      id: 'release.fixIosComplianceAll',
+      group: 'Release',
+      icon: Icons.playlist_add_check_outlined,
+      title: 'Quét & fix Missing Compliance (tất cả dự án)',
+      subtitle:
+          'Tự động kiểm tra và bổ sung khai báo Export Compliance cho mọi dự án iOS trong AMC',
+      keywords: const [
+        'ios',
+        'compliance',
+        'missing compliance',
+        'encryption',
+        'batch',
+        'tat ca',
+      ],
+      enabled: !controller.isFixingIosCompliance.value,
+      disabledReason: 'Đang xử lý',
+      run: (_) => controller.fixAllProjectsIosMissingCompliance(),
     ),
   ]);
 

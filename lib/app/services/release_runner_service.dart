@@ -261,6 +261,73 @@ class ReleaseRunnerService extends GetxService {
     return _bundleExecutable();
   }
 
+  /// Resolves the local `arf` (App Release Flow) binary on macOS, or returns
+  /// null when the machine does not have ARF installed (or cannot run local
+  /// iOS builds, e.g. Windows/Linux/Mac App Store sandbox).
+  Future<String?> resolveArfExecutable() async {
+    if (!Platform.isMacOS || isMacStoreBuild) return null;
+
+    bool isUsableBinary(String candidate) {
+      final file = File(candidate);
+      if (!file.existsSync()) return false;
+      try {
+        // Require at least one execute bit on POSIX so stray non-executable
+        // files are not treated as an installed ARF script.
+        return (file.statSync().mode & 0x49) != 0;
+      } on FileSystemException {
+        return false;
+      }
+    }
+
+    final arfHome = Platform.environment['ARF_HOME']?.trim();
+    if (arfHome != null && arfHome.isNotEmpty) {
+      final fromHome = p.join(arfHome, 'arf');
+      if (isUsableBinary(fromHome)) return fromHome;
+    }
+
+    final fromAppPath = _resolveUnixPath('arf');
+    if (fromAppPath != null && isUsableBinary(fromAppPath)) {
+      return fromAppPath;
+    }
+
+    final home = Platform.environment['HOME']?.trim();
+    final knownLocations = [
+      '/opt/homebrew/bin/arf',
+      '/usr/local/bin/arf',
+      if (home != null && home.isNotEmpty) p.join(home, '.local', 'bin', 'arf'),
+    ];
+    for (final candidate in knownLocations) {
+      if (isUsableBinary(candidate)) return candidate;
+    }
+
+    const zsh = '/bin/zsh';
+    if (!File(zsh).existsSync()) return null;
+
+    try {
+      final result = await Process.run(
+        zsh,
+        ['-lic', 'command -v arf'],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      ).timeout(const Duration(seconds: 5));
+      if (result.exitCode != 0 || result.stdout is! String) return null;
+
+      final candidates = (result.stdout as String)
+          .split(RegExp(r'\r?\n'))
+          .map((line) => line.trim())
+          .where((line) => line.startsWith('/'))
+          .toList()
+          .reversed;
+      for (final candidate in candidates) {
+        if (isUsableBinary(candidate)) return candidate;
+      }
+    } on Object {
+      return null;
+    }
+
+    return null;
+  }
+
   void appendSystemLog(String message) {
     _append(message);
   }
@@ -407,6 +474,23 @@ class ReleaseRunnerService extends GetxService {
       if (Platform.isMacOS && !environment.containsKey('PATH')) {
         final loginPath = await _macOSLoginShellPath();
         if (loginPath != null) mergedEnvironment['PATH'] = loginPath;
+      }
+      if (!Platform.isWindows) {
+        final lang = mergedEnvironment['LANG'] ?? '';
+        final lcAll = mergedEnvironment['LC_ALL'] ?? '';
+        final lcCtype = mergedEnvironment['LC_CTYPE'] ?? '';
+        if (!lang.toUpperCase().contains('UTF-8') &&
+            !lang.toUpperCase().contains('UTF8')) {
+          mergedEnvironment['LANG'] = 'en_US.UTF-8';
+        }
+        if (!lcAll.toUpperCase().contains('UTF-8') &&
+            !lcAll.toUpperCase().contains('UTF8')) {
+          mergedEnvironment['LC_ALL'] = 'en_US.UTF-8';
+        }
+        if (!lcCtype.toUpperCase().contains('UTF-8') &&
+            !lcCtype.toUpperCase().contains('UTF8')) {
+          mergedEnvironment['LC_CTYPE'] = 'en_US.UTF-8';
+        }
       }
       if (useBashEnvironment) {
         bashEnvironmentDirectory = await Directory.systemTemp.createTemp(

@@ -300,6 +300,154 @@ void main() {
   });
 
   test(
+    'release note step uses Workers AI when Gemini key is empty and never dumps raw commits',
+    () async {
+      final fallback = _StubWorkflowAiFallback(
+        'Xin chào! Demo App 1.2.4 có gì mới:\n'
+        '- Cập nhật mục Dịch vụ trên trang chủ dễ tìm hơn\n'
+        '- Cải thiện tốc độ tải dữ liệu và sửa lỗi hiển thị\n'
+        'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng Demo App!',
+      );
+      final harness = await _WorkflowHarness.create(
+        storeCode: 11,
+        releaseNotesGenerator: ReleaseNoteGenerationService(
+          quotaFallback: fallback,
+        ),
+      );
+      addTearDown(harness.dispose);
+      await harness.commit(
+        'Merge pull request #18 from escovietnam-vn/feat/lending-survey',
+      );
+      await harness.commit('chore: stop tracking Codex remote attachments');
+      await harness.commit('feat: add lending survey and home quick access');
+
+      await harness.prepare();
+      final completed = await harness.service.start();
+      expect(completed.isCompleted, isTrue);
+      expect(fallback.calls, 1);
+      expect(fallback.lastInput, contains('Version: 1.2.4'));
+      expect(fallback.lastInput, contains('feat: add lending survey'));
+      expect(fallback.lastInput, isNot(contains('Merge pull request')));
+      expect(fallback.lastInput, isNot(contains('Codex remote attachments')));
+
+      final changelog = File(
+        p.join(
+          harness.project.path,
+          'android',
+          'fastlane',
+          'metadata',
+          'android',
+          'vi',
+          'changelogs',
+          '12.txt',
+        ),
+      ).readAsStringSync();
+      expect(changelog, contains('Xin chào! Demo App 1.2.4 có gì mới:'));
+      expect(changelog, contains('- Cập nhật mục Dịch vụ trên trang chủ'));
+      expect(changelog, isNot(contains('Merge pull request')));
+    },
+  );
+
+  test(
+    'release note step uses safe Vietnamese template instead of raw git commits when no AI is available',
+    () async {
+      final harness = await _WorkflowHarness.create(storeCode: 11);
+      addTearDown(harness.dispose);
+      await harness.commit(
+        'Merge pull request #18 from escovietnam-vn/feat/lending-survey',
+      );
+      await harness.commit('chore: stop tracking Codex remote attachments');
+
+      await harness.prepare();
+      final completed = await harness.service.start();
+      expect(completed.isCompleted, isTrue);
+
+      final changelog = File(
+        p.join(
+          harness.project.path,
+          'android',
+          'fastlane',
+          'metadata',
+          'android',
+          'vi',
+          'changelogs',
+          '12.txt',
+        ),
+      ).readAsStringSync();
+      expect(changelog, contains('Xin chào! Demo App 1.2.4 có gì mới:'));
+      expect(changelog, contains('- Cải thiện hiệu năng, độ ổn định'));
+      expect(changelog, isNot(contains('Merge pull request')));
+      expect(changelog, isNot(contains('chore:')));
+    },
+  );
+
+  test(
+    'release note step falls back to Workers AI when Gemini returns non-429 error and keeps opening/CTA under 500 chars',
+    () async {
+      final brokenGemini = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => brokenGemini.close(force: true));
+      brokenGemini.listen((request) async {
+        await request.drain<void>();
+        request.response
+          ..statusCode = 500
+          ..headers.contentType = ContentType.json
+          ..write('{"error":{"message":"internal"}}');
+        await request.response.close();
+      });
+
+      final longBullet = 'Cập nhật tính năng mới giúp thao tác nhanh và ổn định hơn rất nhiều cho người dùng hàng ngày trên ứng dụng di động';
+      final fallback = _StubWorkflowAiFallback(
+        'Xin chào! Demo App 1.2.4 có gì mới:\n'
+        '- $longBullet (mục 1)\n'
+        '- $longBullet (mục 2)\n'
+        '- $longBullet (mục 3)\n'
+        '- $longBullet (mục 4)\n'
+        'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng Demo App!',
+      );
+      final harness = await _WorkflowHarness.create(
+        storeCode: 11,
+        releaseNotesGenerator: ReleaseNoteGenerationService(
+          quotaFallback: fallback,
+          geminiEndpoint: Uri.parse(
+            'http://127.0.0.1:${brokenGemini.port}/v1beta/interactions',
+          ),
+        ),
+      );
+      addTearDown(harness.dispose);
+      await harness.commit('feat: add faster dashboard');
+
+      await harness.prepare(geminiApiKey: 'broken-gemini-key');
+      final completed = await harness.service.start();
+      expect(completed.isCompleted, isTrue);
+      expect(fallback.calls, 1);
+
+      final changelog = File(
+        p.join(
+          harness.project.path,
+          'android',
+          'fastlane',
+          'metadata',
+          'android',
+          'vi',
+          'changelogs',
+          '12.txt',
+        ),
+      ).readAsStringSync().trim();
+      expect(changelog.length, lessThanOrEqualTo(500));
+      expect(changelog, startsWith('Xin chào! Demo App 1.2.4 có gì mới:'));
+      expect(
+        changelog,
+        endsWith(
+          'Mời bạn cập nhật ngay để có trải nghiệm tốt nhất. Cảm ơn bạn đã đồng hành cùng Demo App!',
+        ),
+      );
+    },
+  );
+
+  test(
     'remote execution and rejected preflight do not count as local user usage',
     () async {
       final analytics = AnalyticsRecorder();
@@ -342,6 +490,7 @@ class _WorkflowHarness {
     bool splitContract = true,
     bool legacyDistributionPrompt = false,
     bool blockVersionCode = false,
+    ReleaseNoteGenerationService? releaseNotesGenerator,
   }) async {
     final root = await Directory.systemTemp.createTemp('arc_release_workflow_');
     final project = await Directory(p.join(root.path, 'demo_app')).create();
@@ -417,7 +566,8 @@ end
       catalog: catalog,
       chPlayInspector: inspector,
       chPlayVersionChecker: versionChecker,
-      releaseNotesGenerator: ReleaseNoteGenerationService(),
+      releaseNotesGenerator:
+          releaseNotesGenerator ?? ReleaseNoteGenerationService(),
       verificationInterval: Duration.zero,
       verificationTimeout: Duration.zero,
     );
@@ -440,7 +590,11 @@ end
   Future<void> commit(String message) =>
       _git(project.path, ['commit', '--allow-empty', '-m', message]);
 
-  Future<ReleaseWorkflowRun> prepare({String? versionName, int? versionCode}) {
+  Future<ReleaseWorkflowRun> prepare({
+    String? versionName,
+    int? versionCode,
+    String geminiApiKey = '',
+  }) {
     return service.prepare(
       ReleaseWorkflowConfig(
         project: releaseProject,
@@ -453,7 +607,7 @@ end
         ),
         credentials: const ChPlayCredentials(googlePlayJson: '{}'),
         track: 'internal',
-        geminiApiKey: '',
+        geminiApiKey: geminiApiKey,
         releaseNotePrompt: '',
         uploadListingImages: false,
         validateListingImages: false,
@@ -628,6 +782,24 @@ class _FakeChPlayVersionChecker extends ChPlayVersionCheckService {
       status: ChPlayVersionCheckService.compare(local!.code, code),
       message: 'Đã kiểm tra ${project.track}.',
     );
+  }
+}
+
+class _StubWorkflowAiFallback implements ReleaseNoteFallbackModel {
+  _StubWorkflowAiFallback(this.response);
+
+  final String response;
+  int calls = 0;
+  String lastInput = '';
+
+  @override
+  Future<String> generate({
+    required String instructions,
+    required String input,
+  }) async {
+    calls++;
+    lastInput = input;
+    return response;
   }
 }
 

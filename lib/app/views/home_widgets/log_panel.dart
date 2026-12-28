@@ -62,7 +62,47 @@ class _LogPanelState extends State<_LogPanel> {
                           title: 'Log',
                         ),
                         Obx(() {
-                          final count = controller.runner.logLines.length;
+                          final showArfTab =
+                              controller.arfRunner.isBusy ||
+                              controller.arfRunner.logLines.isNotEmpty ||
+                              controller.activeLogChannel.value ==
+                                  ConsoleLogChannel.arfIos;
+                          if (!showArfTab) return const SizedBox.shrink();
+                          final channel = controller.activeLogChannel.value;
+                          final mainBusy = controller.runner.isBusy;
+                          final arfBusy = controller.arfRunner.isBusy;
+                          return Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: SegmentedButton<ConsoleLogChannel>(
+                              key: const Key('log-channel-switcher'),
+                              showSelectedIcon: false,
+                              style: const ButtonStyle(
+                                visualDensity: VisualDensity.compact,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              segments: [
+                                ButtonSegment(
+                                  value: ConsoleLogChannel.main,
+                                  label: Text(
+                                    mainBusy ? 'Release •' : 'Release',
+                                  ),
+                                ),
+                                ButtonSegment(
+                                  value: ConsoleLogChannel.arfIos,
+                                  label: Text(
+                                    arfBusy ? 'ARF iOS •' : 'ARF iOS',
+                                  ),
+                                ),
+                              ],
+                              selected: {channel},
+                              onSelectionChanged: (s) =>
+                                  controller.selectLogChannel(s.first),
+                            ),
+                          );
+                        }),
+                        Obx(() {
+                          final count =
+                              controller.activeLogRunner.logLines.length;
                           if (count == 0) return const SizedBox.shrink();
                           return Padding(
                             padding: const EdgeInsets.only(left: 8),
@@ -90,8 +130,9 @@ class _LogPanelState extends State<_LogPanel> {
                           );
                         }),
                         Obx(() {
-                          final isRunning = controller.runner.isRunning.value;
-                          final prompt = controller.runner.yesNoPrompt.value;
+                          final active = controller.activeLogRunner;
+                          final isRunning = active.isRunning.value;
+                          final prompt = active.yesNoPrompt.value;
                           if (prompt != null) {
                             return const Padding(
                               padding: EdgeInsets.only(left: 6),
@@ -115,7 +156,7 @@ class _LogPanelState extends State<_LogPanel> {
                           return const SizedBox.shrink();
                         }),
                         Obx(() {
-                          final code = controller.runner.exitCode.value;
+                          final code = controller.activeLogRunner.exitCode.value;
                           if (code == null) return const SizedBox.shrink();
 
                           return Padding(
@@ -191,11 +232,13 @@ class _LogPanelState extends State<_LogPanel> {
                     padding: EdgeInsets.zero,
                     constraints: _headerIconConstraints,
                     visualDensity: VisualDensity.compact,
-                    onPressed: controller.runner.logLines.isEmpty
+                    onPressed: controller.activeLogRunner.logLines.isEmpty
                         ? null
                         : () => Clipboard.setData(
                             ClipboardData(
-                              text: controller.runner.logLines.join('\n'),
+                              text: controller.activeLogRunner.logLines.join(
+                                '\n',
+                              ),
                             ),
                           ),
                     icon: const Icon(Icons.copy_all_outlined, size: 17),
@@ -280,7 +323,8 @@ class _LogPanelState extends State<_LogPanel> {
                               ),
                               child: Obx(
                                 () => _LogLines(
-                                  lines: controller.runner.logLines.toList(),
+                                  lines: controller.activeLogRunner.logLines
+                                      .toList(),
                                   filterQuery: _filterQuery,
                                   emptyLabel: tr('log.empty'),
                                   emptyStyle: AppCyberTheme.dataTextStyle(
@@ -313,7 +357,8 @@ class _LogPanelState extends State<_LogPanel> {
                             ),
                             child: Obx(
                               () => _LogLines(
-                                lines: controller.runner.logLines.toList(),
+                                lines: controller.activeLogRunner.logLines
+                                    .toList(),
                                 filterQuery: _filterQuery,
                                 emptyLabel: 'Chưa có output',
                                 emptyStyle: AppCyberTheme.dataTextStyle(
@@ -330,7 +375,7 @@ class _LogPanelState extends State<_LogPanel> {
                         padding: const EdgeInsets.all(10),
                         child: Obx(
                           () => _LogLines(
-                            lines: controller.runner.logLines.toList(),
+                            lines: controller.activeLogRunner.logLines.toList(),
                             filterQuery: _filterQuery,
                             emptyLabel: 'Chưa có output',
                             emptyStyle: AppCyberTheme.dataTextStyle(
@@ -357,8 +402,13 @@ class _LogPanelState extends State<_LogPanel> {
               border: Border(top: BorderSide(color: palette.line)),
             ),
             child: Obx(() {
-              final isRunning = controller.runner.isRunning.value;
-              final prompt = controller.runner.yesNoPrompt.value;
+              final active = controller.activeLogRunner;
+              final isRunning = active.isRunning.value;
+              final prompt = active.yesNoPrompt.value;
+              final stopActive =
+                  controller.activeLogChannel.value == ConsoleLogChannel.arfIos
+                  ? controller.runArfLocalIosBuildStop
+                  : controller.stopRun;
 
               if (prompt != null) {
                 return Row(
@@ -367,7 +417,7 @@ class _LogPanelState extends State<_LogPanel> {
                     const SizedBox(width: 8),
                     FilledButton.tonalIcon(
                       key: const Key('command-input-stop'),
-                      onPressed: isRunning ? controller.stopRun : null,
+                      onPressed: isRunning ? stopActive : null,
                       icon: const Icon(Icons.stop_circle_outlined, size: 17),
                       label: Text(tr('common.stop')),
                     ),
@@ -407,7 +457,7 @@ class _LogPanelState extends State<_LogPanel> {
                   const SizedBox(width: 6),
                   FilledButton.tonalIcon(
                     key: const Key('command-input-stop'),
-                    onPressed: isRunning ? controller.stopRun : null,
+                    onPressed: isRunning ? stopActive : null,
                     icon: const Icon(Icons.stop_circle_outlined, size: 17),
                     label: const Text('Dừng'),
                   ),

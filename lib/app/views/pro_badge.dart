@@ -1,3 +1,4 @@
+import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/models/pro_entitlement.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:flutter/material.dart';
@@ -111,7 +112,7 @@ class ProMemberCard extends StatelessWidget {
     final palette = AppCyberTheme.palette;
     final remaining = entitlement.remainingDays();
     final statusSubtitle = !isPro
-        ? 'Đang sử dụng gói Miễn phí · Nâng cấp để mở khóa trọn bộ Clay 3D, Glassmorphism & Hình nền.'
+        ? tr('pro.member_free_perks')
         : entitlement.tier == ProTier.founderLifetime
         ? 'Tài khoản Founder · Đã mở khóa vĩnh viễn toàn bộ đặc quyền AMC Pro.'
         : entitlement.tier.isLifetime
@@ -323,6 +324,7 @@ class ProMemberCard extends StatelessWidget {
                 label: 'Hình nền sau khung làm việc',
                 unlocked: isPro,
               ),
+              _PerkPill(label: tr('battery.title'), unlocked: isPro),
             ],
           ),
         ],

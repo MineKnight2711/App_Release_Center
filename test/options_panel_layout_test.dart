@@ -7,6 +7,7 @@ import 'package:app_management_center/app/controllers/home_controller.dart';
 import 'package:app_management_center/app/data/release_center_connect.dart';
 import 'package:app_management_center/app/models/api_tool.dart';
 import 'package:app_management_center/app/models/auth_models.dart';
+import 'package:app_management_center/app/models/app_store_credentials.dart';
 import 'package:app_management_center/app/models/app_store_project.dart';
 import 'package:app_management_center/app/models/ch_play_project.dart';
 import 'package:app_management_center/app/models/cicd_dependency.dart';
@@ -3863,6 +3864,545 @@ echo "NEXT_INPUT:$next"
       'manual-dialog-pass',
     );
   });
+
+  group('ARF local iOS build option in Store Versions panel', () {
+    testWidgets(
+      'hides ARF local build card when selected project has App Store P8 configured',
+      (tester) async {
+        harness.controller.appStoreProjects.assignAll([
+          AppStoreProject(
+            id: 'ios-configured',
+            path: harness.projectDirectory.path,
+            displayName: 'Configured iOS',
+            bundleId: 'com.example.configured',
+            hasSavedP8PrivateKey: true,
+            hasSavedKeyId: true,
+            hasSavedIssuerId: true,
+          ),
+        ]);
+
+        await _pumpHome(tester, harness);
+
+        expect(
+          find.byKey(const Key('store-version-appstore-ios-configured')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('store-version-arf-ios-card')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'shows ARF local build card when App Store project exists without P8 credentials',
+      (tester) async {
+        harness.controller.appStoreProjects.assignAll([
+          AppStoreProject(
+            id: 'ios-no-p8',
+            path: harness.projectDirectory.path,
+            displayName: 'iOS Without P8',
+            bundleId: 'com.example.nop8',
+          ),
+        ]);
+
+        await _pumpHome(tester, harness);
+
+        expect(
+          find.byKey(const Key('store-version-appstore-ios-no-p8')),
+          findsOneWidget,
+        );
+        final storeScrollable = find
+            .ancestor(
+              of: find.byKey(const Key('store-version-appstore-ios-no-p8')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('store-version-arf-ios-card')),
+          120,
+          scrollable: storeScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('store-version-arf-ios-card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Chưa có key P8 App Store · Build iOS local qua ARF'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'disables ARF local build button and explains requirement when ARF script is missing',
+      (tester) async {
+        harness.controller.chPlayProjects.assignAll([
+          ChPlayProject(
+            id: 'play-only',
+            path: harness.projectDirectory.path,
+            displayName: 'Play Only',
+            applicationId: 'com.example.playonly',
+          ),
+        ]);
+
+        await _pumpHome(tester, harness);
+        await tester.ensureVisible(
+          find.byKey(const Key('store-version-arf-ios-local-build')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('store-version-arf-ios-card')),
+          findsOneWidget,
+        );
+        expect(find.text('Tính năng cần ARF build script'), findsOneWidget);
+        final button = tester.widget<FilledButton>(
+          find.byKey(const Key('store-version-arf-ios-local-build')),
+        );
+        expect(button.onPressed, isNull);
+      },
+    );
+
+    testWidgets(
+      'shows ARF local build option even when project has no stores configured yet',
+      (tester) async {
+        await _pumpHome(tester, harness);
+
+        expect(
+          find.byKey(const Key('store-versions-setup-current-project')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('store-version-arf-ios-card')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'disables ARF local build when ARF exists but project has no ios directory',
+      (tester) async {
+        harness.controller.arfExecutablePath.value = '/opt/homebrew/bin/arf';
+        await _pumpHome(tester, harness);
+
+        final button = tester.widget<FilledButton>(
+          find.byKey(const Key('store-version-arf-ios-local-build')),
+        );
+        expect(button.onPressed, isNull);
+        expect(
+          find.text('Dự án chưa có thư mục ios để build archive.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'enables ARF local build across all themes and runs arf release --build-only --ios-only --open',
+      (tester) async {
+        final fakeRunner = _RecordingArfRunner();
+        await tester.runAsync(() async {
+          Get.reset();
+          harness.dispose();
+          harness = await _Harness.create(
+            arfRunner: fakeRunner,
+            resolveArfExecutable: () async => '/opt/homebrew/bin/arf',
+          );
+          Get.put(await AppSettingsService().init());
+          await Directory(
+            p.join(harness.projectDirectory.path, 'ios'),
+          ).create(recursive: true);
+          await File(
+            p.join(harness.projectDirectory.path, 'pubspec.yaml'),
+          ).writeAsString('name: demo_app\nversion: 2.8.2+105\n');
+        });
+        harness.controller.chPlayProjects.assignAll([
+          ChPlayProject(
+            id: 'play-only-arf',
+            path: harness.projectDirectory.path,
+            displayName: 'FizaHUB',
+            applicationId: 'vn.fizahub.app',
+          ),
+        ]);
+
+        await _pumpHome(tester, harness);
+        tester.view.physicalSize = const Size(1440, 960);
+        await tester.pumpAndSettle();
+
+        final theme = Get.find<ThemeService>();
+        for (final choice in AppThemeChoice.values) {
+          await tester.runAsync(() => theme.setChoice(choice));
+          await tester.pumpAndSettle();
+
+          final card = find.byKey(const Key('store-version-arf-ios-card'));
+          final buttonFinder = find.byKey(
+            const Key('store-version-arf-ios-local-build'),
+          );
+          expect(card, findsOneWidget);
+          expect(buttonFinder, findsOneWidget);
+          expect(
+            tester.getSize(buttonFinder).height,
+            greaterThanOrEqualTo(34),
+          );
+          expect(tester.widget<FilledButton>(buttonFinder).onPressed, isNotNull);
+          expect(tester.takeException(), isNull);
+        }
+
+        await tester.ensureVisible(
+          find.byKey(const Key('store-version-arf-ios-local-build')),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const Key('store-version-arf-ios-local-build')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(fakeRunner.calls, hasLength(1));
+        final call = fakeRunner.calls.single;
+        expect(call.executable, '/opt/homebrew/bin/arf');
+        expect(call.workingDirectory, harness.projectDirectory.path);
+        expect(call.activePath, HomeController.arfLocalIosBuildActivePath);
+        expect(call.arguments, [
+          'release',
+          harness.projectDirectory.path,
+          '--build-only',
+          '--ios-only',
+          '--no-smoke',
+          '--open',
+          '-v',
+        ]);
+        expect(
+          fakeRunner.logLines.join('\n'),
+          contains('Đã build iOS local xong và mở Xcode Organizer'),
+        );
+      },
+    );
+
+    testWidgets(
+      'runs ARF local iOS build in parallel while Android release workflow is busy',
+      (tester) async {
+        final arfGate = Completer<int>();
+        final fakeArfRunner = _BlockingArfRunner(arfGate);
+        await tester.runAsync(() async {
+          Get.reset();
+          harness.dispose();
+          harness = await _Harness.create(
+            arfRunner: fakeArfRunner,
+            resolveArfExecutable: () async => '/opt/homebrew/bin/arf',
+          );
+          Get.put(await AppSettingsService().init());
+          await Directory(
+            p.join(harness.projectDirectory.path, 'ios'),
+          ).create(recursive: true);
+          await File(
+            p.join(harness.projectDirectory.path, 'pubspec.yaml'),
+          ).writeAsString('name: demo_app\nversion: 2.8.2+105\n');
+        });
+        harness.controller.chPlayProjects.assignAll([
+          ChPlayProject(
+            id: 'play-parallel',
+            path: harness.projectDirectory.path,
+            displayName: 'FizaHUB',
+            applicationId: 'vn.fizahub.app',
+          ),
+        ]);
+
+        await _pumpHome(tester, harness);
+        tester.view.physicalSize = const Size(1440, 960);
+        await tester.pumpAndSettle();
+
+        // Simulate Android Release actively running on the primary runner.
+        harness.controller.runner.beginWorkflow(
+          totalSteps: 4,
+          label: 'Release FizaHUB to production',
+        );
+        harness.controller.runner.isRunning.value = true;
+        await tester.pump();
+
+        final arfButtonFinder = find.byKey(
+          const Key('store-version-arf-ios-local-build'),
+        );
+        expect(
+          tester.widget<FilledButton>(arfButtonFinder).onPressed,
+          isNotNull,
+          reason: 'ARF Build First must stay enabled during Android release.',
+        );
+
+        await tester.ensureVisible(arfButtonFinder);
+        await tester.pump();
+        await tester.tap(arfButtonFinder);
+        await tester.pump();
+
+        expect(fakeArfRunner.calls, hasLength(1));
+        expect(fakeArfRunner.isRunning.value, isTrue);
+        expect(harness.controller.runner.isRunning.value, isTrue);
+        expect(
+          find.byKey(const Key('global-parallel-arf-pill')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('log-channel-switcher')), findsOneWidget);
+
+        // Stopping ARF kills ONLY arfRunner, leaving Android release running.
+        await harness.controller.runArfLocalIosBuildStop();
+        expect(fakeArfRunner.stopCalled, isTrue);
+        expect(harness.controller.runner.isRunning.value, isTrue);
+
+        arfGate.complete(0);
+        await tester.pump();
+
+        // Now reverse direction: while ARF is running, Release button stays enabled.
+        harness.controller.runner.isRunning.value = false;
+        harness.controller.runner.finishWorkflow(success: true);
+        fakeArfRunner.isRunning.value = true;
+        await tester.pump();
+
+        final releaseButton = find.byKey(const Key('run-release-workflow'));
+        expect(releaseButton, findsOneWidget);
+        expect(
+          tester.widget<FilledButton>(releaseButton).onPressed,
+          isNotNull,
+          reason: 'Android release must stay enabled while ARF iOS is building.',
+        );
+        fakeArfRunner.isRunning.value = false;
+        await tester.pump();
+      },
+    );
+  });
+
+  group('App Store 1-click shared P8 credentials UI', () {
+    testWidgets(
+      'shows 1-click share button on App Store card and supports dialog detach',
+      (tester) async {
+        await tester.runAsync(() async {
+          Get.reset();
+          harness.dispose();
+          harness = await _Harness.create(
+            runner: _InstantNoopCommandRunner(),
+          );
+          Get.put(await AppSettingsService().init());
+
+          final vnetripDir = await Directory(
+            p.join(harness.projectDirectory.parent.path, 'vnetrip_app'),
+          ).create(recursive: true);
+          await File(
+            p.join(vnetripDir.path, 'pubspec.yaml'),
+          ).writeAsString('name: vnetrip_app\nversion: 1.0.0+1\n');
+          await File(
+            p.join(harness.projectDirectory.path, 'pubspec.yaml'),
+          ).writeAsString('name: autobis_app\nversion: 1.0.0+1\n');
+
+          final vnetrip = AppStoreProject(
+            id: 'aps_vnetrip',
+            path: vnetripDir.path,
+            displayName: 'VNeTrip',
+            bundleId: 'vn.vnetrip.app',
+          );
+          final autobis = AppStoreProject(
+            id: 'aps_autobis',
+            path: harness.projectDirectory.path,
+            displayName: 'Autobis',
+            bundleId: 'vn.autobis.app',
+          );
+
+          await harness.controller.saveAppStoreProject(vnetrip);
+          await harness.controller.saveAppStoreCredentials(
+            project: vnetrip,
+            credentials: const AppStoreCredentials(
+              p8PrivateKey:
+                  '-----BEGIN PRIVATE KEY-----\nSHARED_KEY\n-----END PRIVATE KEY-----',
+              keyId: 'KEYVNETRIP',
+              issuerId: 'issuer-company',
+              teamId: 'TEAMCORP',
+            ),
+            saveSecurely: true,
+          );
+          await harness.controller.saveAppStoreProject(autobis);
+        });
+
+        await _pumpHome(tester, harness);
+        await tester.pumpAndSettle();
+
+        final shareBtn = find.byKey(
+          const Key('appstore-quick-share-p8-aps_autobis'),
+        );
+        expect(shareBtn, findsOneWidget);
+
+        // 1-click link Autobis -> VNeTrip.
+        await tester.ensureVisible(shareBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(shareBtn);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          harness.controller
+              .findAppStoreProjectById('aps_autobis')!
+              .sharedCredentialsProjectId,
+          'aps_vnetrip',
+        );
+        expect(find.textContaining('Dùng chung P8 với VNeTrip'), findsOneWidget);
+        expect(shareBtn, findsNothing);
+
+        // Open Key dialog -> shows shared banner & detach buttons.
+        final keyButton = find.descendant(
+          of: find.byKey(const Key('store-version-appstore-aps_autobis')),
+          matching: find.text('Key'),
+        );
+        await tester.ensureVisible(keyButton);
+        await tester.pumpAndSettle();
+        await tester.tap(keyButton);
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 30)),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('appstore-shared-credentials-banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('appstore-detach-keep-copy')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('appstore-detach-new-key')),
+          findsOneWidget,
+        );
+
+        // Detach and keep copy -> banner disappears, independent credentials kept.
+        final detachBtn = find.byKey(const Key('appstore-detach-keep-copy'));
+        await tester.ensureVisible(detachBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(detachBtn);
+        await _waitForCommandDock(
+          tester,
+          () => find
+              .byKey(const Key('appstore-shared-credentials-banner'))
+              .evaluate()
+              .isEmpty,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const Key('appstore-shared-credentials-banner')),
+          findsNothing,
+        );
+        expect(
+          harness.controller
+              .findAppStoreProjectById('aps_autobis')!
+              .usesSharedCredentials,
+          isFalse,
+        );
+      },
+    );
+  });
+
+  group('Link Git repo into Release & Setup Stores', () {
+    testWidgets(
+      'links local numbala git repo from Project Panel and opens Setup Stores wizard',
+      (tester) async {
+        late Directory numbalaDir;
+        await tester.runAsync(() async {
+          Get.reset();
+          harness.dispose();
+          harness = await _Harness.create(
+            runner: _InstantNoopCommandRunner(),
+          );
+          Get.put(await AppSettingsService().init());
+
+          numbalaDir = await Directory(
+            p.join(harness.projectDirectory.parent.path, 'numbala_sandbox'),
+          ).create(recursive: true);
+          final gitDir = await Directory(
+            p.join(numbalaDir.path, '.git'),
+          ).create();
+          await File(p.join(gitDir.path, 'config')).writeAsString('''
+[remote "origin"]
+\turl = https://github.com/escovietnam-vn/numbala_sandbox.git
+''');
+          await File(
+            p.join(numbalaDir.path, 'pubspec.yaml'),
+          ).writeAsString('name: numbala_sandbox\nversion: 1.0.0+1\n');
+          await Directory(p.join(numbalaDir.path, 'android')).create();
+          await Directory(p.join(numbalaDir.path, 'ios')).create();
+        });
+
+        await _pumpHome(tester, harness);
+        await tester.pumpAndSettle();
+
+        final linkBtn = find.byKey(const Key('project-link-git-repo'));
+        expect(linkBtn, findsOneWidget);
+        await tester.ensureVisible(linkBtn);
+        await tester.pumpAndSettle();
+        await tester.tap(linkBtn);
+        await _waitForCommandDock(
+          tester,
+          () => find
+              .byKey(const Key('link-git-repo-dialog'))
+              .evaluate()
+              .isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+
+        await tester.enterText(
+          find.byKey(const Key('link-git-repo-search')),
+          'numbala_sandbox',
+        );
+        await tester.pumpAndSettle();
+
+        final linkAction = find.byKey(
+          const Key(
+            'link-git-repo-action-github.com/escovietnam-vn/numbala_sandbox',
+          ),
+        );
+        expect(linkAction, findsOneWidget);
+        await tester.tap(linkAction);
+        await _waitForCommandDock(
+          tester,
+          () => find
+              .byKey(const Key('project-setup-start'))
+              .evaluate()
+              .isNotEmpty,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          p.normalize(harness.controller.project.value!.path),
+          p.normalize(numbalaDir.path),
+        );
+        expect(find.byKey(const Key('project-setup-chplay')), findsOneWidget);
+        expect(find.byKey(const Key('project-setup-appstore')), findsOneWidget);
+        expect(
+          find.byKey(const Key('project-setup-clone-android-cicd')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.widgetWithText(OutlinedButton, 'Bỏ qua'));
+        await tester.pumpAndSettle();
+      },
+    );
+  });
+}
+
+class _InstantNoopCommandRunner extends ReleaseRunnerService {
+  @override
+  Future<CommandRunResult> runCommandWithOutput({
+    required String workingDirectory,
+    required String statusLabel,
+    required String activePath,
+    required String executable,
+    List<String> arguments = const [],
+    List<String>? displayArguments,
+    Map<String, String> environment = const {},
+    bool clearLog = true,
+    String? projectName,
+    bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
+  }) async {
+    return const CommandRunResult(exitCode: 1, output: '');
+  }
 }
 
 Future<void> _waitForCommandDock(
@@ -4072,7 +4612,11 @@ class _Harness {
   final _FakeCiCdDoctorService cicdDoctor;
   final _FakeCiCdInstallerService cicdInstaller;
 
-  static Future<_Harness> create() async {
+  static Future<_Harness> create({
+    ReleaseRunnerService? runner,
+    ReleaseRunnerService? arfRunner,
+    Future<String?> Function()? resolveArfExecutable,
+  }) async {
     final root = await Directory.systemTemp.createTemp('arc_options_panel_');
     final projectDirectory = await Directory(
       '${root.path}${Platform.pathSeparator}release_app',
@@ -4098,7 +4642,8 @@ class _Harness {
       credentialStore: notificationCredentials,
       httpClient: _NoopNotificationHttpClient(),
     );
-    final runner = ReleaseRunnerService(notificationService: notifications);
+    final resolvedRunner =
+        runner ?? ReleaseRunnerService(notificationService: notifications);
     final telegramCredentials = TelegramCredentialStoreService(
       secureStore: secureStore,
     );
@@ -4115,7 +4660,7 @@ class _Harness {
       credentialStore: googleDriveCredentials,
     );
     final releaseApkArtifacts = ReleaseApkArtifactService(
-      buildExecutor: RunnerReleaseApkBuildExecutor(runner),
+      buildExecutor: RunnerReleaseApkBuildExecutor(resolvedRunner),
     );
     final releaseInstallerArtifacts = ReleaseInstallerArtifactService(
       buildExecutor: _NoopReleaseInstallerBuildExecutor(),
@@ -4124,7 +4669,7 @@ class _Harness {
     final remote = RemoteControlService(
       store: store,
       catalog: catalog,
-      runner: runner,
+      runner: resolvedRunner,
       connect: connect,
       credentialStore: notificationCredentials,
       mobileCredentialStore: MobileControlCredentialStoreService(
@@ -4164,19 +4709,25 @@ class _Harness {
     Get.put<GoogleDriveReleaseUploadService>(googleDriveUploads);
     Get.put<NotificationCredentialStoreService>(notificationCredentials);
     Get.put<CommandNotificationService>(notifications);
-    Get.put<ReleaseRunnerService>(runner);
+    Get.put<ReleaseRunnerService>(resolvedRunner);
     Get.put<ReleaseApkArtifactService>(releaseApkArtifacts);
     Get.put<ReleaseInstallerArtifactService>(releaseInstallerArtifacts);
     Get.put<RemoteControlService>(remote);
     Get.put<ChPlayProjectInspectorService>(chPlayInspector);
     Get.put<ChPlayCredentialStoreService>(chPlayCredentialStore);
     Get.put<ChPlayVersionCheckService>(
-      ChPlayVersionCheckService(inspector: chPlayInspector, runner: runner),
+      ChPlayVersionCheckService(
+        inspector: chPlayInspector,
+        runner: resolvedRunner,
+      ),
     );
     Get.put<AppStoreProjectInspectorService>(appStoreInspector);
     Get.put<AppStoreCredentialStoreService>(appStoreCredentialStore);
     Get.put<AppStoreVersionCheckService>(
-      AppStoreVersionCheckService(inspector: appStoreInspector, runner: runner),
+      AppStoreVersionCheckService(
+        inspector: appStoreInspector,
+        runner: resolvedRunner,
+      ),
     );
     Get.put<ResourceCatalogPasswordStoreService>(resourceCatalogPasswords);
     Get.put<ResourceCatalogCryptoService>(resourceCatalogCrypto);
@@ -4191,7 +4742,8 @@ class _Harness {
         catalog: catalog,
         androidCicdCloner: androidCicdCloner,
         androidKeystores: androidKeystores,
-        runner: runner,
+        runner: resolvedRunner,
+        arfRunner: arfRunner,
         connect: connect,
         notifications: notifications,
         geminiEnv: Get.find<GeminiEnvService>(),
@@ -4208,7 +4760,7 @@ class _Harness {
         appStoreVersionChecker: Get.find<AppStoreVersionCheckService>(),
         // These tests sit at a Mac; building elsewhere has its own test.
         iosRelease: IosReleaseWorkflowService(
-          runner: runner,
+          runner: resolvedRunner,
           credentials: appStoreCredentialStore.read,
           root: Directory('${root.path}/ios_history'),
           isMacOS: () => true,
@@ -4223,6 +4775,7 @@ class _Harness {
         resourceCatalogExcel: resourceCatalogExcel,
         cicdDoctor: cicdDoctor,
         cicdInstaller: cicdInstaller,
+        resolveArfExecutable: resolveArfExecutable ?? () async => null,
       ),
     );
 
@@ -4251,6 +4804,97 @@ class _FakeGitInspectorService extends GitInspectorService {
   Future<GitBranchOptions> readBranchOptions(String projectPath) async {
     inspectedPaths.add(projectPath);
     return options;
+  }
+}
+
+class _RecordedArfCommand {
+  const _RecordedArfCommand({
+    required this.workingDirectory,
+    required this.statusLabel,
+    required this.activePath,
+    required this.executable,
+    required this.arguments,
+  });
+
+  final String workingDirectory;
+  final String statusLabel;
+  final String activePath;
+  final String executable;
+  final List<String> arguments;
+}
+
+class _RecordingArfRunner extends ReleaseRunnerService {
+  final calls = <_RecordedArfCommand>[];
+
+  @override
+  Future<int> runCommand({
+    required String workingDirectory,
+    required String statusLabel,
+    required String activePath,
+    required String executable,
+    List<String> arguments = const [],
+    List<String>? displayArguments,
+    Map<String, String> environment = const {},
+    bool clearLog = false,
+    String? projectName,
+    bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
+  }) async {
+    calls.add(
+      _RecordedArfCommand(
+        workingDirectory: workingDirectory,
+        statusLabel: statusLabel,
+        activePath: activePath,
+        executable: executable,
+        arguments: List<String>.from(arguments),
+      ),
+    );
+    return 0;
+  }
+}
+
+class _BlockingArfRunner extends _RecordingArfRunner {
+  _BlockingArfRunner(this._gate);
+
+  final Completer<int> _gate;
+  bool stopCalled = false;
+
+  @override
+  Future<void> stop() async {
+    stopCalled = true;
+  }
+
+  @override
+  Future<int> runCommand({
+    required String workingDirectory,
+    required String statusLabel,
+    required String activePath,
+    required String executable,
+    List<String> arguments = const [],
+    List<String>? displayArguments,
+    Map<String, String> environment = const {},
+    bool clearLog = false,
+    String? projectName,
+    bool allowDuringWorkflow = false,
+    bool trackWorkflowStep = true,
+  }) async {
+    isRunning.value = true;
+    activeScriptPath.value = activePath;
+    calls.add(
+      _RecordedArfCommand(
+        workingDirectory: workingDirectory,
+        statusLabel: statusLabel,
+        activePath: activePath,
+        executable: executable,
+        arguments: List<String>.from(arguments),
+      ),
+    );
+    try {
+      return await _gate.future;
+    } finally {
+      isRunning.value = false;
+      activeScriptPath.value = '';
+    }
   }
 }
 

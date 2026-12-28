@@ -103,6 +103,7 @@ class GitWorkspaceCoordinator {
     try {
       final preflight = await backend.inspect(repoPath);
       if (preflight.remoteUrl.isNotEmpty &&
+          repo.remoteUrl.isNotEmpty &&
           !GitRepoIdentity.sameRepository(preflight.remoteUrl, repo.remoteUrl)) {
         return GitOperationOutcome(
           succeeded: false,
@@ -152,6 +153,7 @@ class GitWorkspaceCoordinator {
         status: refreshed,
         hasMergeConflict: e.hasMergeConflict || (refreshed?.hasMergeConflict ?? false),
         pushRejected: e.pushRejected,
+        branchNotMerged: e.branchNotMerged,
       );
     } catch (e) {
       final refreshed = await _safeInspect(backend, repoPath);

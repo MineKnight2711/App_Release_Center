@@ -36,6 +36,29 @@ class ReleaseErrorClassifier {
         .toList();
 
     // -----------------------------------------------------------------------
+    // STAGE 0: ARF ARCHIVE VERSION MISMATCH (PARALLEL BUMP)
+    // -----------------------------------------------------------------------
+    // Check before signing exclusions because `flutter build ipa` in ARF runs
+    // with `check: false` and may print `exportArchive No signing certificate
+    // "iOS Distribution" found` even after Runner.xcarchive succeeded.
+    final arfMismatch = _matchLines(lines, _arfArchiveMismatchPatterns);
+    if (arfMismatch.isNotEmpty) {
+      return ReleaseErrorDiagnosis(
+        category: ReleaseErrorCategory.unknownSourceOrBuild,
+        ruleId: 'arf_archive_version_mismatch',
+        fingerprint: _fingerprint('arf_archive_version_mismatch', arfMismatch),
+        title: 'Archive iOS lệch version/build so với kỳ vọng',
+        summary:
+            'File Runner.xcarchive đã được build nhưng version/build trong archive khác với version ARF đọc lúc bắt đầu (thường do pubspec.yaml vừa được luồng Android tăng song song).',
+        isExcluded: true,
+        exclusionReason:
+            'Không cần vá code: Runner.xcarchive đã được build xong — hãy mở trực tiếp trong Xcode Organizer hoặc chạy lại ARF sau khi pubspec.yaml đã chốt version.',
+        matchedLines: arfMismatch.take(6).toList(),
+        suggestedTier: 0,
+      );
+    }
+
+    // -----------------------------------------------------------------------
     // STAGE 1: EXCLUSION GUARD (ALWAYS RUNS FIRST)
     // -----------------------------------------------------------------------
     for (final rule in _exclusionRules) {
@@ -268,6 +291,10 @@ class _KnownRule {
   final ReleaseHealPlatform? platform;
 }
 
+final List<RegExp> _arfArchiveMismatchPatterns = [
+  RegExp(r'Archive sai thông tin:', caseSensitive: false),
+];
+
 final List<_ExclusionRule> _exclusionRules = [
   // ---- STORE UPLOAD PERMISSIONS (GOOGLE PLAY) ----
   _ExclusionRule(
@@ -346,8 +373,9 @@ final List<_ExclusionRule> _exclusionRules = [
       RegExp(r'upload certificate.*does not match|SHA1:.*expected.*actual', caseSensitive: false),
       RegExp(r'Keychain chưa có Apple Distribution certificate', caseSensitive: false),
       RegExp(r'Distribution certificate/private key is missing', caseSensitive: false),
-      RegExp(r'No signing certificate "(?:Apple|iPhone) Distribution" found', caseSensitive: false),
+      RegExp(r'No signing certificate "(?:Apple|iPhone|iOS) Distribution" found', caseSensitive: false),
       RegExp(r'No profiles for .* were found|Provisioning profile .* doesn.t match', caseSensitive: false),
+      RegExp(r'requires a provisioning profile with the .* features', caseSensitive: false),
       RegExp(r'Code Signing Error:', caseSensitive: false),
     ],
   ),
@@ -574,6 +602,47 @@ final List<_KnownRule> _knownRules = [
   ),
 
   // ---- FASTLANE ENVIRONMENT (TIER 1) ----
+  _KnownRule(
+    ruleId: 'ios_missing_export_compliance',
+    category: ReleaseErrorCategory.fastlaneEnvironment,
+    platform: ReleaseHealPlatform.ios,
+    title: 'iOS thiếu khai báo Export Compliance (Missing Compliance)',
+    summary:
+        'ios/Runner/Info.plist chưa khai báo ITSAppUsesNonExemptEncryption nên TestFlight giữ bản build ở trạng thái Missing Compliance. Có thể tự bổ sung ITSAppUsesNonExemptEncryption=false.',
+    suggestedTier: 1,
+    patterns: [
+      RegExp(r'Missing Compliance', caseSensitive: false),
+      RegExp(r'Thiếu Export Compliance', caseSensitive: false),
+      RegExp(r'Cần hoàn tất Export Compliance', caseSensitive: false),
+      RegExp(r'ITSAppUsesNonExemptEncryption', caseSensitive: false),
+    ],
+  ),
+  _KnownRule(
+    ruleId: 'fastlane_version_script_parse',
+    category: ReleaseErrorCategory.fastlaneEnvironment,
+    platform: ReleaseHealPlatform.android,
+    title: 'Script cập nhật version không parse được output Fastlane',
+    summary:
+        'control_ver_code.sh / control_ver_name.sh không đọc được mã version từ output Fastlane (do Fastfile kiểu cũ hoặc thiếu locale UTF-8). Có thể tự đồng bộ trực tiếp vào pubspec.yaml.',
+    suggestedTier: 1,
+    patterns: [
+      RegExp(r'Could not parse version codes', caseSensitive: false),
+      RegExp(r'Failed to retrieve version name', caseSensitive: false),
+      RegExp(r'Failed to fetch Play Store version code', caseSensitive: false),
+      RegExp(r'Failed to read local version code', caseSensitive: false),
+    ],
+  ),
+  _KnownRule(
+    ruleId: 'fastlane_locale_utf8',
+    category: ReleaseErrorCategory.fastlaneEnvironment,
+    title: 'Fastlane yêu cầu locale UTF-8 (LANG / LC_ALL)',
+    summary:
+        'Môi trường shell chạy Fastlane chưa cấu hình UTF-8 (en_US.UTF-8). Cần chạy lại với LC_ALL=en_US.UTF-8 và LANG=en_US.UTF-8.',
+    suggestedTier: 1,
+    patterns: [
+      RegExp(r'fastlane requires your locale to be set to UTF-8', caseSensitive: false),
+    ],
+  ),
   _KnownRule(
     ruleId: 'fastlane_bundler_mismatch',
     category: ReleaseErrorCategory.fastlaneEnvironment,
