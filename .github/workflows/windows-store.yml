@@ -63,10 +63,11 @@ jobs:
           ./installer/windows/build_msix.ps1 @parameters
           "store=$([bool]$storeBuild)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
       - name: Verify package contents and install a locally signed copy
-        shell: pwsh
+        shell: powershell
         run: |
           $package = Get-ChildItem build/store/*.msix | Select-Object -First 1
           if (-not $package) { throw 'MSIX package not found.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead($package.FullName)
           try {
             $entries = $archive.Entries.FullName -replace '\\', '/'
