@@ -1,0 +1,45 @@
+name: AMC Store listing captures
+
+on:
+  push:
+    branches: ['codex/amc-listing-assets-20261229']
+
+permissions:
+  contents: read
+
+jobs:
+  screenshots:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    env:
+      AMC_LISTING_CAPTURE_DIR: build/store-listing-captures
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Flutter SDK
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod 'https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json'
+          $release = $releases.releases | Where-Object {
+            $_.channel -eq 'stable' -and $_.version -eq '3.50.3' -and $_.dart_sdk_arch -eq 'x64'
+          } | Select-Object -First 1
+          if (-not $release -or -not $release.sha256) { throw 'Flutter 3.50.3 x64 was not found.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          & curl.exe --fail --location --retry 3 --output $zip "$($releases.base_url)/$($release.archive)"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $release.sha256) {
+            throw 'Flutter SDK download or checksum verification failed.'
+          }
+          New-Item -ItemType Directory -Path $sdk -Force | Out-Null
+          & tar.exe -xf $zip -C $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed.' }
+          Join-Path $sdk 'flutter/bin' >> $env:GITHUB_PATH
+      - name: Capture AMC screens using the Store build source
+        shell: pwsh
+        run: flutter test test/store_listing_capture_test.dart --reporter expanded --dart-define=AMC_WINDOWS_STORE=true
+      - name: Upload listing screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: AMC-Windows-Listing-Screenshots
+          path: build/store-listing-captures/*.png
+          if-no-files-found: error
+          retention-days: 14
