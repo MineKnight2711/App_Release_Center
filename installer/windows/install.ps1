@@ -75,6 +75,12 @@ try {
     throw 'The installer payload has no application executable.'
   }
 
+  $legacyCleanup = Join-Path $temporaryDirectory 'uninstall_remote_unlock.ps1'
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $legacyCleanup
+  if ($LASTEXITCODE -ne 0) {
+    throw "Remote unlock removal failed with exit code $LASTEXITCODE."
+  }
+
   $running = @(Get-Process -Name 'app_management_center' -ErrorAction SilentlyContinue)
   if ($running.Count -gt 0) {
     Write-InstallLog "Stopping $($running.Count) running instance(s)"

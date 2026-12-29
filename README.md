@@ -538,151 +538,17 @@ The desktop attaches scopes to the pairing it creates and the relay copies them
 onto the device; scopes a phone asks for are ignored, and a command outside its
 scopes is rejected with 403.
 
-A general control pairing grants `run` (scripts, Fastlane lanes, shell in allowed roots). The
-machine-level scopes come from Options > Điều khiển and are off by default:
+A general control pairing grants `run` (scripts and Fastlane lanes using the
+desktop's allowed project roots). The separate iOS build-host pairing grants
+only iOS build and release access to the paired Mac. The phone's control token
+is kept in secure storage.
 
-- **Cho phép tắt, khởi động lại, ngủ, khóa máy** adds the `power` scope.
-- **Cho phép điều khiển cửa sổ và ứng dụng** adds the `window` scope, limited
-  to the executables listed under Ứng dụng cho phép.
-
-Turning a switch on does not widen a phone that is already paired — re-pair it
-to change what it can do. Phones paired before scopes existed keep `run` only.
-
-The phone's control token is held in `flutter_secure_storage`. A token written
-to preferences by an older build is moved there and scrubbed on first launch.
-
-### Controlling the machine from the phone
-
-The Máy tính tab can lock, sleep, restart and shut the desktop down. These
-travel on a separate control lane that the desktop drains even while a release
-is running — locking your machine is most wanted exactly then.
-
-- Shutting down or restarting asks twice, then counts down for 15 seconds. Both
-  the phone and the desktop show a cancel button during the countdown; the
-  desktop's banner sits above everything else on screen.
-- While a release is running, a disruptive action is refused unless you pick
-  "Vẫn tắt" in the confirmation. Nothing is ever forced closed by default.
-- Restart uses `shutdown /g` rather than `/r` so Windows signs back in and
-  reopens the app. On a machine with a PIN this is what brings the agent back;
-  it depends on Automatic Restart Sign-On being enabled, so verify it on the
-  machine rather than assuming it.
-- "Ngủ" renames itself to "Ngủ đông" when `powercfg /a` says the machine has no
-  real standby state and would hibernate instead.
-- The phone shows **Đang mở**, **Đang khóa** or **Offline**. A locked machine
-  still takes every command.
-
-### Waking the machine
-
-The phone sends the Wake-on-LAN magic packet itself, because a magic packet is
-a broadcast inside your home network and does not route over the internet. So
-this only works while the phone is on the same Wi-Fi as the machine.
-
-The desktop publishes what it knows about its own wake readiness in every
-heartbeat — MAC address, subnet broadcast, adapter type, Wake on Magic Packet,
-Fast Startup, restart sign-on policy, BitLocker pre-boot PIN — because by the
-time you need any of it the machine is asleep and cannot be asked. When a wake
-attempt gets no heartbeat within 90 seconds, the phone lists what is standing
-in the way and what to do about each one.
-
-Run `installer/windows/configure_wake.ps1` once before relying on this; it
-asks for elevation itself. It turns off **Wake on Pattern Match** and leaves **Wake on Magic
-Packet** on, then reports what is set and lists any pending wake timers.
-
-Pattern match is the setting that bites: left on, the card wakes the machine
-for ordinary network traffic, and a home network broadcasts constantly — so the
-machine wakes a few seconds after every sleep. That reads as "sleep is broken",
-and it makes any wake test meaningless, because the magic packet arrives at a
-machine that is already awake. `-ReadOnly` reports without changing anything
-and needs no elevation. The elevated run also prints what is holding the
-machine awake (`powercfg -requests`), which devices may wake it, and any
-pending wake timers — a driver holding a power request produces the same
-symptom as a stray wake signal.
-
-A USB-connected phone is worth unplugging while testing, for the same reason:
-USB devices are a common wake source.
-
-**The app answers the first question itself.** While awake, the desktop listens
-on UDP 9 and 7 for magic packets aimed at its own MAC and reports the last one
-in its heartbeat, so the phone's wake panel says whether the packet can reach
-the machine at all. Tap wake with the machine on: if the panel confirms a
-packet arrived, the network path is fine and any sleep failure is the card or
-the router. Nothing is observed while asleep — the app is not running then — so
-the panel is careful to say what it does and does not prove.
-
-`watch_wake_packet.ps1` does the same from the command line, with the source
-address of every datagram. Run it while
-the machine is awake and press the phone's wake button: nothing in a sleeping
-machine is observable, so listening while awake is what separates "the packet
-never arrives" from "the sleeping card ignores it".
-
-```powershell
-powershell -ExecutionPolicy Bypass -File "$PWD\installer\windows\watch_wake_packet.ps1"
-```
-
-Both scripts here take a path, so run them from the repository root or pass the
-full path — a relative one fails from anywhere else, `C:\Windows\System32`
-included.
-
-It reports each datagram's source and whether it is a magic packet for this
-machine's MAC, and needs no elevation.
-
-**A wireless card can pass every Windows check and still never wake.** On the
-machine this was developed against, Wake on Magic Packet was Enabled, the card
-was armed, pattern match was off, the packet demonstrably reached the machine
-while awake, and the keyboard woke it from sleep — but the phone never could.
-Most laptops cut power to the Wi-Fi radio in sleep regardless of the driver
-setting, and only a firmware option keeps it alive. Look for **Wake on WLAN**
-in BIOS (HP puts it under Advanced > Built-in Device Options). Without it,
-remote wake needs the Ethernet port.
-
-**The probe needs a firewall rule; waking does not.** Windows Firewall drops
-inbound UDP to an app with no rule, so the probe reports "no packet arrived"
-for a reason that has nothing to do with the network — which is exactly how a
-debugging round gets spent on the wrong thing. Waking from sleep never touches
-the firewall: the network card acts on the magic packet while the OS is down.
-Run the script with `-AllowWakeProbe` before trusting a negative result.
-
-Four switches handle what turns up in that report:
-
-- `-FixWakeTasks` clears **Wake the computer to run this task** from every
-  scheduled task that has it. Vendor health-check tasks routinely set it, and a
-  task waking a sleeping laptop shows up as a wake with no device to blame.
-- `-IsolateWake` leaves only the network card armed to wake the machine. This
-  is the decisive test when the machine still will not stay asleep: if it
-  sleeps through with everything else disarmed, one of those devices was doing
-  it. The trade-off is that a keypress or mouse move no longer wakes the
-  machine — `powercfg -deviceenablewake "<device>"` puts one back.
-- `-AllowWakeProbe` adds an inbound rule for UDP 9 and 7 so the probe can see
-  the packets. Remove it with
-  `Remove-NetFirewallRule -DisplayName "App Management Center wake probe"`.
-- `-MaxWifiPower` stops the wireless radio entering low-power states, in both
-  the power plan and the driver. A card can only act on a magic packet while it
-  is still powered and still associated. Costs battery, and resets the adapter
-  briefly when applied.
-
-What matters is the state the machine is in, not whether it is on Wi-Fi:
-
-| From | Wi-Fi | Ethernet |
-|---|---|---|
-| Sleep or hibernate | Works if the card supports magic packets and Windows has it armed | Works |
-| Full shutdown | Almost never — the card loses power | Works with Fast Startup off and `S5WakeOnLan` on |
-
-So on a laptop, **use Sleep rather than Shut down** when you still want to wake
-it remotely. The diagnostics compute `canWakeFromSleep` and
-`canWakeFromShutdown` separately and say which one applies.
-
-Capability is read from the driver keyword `*WakeOnMagicPacket` plus
-`powercfg -devicequery wake_armed` — supporting magic packets and being allowed
-to wake the machine are different things, and `Get-NetAdapterPowerManagement`
-fails outright on some Wi-Fi cards that work fine.
-
-A setting the desktop could not read is reported as unknown, never as off — so
-the phone will not send you into a BIOS for something it never actually checked.
-
-Enable **Tự khởi động cùng Windows** in Options > Điều khiển. Without it the
-agent does not come back after a reboot, because nothing starts the app until
-someone opens it by hand — which makes remote restart a one-way trip. The
-installer adds the Startup entry and the uninstaller removes it.
+Machine power and Windows sign-in controls have been retired. On Windows
+machines where the old Remote Unlock provider was installed, remove it using
+the existing EXE uninstaller before switching to Microsoft Store. If the
+previous app is already uninstalled but its provider remains, run
+`installer/windows/uninstall_remote_unlock.ps1` on that PC. It requests
+elevation only when it finds legacy components.
 
 ### Running releases from the phone
 
@@ -936,11 +802,45 @@ Windows installer > Build/Send Installer. Installers up to Telegram's 50 MB Bot
 API document limit are uploaded directly. Larger installers are uploaded with
 the existing Google Drive connection and sent to Telegram as a Drive link.
 
+## Microsoft Store (Windows)
+
+Create and verify an **Individual** developer account, reserve the app name in
+Partner Center, and copy **Identity/Name**, **Identity/Publisher**, and
+**PublisherDisplayName** from Product identity. On an x64 Windows machine with
+Flutter, Visual Studio and the Windows SDK installed, run:
+
+```powershell
+./installer/windows/build_msix.ps1 `
+  -PackageName '<Identity/Name>' `
+  -Publisher '<Identity/Publisher>' `
+  -PublisherDisplayName '<PublisherDisplayName>' `
+  -DisplayName 'App Management Center' `
+  -PackageVersion '1.4.0.0'
+```
+
+Use the reserved display name and increase the package version for subsequent
+submissions. `build/store` contains the unsigned x64 MSIX for Partner Center.
+To validate on a clean Windows machine, sign a separate copy with a test
+certificate or install a Store test build. Test first launch, project access,
+release actions, App Guard while AMC is running, upgrade from the direct EXE,
+and uninstall. The Store package uses AMC's in-process App Guard and omits
+both the App Guard service and the retired Remote Unlock provider.
+
+The **Windows Store package** GitHub Actions workflow builds and checks an
+MSIX with a test identity on the Windows CI branch. For a submission package,
+set repository variables `AMC_WINDOWS_STORE_PACKAGE_NAME`,
+`AMC_WINDOWS_STORE_PUBLISHER`, `AMC_WINDOWS_STORE_PUBLISHER_DISPLAY_NAME`, and
+`AMC_WINDOWS_STORE_DISPLAY_NAME`, then run the workflow manually. Upload only
+the `AMC-Windows-Store` artifact to Partner Center. Complete the listing,
+privacy policy, age rating and certification notes before submission.
+[Microsoft Store MSIX readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)
+
 ## Mac App Store
 
 1. Run `flutter pub get`, `flutter build macos --release --config-only`
    and `(cd macos && pod install)`.
-2. Open `macos/Runner.xcworkspace`, select the **ReleaseStore** scheme and set
+2. Confirm the macOS app record exists in App Store Connect for
+   `vn.tommyhuyn.amc`. Open `macos/Runner.xcworkspace`, select the **ReleaseStore** scheme and set
    the Apple Developer Team for Runner. Use **Product → Clean Build Folder**,
    then **Product → Archive** and **Distribute App → App Store Connect** for
    `vn.tommyhuyn.amc`.
@@ -951,6 +851,9 @@ the existing Google Drive connection and sent to Telegram as a Drive link.
    build host that has Xcode, Flutter and Fastlane. Push the source commit to
    its origin before starting the release. Confirm the commit in AMC, start the
    build and check both live and saved logs in the release dialog.
+5. Confirm App Store Connect processed the expected version and build. Test
+   the sandboxed build before submitting, and include a usable sample project
+   and instructions for the build host in the review notes.
 
 Git inspection uses [libgit2 1.9.2](https://github.com/ibrahimcetin/libgit2/tree/52287b0914f300f916b58fec80e13d8dd8f6824f).
 The app includes its license in `libgit2-COPYING.txt`.

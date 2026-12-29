@@ -148,7 +148,7 @@ Future<void> main(List<String> args) async {
   }
   // A console App Guard service (testing) names its own pipe.
   AppGuardServiceClient.configureFromArgs(args);
-  if (args.contains('--app-guard-prompt-standalone')) {
+  if (!_windowsStoreBuild && args.contains('--app-guard-prompt-standalone')) {
     // Started by the App Guard service in this session for one frozen app.
     const holdFlag = '--app-guard-hold=';
     final hold = args
@@ -229,6 +229,8 @@ Future<void> main(List<String> args) async {
   }
 }
 
+const _windowsStoreBuild = bool.fromEnvironment('AMC_WINDOWS_STORE');
+
 /// Starts App Guard whether or not anyone is signed in to AMC: the lock is
 /// about this computer, not the AMC account.
 Future<void> _startAppGuard() async {
@@ -237,7 +239,9 @@ Future<void> _startAppGuard() async {
       platform: MethodChannelAppGuard.instance,
       // The SYSTEM service guards when it is installed; AMC falls back to
       // its in-process watcher when it is not.
-      serviceClient: Platform.isWindows ? AppGuardServiceClient() : null,
+      serviceClient: Platform.isWindows && !_windowsStoreBuild
+          ? AppGuardServiceClient()
+          : null,
     ),
     permanent: true,
   );

@@ -47,9 +47,7 @@ const Map<String, String> optionsViStrings = {
   'options.remote_roots': 'Thư mục cho phép',
   'options.remote_apps': 'Ứng dụng cho phép',
   'options.remote_permissions': 'Quyền điều khiển',
-  'options.remote_perm_power': 'Nguồn & khoá máy',
   'options.remote_perm_window': 'Cửa sổ & ứng dụng',
-  'options.remote_perm_unlock': 'Mở khóa Windows từ xa',
   'options.remote_install_unlock': 'Cài mở khóa Windows',
 
   // Auth & Lock
@@ -113,9 +111,7 @@ const Map<String, String> optionsEnStrings = {
   'options.remote_roots': 'Allowed folders',
   'options.remote_apps': 'Allowed apps',
   'options.remote_permissions': 'Control permissions',
-  'options.remote_perm_power': 'Power & lock screen',
   'options.remote_perm_window': 'Windows & apps',
-  'options.remote_perm_unlock': 'Remote Windows unlock',
   'options.remote_install_unlock': 'Install Windows unlock',
 
   // Auth & Lock

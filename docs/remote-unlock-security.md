@@ -1,5 +1,7 @@
 # Remote Windows Unlock
 
+> Historical design. The Remote Unlock provider has been retired. Use the cleanup script in the README for existing Windows installs.
+
 ## Scope
 
 Remote unlock is an optional Windows-only feature. It unlocks the currently

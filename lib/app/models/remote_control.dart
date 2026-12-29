@@ -1,14 +1,9 @@
-import 'package:app_management_center/app/models/wake_diagnostics.dart';
-import 'package:app_management_center/app/models/remote_unlock.dart';
-
 class RemoteControlSettings {
   const RemoteControlSettings({
     this.enabled = false,
     this.desktopId = 'default',
     this.allowedRoots = const [],
-    this.allowPowerControl = false,
     this.allowWindowControl = false,
-    this.allowRemoteUnlock = false,
     this.allowedApps = const [],
     this.allowIosBuild = false,
     this.allowArf = false,
@@ -21,16 +16,9 @@ class RemoteControlSettings {
   final String desktopId;
   final List<String> allowedRoots;
 
-  /// Lets a linked phone shut down, restart, sleep, lock or sign out of this
-  /// machine. Off unless the person sitting at the desktop turns it on.
-  final bool allowPowerControl;
-
   /// Lets a linked phone list windows and focus, minimise or close them, and
   /// launch entries from [allowedApps]. Off by default for the same reason.
   final bool allowWindowControl;
-
-  /// Allows a separately-scoped, end-to-end encrypted unlock request.
-  final bool allowRemoteUnlock;
 
   /// Executables a phone may launch, by full path. A phone never sends a path
   /// of its own; it sends a key that the desktop resolves against this list.
@@ -48,9 +36,7 @@ class RemoteControlSettings {
     bool? enabled,
     String? desktopId,
     List<String>? allowedRoots,
-    bool? allowPowerControl,
     bool? allowWindowControl,
-    bool? allowRemoteUnlock,
     List<String>? allowedApps,
     bool? allowIosBuild,
     bool? allowArf,
@@ -62,9 +48,7 @@ class RemoteControlSettings {
       enabled: enabled ?? this.enabled,
       desktopId: desktopId ?? this.desktopId,
       allowedRoots: allowedRoots ?? this.allowedRoots,
-      allowPowerControl: allowPowerControl ?? this.allowPowerControl,
       allowWindowControl: allowWindowControl ?? this.allowWindowControl,
-      allowRemoteUnlock: allowRemoteUnlock ?? this.allowRemoteUnlock,
       allowedApps: allowedApps ?? this.allowedApps,
       allowIosBuild: allowIosBuild ?? this.allowIosBuild,
       allowArf: allowArf ?? this.allowArf,
@@ -79,9 +63,7 @@ class RemoteControlSettings {
       'enabled': enabled,
       'desktopId': desktopId,
       'allowedRoots': allowedRoots,
-      'allowPowerControl': allowPowerControl,
       'allowWindowControl': allowWindowControl,
-      'allowRemoteUnlock': allowRemoteUnlock,
       'allowedApps': allowedApps,
       'allowIosBuild': allowIosBuild,
       'allowArf': allowArf,
@@ -99,9 +81,7 @@ class RemoteControlSettings {
           : _string(json['desktopId']),
       allowedRoots: _stringList(json['allowedRoots']),
       // Absent in settings saved before these gates existed: stay closed.
-      allowPowerControl: json['allowPowerControl'] == true,
       allowWindowControl: json['allowWindowControl'] == true,
-      allowRemoteUnlock: json['allowRemoteUnlock'] == true,
       allowedApps: _stringList(json['allowedApps']),
       allowIosBuild: json['allowIosBuild'] == true,
       allowArf: json['allowArf'] == true,
@@ -252,14 +232,7 @@ class RemoteDesktopState {
     required this.status,
     required this.logLines,
     this.yesNoPrompt,
-    this.sessionLocked = false,
-    this.powerControlEnabled = false,
     this.windowControlEnabled = false,
-    this.sleepFallsBackToHibernate = false,
-    this.sleepSupported = false,
-    this.hibernateSupported = false,
-    this.remoteUnlock = const RemoteUnlockState(),
-    this.wake = const WakeDiagnostics(),
     this.buildStamp,
     this.appGuard = const {},
   });
@@ -273,31 +246,7 @@ class RemoteDesktopState {
   final String status;
   final List<String> logLines;
   final String? yesNoPrompt;
-
-  /// Sitting at the lock screen. Still online and still takes commands — the
-  /// phone must not present this as if the machine were unreachable.
-  final bool sessionLocked;
-
-  /// Whether the desktop will accept power commands at all. Mirrors the switch
-  /// in Options, so the phone can grey buttons out instead of failing later.
-  final bool powerControlEnabled;
   final bool windowControlEnabled;
-
-  /// Asking this machine to sleep would hibernate it instead.
-  final bool sleepFallsBackToHibernate;
-
-  /// Whether Windows advertises an S3 or Modern Standby sleep state.
-  final bool sleepSupported;
-
-  /// Whether Windows advertises the S4 hibernation state.
-  final bool hibernateSupported;
-
-  /// Public key and one-time challenge advertised only while locked.
-  final RemoteUnlockState remoteUnlock;
-
-  /// What the machine last said about being woken. Survives the machine going
-  /// offline, which is the only time it is of any use.
-  final WakeDiagnostics wake;
 
   /// When the desktop build it is running was produced. A copy older than the
   /// phone's expectations explains missing behaviour that otherwise looks like
@@ -313,9 +262,6 @@ class RemoteDesktopState {
     final state = json['state'] is Map<String, Object?>
         ? json['state']! as Map<String, Object?>
         : <String, Object?>{};
-    final sleepSupport = state['sleepSupport'] is Map
-        ? Map<String, Object?>.from(state['sleepSupport']! as Map)
-        : const <String, Object?>{};
     return RemoteDesktopState(
       appGuard: state['appGuard'] is Map
           ? Map<String, Object?>.from(state['appGuard']! as Map)
@@ -323,25 +269,7 @@ class RemoteDesktopState {
       buildStamp: DateTime.tryParse(
         state['buildStamp']?.toString() ?? '',
       )?.toLocal(),
-      wake: state['wake'] is Map
-          ? WakeDiagnostics.fromJson(
-              Map<String, Object?>.from(state['wake']! as Map),
-            )
-          : const WakeDiagnostics(),
-      remoteUnlock: state['remoteUnlock'] is Map
-          ? RemoteUnlockState.fromJson(
-              Map<String, Object?>.from(state['remoteUnlock']! as Map),
-            )
-          : const RemoteUnlockState(),
-      sessionLocked: state['sessionLocked'] == true,
-      powerControlEnabled: state['powerControlEnabled'] == true,
       windowControlEnabled: state['windowControlEnabled'] == true,
-      sleepFallsBackToHibernate:
-          sleepSupport['sleepFallsBackToHibernate'] == true,
-      sleepSupported:
-          sleepSupport['standby'] == true ||
-          sleepSupport['modernStandby'] == true,
-      hibernateSupported: sleepSupport['hibernate'] == true,
       desktopId: _string(json['desktopId']),
       displayName: _string(json['displayName']).isEmpty
           ? 'Desktop'

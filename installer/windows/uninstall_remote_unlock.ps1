@@ -8,6 +8,18 @@ function Test-Administrator {
   return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+$providerId = '{7C74A62C-784B-4D6A-B84E-57EE71A46F39}'
+$providerKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$providerId"
+$classKey = "Registry::HKEY_CLASSES_ROOT\CLSID\$providerId"
+$dataDirectory = Join-Path $env:ProgramData 'App Management Center\Remote Unlock'
+$programDirectory = Join-Path $env:ProgramFiles 'App Management Center\Remote Unlock'
+if (-not (Test-Path -LiteralPath $providerKey) -and
+    -not (Test-Path -LiteralPath $classKey) -and
+    -not (Test-Path -LiteralPath $dataDirectory) -and
+    -not (Test-Path -LiteralPath $programDirectory)) {
+  exit 0
+}
+
 if (-not (Test-Administrator)) {
   $arguments = @(
     '-NoProfile'
@@ -24,13 +36,9 @@ if (-not (Test-Administrator)) {
   exit $process.ExitCode
 }
 
-$providerId = '{7C74A62C-784B-4D6A-B84E-57EE71A46F39}'
-$providerKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\$providerId"
-$classKey = "Registry::HKEY_CLASSES_ROOT\CLSID\$providerId"
 Remove-Item -LiteralPath $providerKey -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $classKey -Recurse -Force -ErrorAction SilentlyContinue
 
-$dataDirectory = Join-Path $env:ProgramData 'App Management Center\Remote Unlock'
 $configFile = Join-Path $dataDirectory 'config.txt'
 if (Test-Path -LiteralPath $configFile) {
   $thumbprint = (Get-Content -LiteralPath $configFile -Raw).Trim()
@@ -40,9 +48,13 @@ if (Test-Path -LiteralPath $configFile) {
 }
 Remove-Item -LiteralPath $dataDirectory -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item `
-  -LiteralPath (Join-Path $env:ProgramFiles 'App Management Center\Remote Unlock') `
+  -LiteralPath $programDirectory `
   -Recurse `
   -Force `
   -ErrorAction SilentlyContinue
+
+if ((Test-Path -LiteralPath $providerKey) -or (Test-Path -LiteralPath $classKey)) {
+  throw 'AMC Remote Unlock is still registered. Retry removal as an administrator.'
+}
 
 Write-Host 'AMC Remote Unlock removed. The standard Windows sign-in providers were not changed.'
