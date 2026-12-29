@@ -58,6 +58,14 @@ void main() {
       const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
       (_) async => null,
     );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('amc/background'),
+      (_) async => null,
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      PlanStudioRuntime.channel,
+      (_) async => null,
+    );
     final key = GlobalKey();
     final initialized = await tester.runAsync(() async {
       final iconLoader = FontLoader('MaterialIcons')
@@ -160,8 +168,9 @@ void main() {
       expect(saved, true);
     }
 
-    await tester.runAsync(() async {
-      final repo = (await PlanStudioRuntime.open()).repository;
+    final runtime = await tester.runAsync(() async {
+      final planStudio = await PlanStudioRuntime.open();
+      final repo = planStudio.repository;
       final current = await repo.ensureProject(project.path);
       final items = [
         ('Customer onboarding refresh', WorkStatus.backlog, 'Design'),
@@ -192,12 +201,15 @@ void main() {
           ),
         );
       }
+      await planStudio.start(onOpen: (_) {}, theme: () => 'console');
+      return planStudio;
     });
     shell.openTool('planStudio', planProject: project.path);
     await tester.pump();
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(seconds: 1)),
     );
+    expect(find.text('Nhắc hẹn chưa khởi động.'), findsNothing);
     await screenshot('01-plan-studio');
     shell.showWorkspace(ShellWorkspace.projects);
     await tester.pump(const Duration(milliseconds: 300));
@@ -222,5 +234,9 @@ void main() {
     await screenshot('04-api-tool');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+    await tester.runAsync(() async {
+      runtime!.dispose();
+      await runtime.repository.close();
+    });
   });
 }
