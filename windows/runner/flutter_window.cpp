@@ -671,9 +671,7 @@ bool FlutterWindow::OnCreate() {
     windows_->SetMethodCallHandler([this](const auto& call, auto result) {
       const auto& method = call.method_name();
       // Fixed scripts beside the exe; Dart never passes a path.
-      if (method == "installRemoteUnlock") {
-        RunElevatedScript(L"install_remote_unlock.ps1", L"", false, std::move(result));
-      } else if (method == "installAppGuard") {
+      if (method == "installAppGuard") {
         RunElevatedScript(L"install_app_guard.ps1", L"", true, std::move(result));
       } else if (method == "uninstallAppGuard") {
         RunElevatedScript(L"uninstall_app_guard.ps1", L"", true, std::move(result));

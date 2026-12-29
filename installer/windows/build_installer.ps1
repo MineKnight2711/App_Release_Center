@@ -25,11 +25,9 @@ function Assert-PayloadArchive {
 
   $requiredEntries = @(
     'app_management_center.exe',
-    'amc_remote_unlock_provider.dll',
     'amc_app_guard_plugin.dll',
     'amc_app_guard_service.exe',
     'flutter_windows.dll',
-    'install_remote_unlock.ps1',
     'uninstall_remote_unlock.ps1',
     'install_app_guard.ps1',
     'uninstall_app_guard.ps1',
@@ -112,16 +110,15 @@ if (Test-Path -LiteralPath $payloadDirectory) {
 New-Item -ItemType Directory -Path $stageDirectory -Force | Out-Null
 New-Item -ItemType Directory -Path $payloadDirectory -Force | Out-Null
 
-Get-ChildItem -LiteralPath $releaseDirectory -Force | ForEach-Object {
+$retiredPayloadFiles = @('amc_remote_unlock_provider.dll', 'install_remote_unlock.ps1')
+Get-ChildItem -LiteralPath $releaseDirectory -Force |
+  Where-Object { $_.Name -notin $retiredPayloadFiles } |
+  ForEach-Object {
   Copy-Item -LiteralPath $_.FullName -Destination $payloadDirectory -Recurse -Force
 }
 Copy-Item `
   -LiteralPath (Join-Path $PSScriptRoot 'uninstall.ps1') `
   -Destination (Join-Path $payloadDirectory 'uninstall.ps1') `
-  -Force
-Copy-Item `
-  -LiteralPath (Join-Path $PSScriptRoot 'install_remote_unlock.ps1') `
-  -Destination (Join-Path $payloadDirectory 'install_remote_unlock.ps1') `
   -Force
 Copy-Item `
   -LiteralPath (Join-Path $PSScriptRoot 'uninstall_remote_unlock.ps1') `

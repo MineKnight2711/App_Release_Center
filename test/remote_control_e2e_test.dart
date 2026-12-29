@@ -10,7 +10,6 @@ import 'package:app_management_center/app/data/release_center_connect.dart';
 import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
 import 'package:app_management_center/app/services/ch_play_credential_store_service.dart';
-import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/mobile_control_credential_store_service.dart';
 import 'package:app_management_center/app/services/notification_credential_store_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
@@ -18,8 +17,6 @@ import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/services/remote_release_handler.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
-import 'package:app_management_center/app/services/wake_diagnostics_service.dart';
-import 'package:app_management_center/app/services/windows_auto_start_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
@@ -122,134 +119,70 @@ void main() {
     skip: skipReason,
   );
 
-  test('a phone shuts down a desktop end to end', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
-
-    await harness.desktop.setAllowPowerControl(true);
-    await harness.desktop.setEnabled(true);
-    await harness.waitForDesktopOnline();
-
-    // The phone only ever sees the desktop through the relay.
-    await harness.phone.refreshMobileDesktopState();
-    final state = harness.phone.desktopState.value;
-    expect(state, isNotNull);
-    expect(state!.online, isTrue);
-    expect(
-      state.powerControlEnabled,
-      isTrue,
-      reason: 'the desktop should advertise that it accepts power commands',
+  test('a legacy phone cannot run retired machine commands', () async {
+    final harness = await _Harness.create(
+      relay!,
+      scopes: ['run', 'power', 'unlock'],
     );
-
-    final queued = await harness.phone.enqueuePowerCommand(
-      desktopId: state.desktopId,
-      action: MachinePowerAction.shutdown,
-      delaySeconds: 30,
-    );
-    expect(queued.status, 'queued');
-
-    final finished = await harness.waitForCommand(
-      queued.commandId,
-      'completed',
-    );
-    expect(finished['exitCode'], 0);
-
-    expect(harness.processes.calls, hasLength(1));
-    expect(harness.processes.calls.single.executable, 'shutdown.exe');
-    expect(harness.processes.calls.single.arguments, ['/s', '/t', '30']);
-    expect(harness.desktop.pendingPowerCommand.value, isNotNull);
+    final token = harness.phone.mobileSettings.value.deviceControlToken;
+    for (final type in ['power', 'unlock']) {
+      final response = await http.post(
+        Uri.parse('${relay!.baseUrl}/mobile/commands'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({
+          'type': type,
+          'targetDesktopId': harness.desktopId,
+          'payload': {'action': 'lock', 'envelope': 'test'},
+        }),
+      );
+      expect(response.statusCode, 400, reason: type);
+    }
   }, skip: skipReason);
 
-  test('a power command runs while a release holds the runner', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
+  test(
+    'a queued machine action cannot reach a desktop after retirement',
+    () async {
+      final host = relay!;
+      final harness = await _Harness.create(host, scopes: ['run']);
+      final device = harness.phone.mobileSettings.value;
+      const id = 'legacy-unlock-for-retirement-test';
+      const createdAt = '2026-09-21T00:00:00.000Z';
+      final document = jsonEncode({
+        'commandId': id,
+        'type': 'unlock',
+        'lane': 'control',
+        'status': 'queued',
+        'createdByDeviceId': device.deviceId,
+        'targetDesktopId': harness.desktopId,
+        'createdAt': createdAt,
+        'payload': {'envelope': 'legacy-test-data'},
+      });
+      String quote(String value) => "'${value.replaceAll("'", "''")}'";
+      await host.executeLocalSql('''
+      INSERT INTO remote_commands (command_id, status, lane, target_desktop_id, created_at, doc)
+      VALUES ('$id', 'queued', 'control', ${quote(harness.desktopId)}, '$createdAt', ${quote(document)});
+    ''');
 
-    await harness.desktop.setAllowPowerControl(true);
-    await harness.desktop.setEnabled(true);
-    await harness.waitForDesktopOnline();
-
-    // This is the case the release lane deliberately refuses to serve.
-    harness.runner.isRunning.value = true;
-    addTearDown(() => harness.runner.isRunning.value = false);
-
-    await harness.phone.refreshMobileDesktopState();
-    final queued = await harness.phone.enqueuePowerCommand(
-      desktopId: harness.phone.desktopState.value!.desktopId,
-      action: MachinePowerAction.lock,
-    );
-
-    await harness.waitForCommand(queued.commandId, 'completed');
-
-    expect(harness.processes.calls.single.executable, 'rundll32.exe');
-    expect(harness.processes.calls.single.arguments, [
-      'user32.dll,LockWorkStation',
-    ]);
-  }, skip: skipReason);
-
-  test('a shutdown during a release is refused, not obeyed', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
-
-    await harness.desktop.setAllowPowerControl(true);
-    await harness.desktop.setEnabled(true);
-    await harness.waitForDesktopOnline();
-
-    harness.runner.isRunning.value = true;
-    harness.runner.status.value = 'Đang build Demo';
-    addTearDown(() => harness.runner.isRunning.value = false);
-
-    await harness.phone.refreshMobileDesktopState();
-    final queued = await harness.phone.enqueuePowerCommand(
-      desktopId: harness.phone.desktopState.value!.desktopId,
-      action: MachinePowerAction.shutdown,
-    );
-
-    final finished = await harness.waitForCommand(queued.commandId, 'failed');
-
-    expect('${finished['error']}', contains('Đang chạy'));
-    expect(
-      harness.processes.calls,
-      isEmpty,
-      reason: 'nothing should have been run',
-    );
-  }, skip: skipReason);
-
-  test('the desktop refuses power commands while the gate is closed', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
-
-    // Note the gate is left off here; the relay still lets it through because
-    // the device has the scope, and the desktop is the second line of defence.
-    await harness.desktop.setEnabled(true);
-    await harness.waitForDesktopOnline();
-
-    await harness.phone.refreshMobileDesktopState();
-    expect(harness.phone.desktopState.value!.powerControlEnabled, isFalse);
-
-    final queued = await harness.phone.enqueuePowerCommand(
-      desktopId: harness.phone.desktopState.value!.desktopId,
-      action: MachinePowerAction.lock,
-    );
-
-    final finished = await harness.waitForCommand(queued.commandId, 'failed');
-
-    expect('${finished['error']}', contains('chưa bật quyền'));
-    expect(harness.processes.calls, isEmpty);
-  }, skip: skipReason);
-
-  test('a phone without the power scope is stopped at the relay', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run']);
-
-    await expectLater(
-      harness.phone.enqueuePowerCommand(
-        desktopId: 'default',
-        action: MachinePowerAction.lock,
-      ),
-      throwsA(
-        isA<RemoteControlException>().having(
-          (error) => error.message,
-          'message',
-          contains('not allowed'),
-        ),
-      ),
-    );
-  }, skip: skipReason);
+      final queued = await _getJson(
+        '${host.baseUrl}/desktop/control-commands?desktopId=${harness.desktopId}&waitMs=0',
+        host.desktopToken,
+      );
+      expect(queued['commands'], isEmpty);
+      final claim = await http.post(
+        Uri.parse('${host.baseUrl}/desktop/commands/$id/claim'),
+        headers: host.desktopHeaders,
+        body: jsonEncode({'desktopId': harness.desktopId}),
+      );
+      expect(claim.statusCode, 409);
+      final command = await harness.phone.fetchMobileCommand(id);
+      expect(command.status, 'canceled');
+      expect(command.payload, isEmpty);
+    },
+    skip: skipReason,
+  );
 
   test('a phone runs a desktop release step and watches it land', () async {
     final harness = await _Harness.create(relay!, scopes: ['run']);
@@ -310,25 +243,6 @@ void main() {
     expect(releases.canceled, ['android']);
     expect(stopped['status'], 'canceled');
   }, skip: skipReason);
-
-  test('the heartbeat carries wake diagnostics to the phone', () async {
-    final harness = await _Harness.create(relay!, scopes: ['run', 'power']);
-
-    await harness.desktop.setEnabled(true);
-    await harness.waitForDesktopOnline();
-    await harness.phone.refreshMobileDesktopState();
-
-    final wake = harness.phone.desktopState.value!.wake;
-    expect(wake.macAddress, '84:9E:56:EA:B7:F1');
-    expect(wake.broadcastAddress, '192.168.1.255');
-    expect(wake.wirelessAdapter, isTrue);
-    expect(wake.fastStartupEnabled, isTrue);
-    expect(
-      wake.wakeOnMagicPacket,
-      isNull,
-      reason: 'unreadable must stay unreadable across the wire',
-    );
-  }, skip: skipReason);
 }
 
 class _Harness {
@@ -336,7 +250,6 @@ class _Harness {
     required this.desktop,
     required this.phone,
     required this.runner,
-    required this.processes,
     required this.relay,
     required this.desktopId,
   });
@@ -344,7 +257,6 @@ class _Harness {
   final RemoteControlService desktop;
   final RemoteControlService phone;
   final ReleaseRunnerService runner;
-  final _FakeProcesses processes;
   final RelayProcess relay;
   final String desktopId;
 
@@ -377,7 +289,6 @@ class _Harness {
     );
     await desktopCredentials.saveApiToken(relay.desktopToken);
 
-    final processes = _FakeProcesses();
     final runner = ReleaseRunnerService();
 
     ArfHost? host;
@@ -447,12 +358,6 @@ class _Harness {
       mobileCredentialStore: MobileControlCredentialStoreService(
         secureStore: _MemorySecureKeyValueStore(),
       ),
-      power: _WindowsPower(processRunner: processes.run),
-      wakeDiagnostics: _WindowsWake(processRunner: processes.runDiagnostics),
-      autoStart: WindowsAutoStartService(
-        startupDirectory: Directory.systemTemp.path,
-        executablePath: Platform.resolvedExecutable,
-      ),
     ).init();
 
     // Pair a phone the way the desktop's Options screen does.
@@ -486,7 +391,6 @@ class _Harness {
       desktop: desktop,
       phone: phone,
       runner: runner,
-      processes: processes,
       relay: relay,
       desktopId: desktopId,
     );
@@ -573,68 +477,6 @@ Future<Map<String, Object?>> _getJson(String url, String token) async {
     );
   }
   return Map<String, Object?>.from(jsonDecode(response.body) as Map);
-}
-
-// Exercise the Windows command contract with fake processes on every host.
-class _WindowsPower extends MachinePowerService {
-  _WindowsPower({required super.processRunner});
-  @override
-  bool get isSupported => true;
-}
-
-class _WindowsWake extends WakeDiagnosticsService {
-  _WindowsWake({required super.processRunner});
-  @override
-  bool get isSupported => true;
-}
-
-class _FakeProcesses {
-  /// Power actions only. The agent also probes the machine on every
-  /// heartbeat, and recording those would drown out what the phone asked for.
-  final calls = <({String executable, List<String> arguments})>[];
-
-  Future<ProcessResult> run(String executable, List<String> arguments) async {
-    final probe = _probeAnswer(executable, arguments);
-    if (probe != null) return probe;
-
-    calls.add((executable: executable, arguments: arguments));
-    return ProcessResult(1, 0, '', '');
-  }
-
-  ProcessResult? _probeAnswer(String executable, List<String> arguments) {
-    if (executable == 'tasklist.exe') {
-      return ProcessResult(1, 0, 'INFO: No tasks are running.', '');
-    }
-    if (executable == 'powercfg.exe' && arguments.contains('/a')) {
-      return ProcessResult(
-        1,
-        0,
-        'The following sleep states are available on this system:\n'
-            '    Standby (S3)\n    Hibernate\n',
-        '',
-      );
-    }
-    return null;
-  }
-
-  /// Answers the diagnostics and lock-state probes without recording them, so
-  /// assertions about `calls` stay about power actions alone.
-  ///
-  /// The JSON is output captured from a real Windows machine.
-  Future<ProcessResult> runDiagnostics(
-    String executable,
-    List<String> arguments,
-  ) async {
-    return ProcessResult(
-      1,
-      0,
-      '{"adapterName":"Wi-Fi","physicalMediaType":"Native 802.11",'
-          '"mac":"84-9E-56-EA-B7-F1","ipv4":"192.168.1.225",'
-          '"prefixLength":24,"wakeOnMagicPacket":null,'
-          '"hiberbootEnabled":1,"disableArso":null,"bitlockerPin":null}',
-      '',
-    );
-  }
 }
 
 class _MemorySecureKeyValueStore implements SecureKeyValueStore {

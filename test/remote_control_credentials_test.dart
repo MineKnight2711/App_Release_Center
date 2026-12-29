@@ -235,18 +235,12 @@ void main() {
       final harness = await _buildHarness();
       await harness.service.init();
 
-      expect(harness.service.settings.value.allowPowerControl, isFalse);
       expect(harness.service.settings.value.allowWindowControl, isFalse);
-      expect(harness.service.settings.value.allowRemoteUnlock, isFalse);
 
-      await harness.service.setAllowPowerControl(true);
       await harness.service.setAllowWindowControl(true);
-      await harness.service.setAllowRemoteUnlock(true);
 
       final reloaded = harness.store.remoteControlSettings;
-      expect(reloaded.allowPowerControl, isTrue);
       expect(reloaded.allowWindowControl, isTrue);
-      expect(reloaded.allowRemoteUnlock, isTrue);
     });
 
     test('stay closed for settings written before the gates existed', () async {
@@ -263,10 +257,33 @@ void main() {
       await harness.service.init();
 
       expect(harness.service.settings.value.enabled, isTrue);
-      expect(harness.service.settings.value.allowPowerControl, isFalse);
       expect(harness.service.settings.value.allowWindowControl, isFalse);
-      expect(harness.service.settings.value.allowRemoteUnlock, isFalse);
     });
+
+    test(
+      'retired machine permissions are ignored in existing preferences',
+      () async {
+        final harness = await _buildHarness(
+          preferences: {
+            'remote_control_settings': jsonEncode({
+              'allowPowerControl': true,
+              'allowRemoteUnlock': true,
+              'allowIosBuild': true,
+            }),
+          },
+        );
+        await harness.service.init();
+
+        final settings = harness.service.settings.value.toJson();
+        expect(settings.containsKey('allowPowerControl'), isFalse);
+        expect(settings.containsKey('allowRemoteUnlock'), isFalse);
+        expect(settings['allowIosBuild'], isTrue);
+        final stored = (await SharedPreferences.getInstance()).getString(
+          'remote_control_settings',
+        );
+        expect(jsonDecode(stored!), {'allowIosBuild': true});
+      },
+    );
 
     test('allowed apps are trimmed and de-duplicated', () async {
       final harness = await _buildHarness();

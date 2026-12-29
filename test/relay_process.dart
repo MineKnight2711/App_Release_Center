@@ -106,6 +106,29 @@ class RelayProcess {
     return relay;
   }
 
+  Future<void> executeLocalSql(String sql) async {
+    final result = await Process.run(
+      _wranglerBinary,
+      [
+        'd1',
+        'execute',
+        'amc-relay',
+        '--local',
+        '--persist-to',
+        stateDirectory.path,
+        '--command',
+        sql,
+      ],
+      workingDirectory: _projectDirectory,
+      runInShell: Platform.isWindows,
+    );
+    if (result.exitCode != 0) {
+      throw StateError(
+        'Could not seed the local D1 database: ${result.stderr}',
+      );
+    }
+  }
+
   Future<void> _waitUntilListening() async {
     // Wrangler has a workerd runtime to boot, so this is slower than a bare
     // Node process and the window has to allow for it.

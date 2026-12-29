@@ -10,12 +10,10 @@ import 'package:app_management_center/app/models/release_fastlane_lane.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
-import 'package:app_management_center/app/models/wake_diagnostics.dart';
 import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
 import 'package:app_management_center/app/services/app_build_stamp.dart';
 import 'package:app_management_center/app/services/ios_build_host_service.dart';
 import 'package:app_management_center/app/services/mac_store_repository_access.dart';
-import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/mobile_control_credential_store_service.dart';
 import 'package:app_management_center/app/services/notification_credential_store_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
@@ -25,11 +23,7 @@ import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:app_management_center/app/services/remote_app_guard_handler.dart';
 import 'package:app_management_center/app/services/remote_command_publisher.dart';
-import 'package:app_management_center/app/services/remote_unlock_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
-import 'package:app_management_center/app/services/wake_diagnostics_service.dart';
-import 'package:app_management_center/app/services/wake_probe_listener.dart';
-import 'package:app_management_center/app/services/windows_auto_start_service.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
@@ -46,11 +40,6 @@ class RemoteControlService extends GetxService {
     required ReleaseCenterConnect connect,
     required NotificationCredentialStoreService credentialStore,
     required MobileControlCredentialStoreService mobileCredentialStore,
-    MachinePowerService? power,
-    WakeDiagnosticsService? wakeDiagnostics,
-    WindowsAutoStartService? autoStart,
-    RemoteUnlockService? remoteUnlock,
-    WakeProbeListener? wakeProbe,
     IosBuildHostService? iosBuildHost,
     ReleaseAutoHealerService? releaseHealer,
     ReleasePushDevice? releasePushDevice,
@@ -61,11 +50,6 @@ class RemoteControlService extends GetxService {
        _connect = connect,
        _credentialStore = credentialStore,
        _mobileCredentialStore = mobileCredentialStore,
-       _power = power ?? MachinePowerService(),
-       _wakeDiagnostics = wakeDiagnostics ?? WakeDiagnosticsService(),
-       _autoStart = autoStart ?? WindowsAutoStartService(),
-       _remoteUnlock = remoteUnlock ?? RemoteUnlockService(),
-       _wakeProbe = wakeProbe ?? WakeProbeListener(),
        iosBuildHost =
            iosBuildHost ??
            IosBuildHostService(runner: runner, autoHealer: releaseHealer),
@@ -87,11 +71,6 @@ class RemoteControlService extends GetxService {
   final ReleaseCenterConnect _connect;
   final NotificationCredentialStoreService _credentialStore;
   final MobileControlCredentialStoreService _mobileCredentialStore;
-  final MachinePowerService _power;
-  final WakeDiagnosticsService _wakeDiagnostics;
-  final WindowsAutoStartService _autoStart;
-  final RemoteUnlockService _remoteUnlock;
-  final WakeProbeListener _wakeProbe;
 
   /// Runs iOS steps a paired desktop sends to this Mac.
   final IosBuildHostService iosBuildHost;
@@ -121,27 +100,10 @@ class RemoteControlService extends GetxService {
 
   /// A shutdown or restart the machine is counting down to, so the desktop can
   /// offer a cancel button to whoever is sitting in front of it.
-  final pendingPowerCommand = Rxn<PendingPowerCommand>();
 
   Timer? _heartbeatTimer;
   bool _isPollingDesktop = false;
   bool _isPollingControl = false;
-  MachineSleepSupport? _sleepSupport;
-  WakeDiagnostics? _wake;
-  DateTime? _wakeReadAt;
-
-  /// How long a wake-readiness reading stays good for.
-  ///
-  /// Long enough that the heartbeat is not spawning PowerShell every few
-  /// seconds, short enough that swapping Wi-Fi for a cable is picked up
-  /// without restarting the app.
-  static const _wakeCacheFor = Duration(minutes: 5);
-
-  bool get _isWakeCacheStale {
-    final readAt = _wakeReadAt;
-    return readAt == null || DateTime.now().difference(readAt) > _wakeCacheFor;
-  }
-
   bool _isExecutingRemoteCommand = false;
   String? _activeDesktopCommandId;
   String? _activeDesktopCommandType;
@@ -258,7 +220,6 @@ class RemoteControlService extends GetxService {
   @override
   void onClose() {
     arf.stop();
-    unawaited(_wakeProbe.stop());
     _heartbeatTimer?.cancel();
     _inputTimer?.cancel();
     _publishTimer?.cancel();
@@ -316,20 +277,8 @@ class RemoteControlService extends GetxService {
     }
   }
 
-  Future<void> setAllowPowerControl(bool allowed) async {
-    final updated = settings.value.copyWith(allowPowerControl: allowed);
-    await _store.saveRemoteControlSettings(updated);
-    settings.value = updated;
-  }
-
   Future<void> setAllowWindowControl(bool allowed) async {
     final updated = settings.value.copyWith(allowWindowControl: allowed);
-    await _store.saveRemoteControlSettings(updated);
-    settings.value = updated;
-  }
-
-  Future<void> setAllowRemoteUnlock(bool allowed) async {
-    final updated = settings.value.copyWith(allowRemoteUnlock: allowed);
     await _store.saveRemoteControlSettings(updated);
     settings.value = updated;
   }
@@ -347,11 +296,6 @@ class RemoteControlService extends GetxService {
     await _store.saveRemoteControlSettings(updated);
     settings.value = updated;
     if (updated.enabled) await _sendHeartbeat();
-  }
-
-  Future<void> installRemoteUnlockProvider() async {
-    await _remoteUnlock.launchInstaller();
-    agentStatus.value = 'Đã cài Credential Provider mở khóa Windows.';
   }
 
   Future<void> saveAllowedApps(List<String> apps) async {
@@ -626,39 +570,6 @@ class RemoteControlService extends GetxService {
     return _enqueueMobileCommand({
       'type': 'fastlane',
       'payload': {'projectPath': project.path, 'laneKey': lane.key},
-    });
-  }
-
-  /// Queues a power command for [desktopId].
-  ///
-  /// The desktop is named explicitly because the relay refuses a power command
-  /// that does not say which machine it is for — there is no sane default for
-  /// "shut down whichever one answered first".
-  Future<RemoteCommand> enqueuePowerCommand({
-    required String desktopId,
-    required MachinePowerAction action,
-    int delaySeconds = 0,
-    bool force = false,
-  }) {
-    return _enqueueMobileCommand({
-      'type': 'power',
-      'targetDesktopId': desktopId,
-      'payload': {
-        'action': action.name,
-        'delaySeconds': delaySeconds,
-        'force': force,
-      },
-    });
-  }
-
-  Future<RemoteCommand> enqueueUnlockCommand({
-    required String desktopId,
-    required String encryptedEnvelope,
-  }) {
-    return _enqueueMobileCommand({
-      'type': 'unlock',
-      'targetDesktopId': desktopId,
-      'payload': {'envelope': encryptedEnvelope},
     });
   }
 
@@ -1153,10 +1064,6 @@ class RemoteControlService extends GetxService {
 
   Future<List<String>> _executeControlCommand(RemoteCommand command) {
     switch (command.type) {
-      case 'power':
-        return _executePower(command.payload);
-      case 'unlock':
-        return _executeUnlock(command.payload);
       case 'appGuard':
         final handler = appGuardHandler;
         if (handler == null) {
@@ -1170,95 +1077,6 @@ class RemoteControlService extends GetxService {
           'Lệnh điều khiển không hỗ trợ: ${command.type}.',
         );
     }
-  }
-
-  Future<List<String>> _executeUnlock(Map<String, Object?> payload) async {
-    if (!settings.value.allowRemoteUnlock) {
-      throw const RemoteControlException(
-        'Máy tính chưa bật quyền mở khóa từ xa.',
-      );
-    }
-    if (!await _power.isSessionLocked()) {
-      throw const RemoteControlException(
-        'Máy tính hiện không ở màn hình khóa.',
-      );
-    }
-    final envelope = payload['envelope']?.toString().trim() ?? '';
-    if (envelope.isEmpty) {
-      throw const RemoteControlException('Thiếu payload mở khóa đã mã hóa.');
-    }
-    try {
-      await _remoteUnlock.acceptEncryptedEnvelope(envelope);
-    } on RemoteUnlockException catch (error) {
-      throw RemoteControlException(error.message);
-    }
-    return const ['Đã chuyển yêu cầu mã hóa tới Windows LogonUI.'];
-  }
-
-  Future<List<String>> _executePower(Map<String, Object?> payload) {
-    final action = machinePowerActionFromName(
-      payload['action']?.toString() ?? '',
-    );
-    if (action == null) {
-      throw RemoteControlException(
-        'Hành động nguồn không hợp lệ: ${payload['action']}.',
-      );
-    }
-
-    return applyPowerCommand(
-      action: action,
-      delaySeconds: _int(payload['delaySeconds']) ?? 0,
-      force: payload['force'] == true,
-    );
-  }
-
-  /// Runs a power action after checking it is allowed right now.
-  ///
-  /// Returns the lines to log. Throws [RemoteControlException] when the
-  /// machine refuses, so the phone gets a reason rather than silence.
-  Future<List<String>> applyPowerCommand({
-    required MachinePowerAction action,
-    int delaySeconds = 0,
-    bool force = false,
-  }) async {
-    final rejection = powerCommandRejection(
-      action: action,
-      allowPowerControl: settings.value.allowPowerControl,
-      powerSupported: _power.isSupported,
-      runnerBusy: _runner.isBusy,
-      force: force,
-      runnerStatus: _runner.status.value,
-    );
-    if (rejection != null) throw RemoteControlException(rejection);
-
-    if (action == MachinePowerAction.cancel) {
-      await _power.perform(action);
-      pendingPowerCommand.value = null;
-      return ['Đã huỷ lệnh nguồn đang chờ.'];
-    }
-
-    final delay = delaySeconds < 0 ? 0 : delaySeconds;
-    await _power.perform(action, delaySeconds: delay, force: force);
-
-    if (isDelayablePowerAction(action) && delay > 0) {
-      pendingPowerCommand.value = PendingPowerCommand(
-        action: action,
-        firesAt: DateTime.now().add(Duration(seconds: delay)),
-      );
-    }
-
-    return [
-      'Lệnh nguồn từ điện thoại: ${action.name}'
-          '${delay > 0 ? ' sau ${delay}s' : ''}'
-          '${force ? ' (buộc)' : ''}.',
-    ];
-  }
-
-  /// Cancels a shutdown or restart that is still counting down.
-  Future<void> cancelPendingPowerCommand() async {
-    await _power.perform(MachinePowerAction.cancel);
-    pendingPowerCommand.value = null;
-    _runner.appendSystemLog('Đã huỷ lệnh nguồn tại máy.');
   }
 
   Future<void> _publishControlState(
@@ -1701,53 +1519,13 @@ class RemoteControlService extends GetxService {
   }
 
   Future<Map<String, Object?>> _desktopStatePayload() async {
-    // Sleep states are a machine property, not a per-heartbeat one; reading
-    // powercfg every ten seconds would spawn a process for no new answer.
-    _sleepSupport ??= await _power.readSleepSupport();
-    // Same reasoning, plus one more: the phone needs these precisely when the
-    // machine is asleep and cannot be asked, so they must already be up here.
-    //
-    // Re-read periodically rather than once per process. Plugging in an
-    // Ethernet cable changes which adapter the packet has to be aimed at, and
-    // a cache that never expired kept sending the phone a stale Wi-Fi MAC
-    // until the app was restarted — with no sign that anything was wrong.
-    if (_wake == null || _isWakeCacheStale) {
-      _wake = await _wakeDiagnostics.read(
-        autoStartEnabled: _autoStart.isEnabled(),
-        sleepSupport: _sleepSupport!,
-      );
-      _wakeReadAt = DateTime.now();
-      // Only now is the MAC known, and the listener needs it to tell this
-      // machine's wake packets from a neighbour's.
-      unawaited(_wakeProbe.start(_wake!.macAddress));
-    }
-
-    // Carried separately from the cached reading: this changes every time the
-    // phone taps wake, which is the whole point of recording it.
-    final wake = _wake!.withProbe(
-      probeListening: _wakeProbe.isListening,
-      lastPacketAt: _wakeProbe.lastPacketAt,
-      lastPacketFrom: _wakeProbe.lastPacketFrom,
-    );
-
-    final sessionLocked = await _power.isSessionLocked();
-    final remoteUnlock = await _remoteUnlock.diagnostics(
-      sessionLocked: sessionLocked,
-      enabled: settings.value.allowRemoteUnlock,
-    );
-
     return {
       // Lets the phone show which build the desktop is on, so a stale copy is
       // visible rather than something to be inferred from missing behaviour.
       'buildStamp': const AppBuildStamp().read()?.toUtc().toIso8601String(),
-      'wake': wake.toJson(),
-      'sessionLocked': sessionLocked,
-      'powerControlEnabled': settings.value.allowPowerControl,
       'windowControlEnabled': settings.value.allowWindowControl,
-      'remoteUnlock': remoteUnlock.toJson(),
       'appGuard': ?await _appGuardState(),
       'iosBuildHost': await _iosBuildHostState(),
-      'sleepSupport': _sleepSupport!.toJson(),
       'isRunning': _runner.isBusy,
       'status': _runner.status.value,
       'activeScriptPath': _runner.activeScriptPath.value,
@@ -1961,56 +1739,6 @@ String buildHostDesktopId([String? hostName]) {
       .replaceAll(RegExp(r'[^a-z0-9-]+'), '-')
       .replaceAll(RegExp(r'^-+|-+$'), '');
   return 'mac-${name.isEmpty ? 'build-host' : name}';
-}
-
-/// Why a power command must not run now, or null when it may.
-///
-/// Pulled out of the service so the rule that protects a running release can
-/// be read and tested on its own, without a relay or a machine to shut down.
-String? powerCommandRejection({
-  required MachinePowerAction action,
-  required bool allowPowerControl,
-  required bool powerSupported,
-  required bool runnerBusy,
-  required bool force,
-  required String runnerStatus,
-}) {
-  if (!allowPowerControl) {
-    return 'Máy tính chưa bật quyền điều khiển nguồn.';
-  }
-  if (!powerSupported) {
-    return 'Máy này không hỗ trợ điều khiển nguồn.';
-  }
-  if (interruptsRunningWork(action) && runnerBusy && !force) {
-    return 'Đang chạy: $runnerStatus. Lệnh ${action.name} bị bỏ qua để không '
-        'làm hỏng việc đang dở.';
-  }
-  return null;
-}
-
-/// Everything but locking the screen and aborting a countdown cuts a build off.
-bool interruptsRunningWork(MachinePowerAction action) {
-  return action != MachinePowerAction.lock &&
-      action != MachinePowerAction.cancel;
-}
-
-/// Only `shutdown.exe /s` and `/g` take a timer, so only those can be aborted.
-bool isDelayablePowerAction(MachinePowerAction action) {
-  return action == MachinePowerAction.shutdown ||
-      action == MachinePowerAction.restart;
-}
-
-/// A power command that has been handed to Windows but has not fired yet.
-class PendingPowerCommand {
-  const PendingPowerCommand({required this.action, required this.firesAt});
-
-  final MachinePowerAction action;
-  final DateTime firesAt;
-
-  Duration remaining({DateTime? now}) {
-    final left = firesAt.difference(now ?? DateTime.now());
-    return left.isNegative ? Duration.zero : left;
-  }
 }
 
 class RemoteControlException implements Exception {

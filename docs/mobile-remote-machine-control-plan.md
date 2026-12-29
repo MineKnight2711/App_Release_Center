@@ -1,5 +1,7 @@
 # Kế hoạch hoàn thiện điều khiển máy tính từ điện thoại
 
+> Historical design. Machine power and sign-in controls have been retired. The desktop, mobile and relay changes keep release flows.
+
 Ngày: 2026-09-21. Trạng thái: **Phase 0, 1 và 2 đã triển khai**, Phase 3–4 chưa. Nhánh: `feature/flowfin-module-rebrand`.
 
 ## Kiểm chứng đầu-cuối và hai lỗi nó tìm ra

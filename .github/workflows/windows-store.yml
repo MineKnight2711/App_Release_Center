@@ -1,0 +1,115 @@
+name: Windows Store package
+
+on:
+  push:
+    branches:
+      - 'codex/windows-store-*'
+  workflow_dispatch:
+    inputs:
+      package_version:
+        description: 'Store version, for example 1.4.0.0 (defaults to pubspec.yaml)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      STORE_PACKAGE_NAME: ${{ vars.AMC_WINDOWS_STORE_PACKAGE_NAME }}
+      STORE_PUBLISHER: ${{ vars.AMC_WINDOWS_STORE_PUBLISHER }}
+      STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.AMC_WINDOWS_STORE_PUBLISHER_DISPLAY_NAME }}
+      STORE_DISPLAY_NAME: ${{ vars.AMC_WINDOWS_STORE_DISPLAY_NAME }}
+      STORE_PACKAGE_VERSION: ${{ inputs.package_version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Flutter SDK
+        shell: pwsh
+        run: |
+          $releases = Invoke-RestMethod 'https://storage.googleapis.com/flutter_infra_release/releases/releases_windows.json'
+          $release = $releases.releases | Where-Object {
+            $_.channel -eq 'stable' -and $_.version -eq '3.50.3' -and $_.dart_sdk_arch -eq 'x64'
+          } | Select-Object -First 1
+          if (-not $release -or -not $release.sha256) { throw 'Flutter 3.50.3 x64 was not found.' }
+          $zip = Join-Path $env:RUNNER_TEMP 'flutter-sdk.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-sdk'
+          & curl.exe --fail --location --retry 3 --output $zip "$($releases.base_url)/$($release.archive)"
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $release.sha256) {
+            throw 'Flutter SDK download or checksum verification failed.'
+          }
+          New-Item -ItemType Directory -Path $sdk -Force | Out-Null
+          & tar.exe -xf $zip -C $sdk
+          if ($LASTEXITCODE -ne 0) { throw 'Flutter SDK extraction failed.' }
+          Join-Path $sdk 'flutter/bin' >> $env:GITHUB_PATH
+      - name: Build and pack Windows app
+        id: pack
+        shell: pwsh
+        run: |
+          $storeBuild = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:STORE_PACKAGE_NAME
+          $parameters = @{
+            PackageName = 'AMC.LocalTest'
+            Publisher = 'CN=AMC Local Test'
+            PublisherDisplayName = 'AMC Local Test'
+          }
+          if ($storeBuild) {
+            $parameters.PackageName = $env:STORE_PACKAGE_NAME
+            $parameters.Publisher = $env:STORE_PUBLISHER
+            $parameters.PublisherDisplayName = $env:STORE_PUBLISHER_DISPLAY_NAME
+            if ($env:STORE_DISPLAY_NAME) { $parameters.DisplayName = $env:STORE_DISPLAY_NAME }
+          }
+          if ($env:STORE_PACKAGE_VERSION) { $parameters.PackageVersion = $env:STORE_PACKAGE_VERSION }
+          ./installer/windows/build_msix.ps1 @parameters
+          "store=$([bool]$storeBuild)".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - name: Verify package contents and install a locally signed copy
+        shell: powershell
+        run: |
+          $package = Get-ChildItem build/store/*.msix | Select-Object -First 1
+          if (-not $package) { throw 'MSIX package not found.' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($package.FullName)
+          try {
+            $entries = $archive.Entries.FullName -replace '\\', '/'
+            foreach ($required in @('AppxManifest.xml', 'app_management_center.exe', 'amc_app_guard_plugin.dll', 'data/app.so')) {
+              if ($required -notin $entries) { throw "Package is missing $required." }
+            }
+            foreach ($forbidden in @('amc_remote_unlock_provider.dll', 'amc_app_guard_service.exe', 'install_app_guard.ps1', 'uninstall_app_guard.ps1', 'uninstall_remote_unlock.ps1')) {
+              if ($forbidden -in $entries) { throw "Package contains $forbidden." }
+            }
+            $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
+            try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+          } finally {
+            $archive.Dispose()
+          }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'SignTool was not found.' }
+          $testPackage = Join-Path $env:RUNNER_TEMP $package.Name
+          $cer = Join-Path $env:RUNNER_TEMP 'amc-msix-smoke.cer'
+          Copy-Item -LiteralPath $package.FullName -Destination $testPackage
+          $subject = $manifest.Package.Identity.Publisher
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation Cert:\CurrentUser\My
+          try {
+            Export-Certificate -Cert $certificate -FilePath $cer | Out-Null
+            Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+            & $signtool.FullName sign /fd SHA256 /sha1 $certificate.Thumbprint $testPackage
+            if ($LASTEXITCODE -ne 0) { throw 'MSIX smoke-test signing failed.' }
+            Add-AppxPackage -Path $testPackage
+            $installed = Get-AppxPackage -Name $manifest.Package.Identity.Name
+            if (-not $installed -or $installed.Version -ne $manifest.Package.Identity.Version) {
+              throw 'The expected MSIX version was not registered.'
+            }
+            Remove-AppxPackage -Package $installed.PackageFullName
+            if (Get-AppxPackage -Name $manifest.Package.Identity.Name) { throw 'MSIX uninstall failed.' }
+          } finally {
+            Remove-Item "Cert:\LocalMachine\TrustedPeople\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue
+            Remove-Item "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -ErrorAction SilentlyContinue
+          }
+      - name: Upload verified MSIX
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.pack.outputs.store == 'true' && 'AMC-Windows-Store' || 'AMC-Windows-MSIX-Test-Identity' }}
+          path: build/store/*.msix
+          if-no-files-found: error
+          retention-days: 14

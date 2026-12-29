@@ -36,7 +36,6 @@ import 'package:app_management_center/app/services/app_store_credential_store_se
 import 'package:app_management_center/app/services/app_store_project_inspector_service.dart';
 import 'package:app_management_center/app/services/app_store_version_check_service.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
-import 'package:app_management_center/app/services/remote_unlock_session_service.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/services/auth_token_store_service.dart';
 import 'package:app_management_center/app/services/ch_play_credential_store_service.dart';
@@ -349,7 +348,6 @@ class AppBinding extends Bindings {
         connect: Get.find<ReleaseCenterConnect>(),
         credentialStore: Get.find<NotificationCredentialStoreService>(),
         mobileCredentialStore: Get.find<MobileControlCredentialStoreService>(),
-        power: Get.find<MachinePowerService>(),
         releaseHealer: Get.find<ReleaseAutoHealerService>(),
       ).init(),
       permanent: true,
@@ -365,13 +363,15 @@ class AppBinding extends Bindings {
         ).init(),
         permanent: true,
       );
-      await Get.putAsync<RemoteUnlockSessionService>(
-        () => RemoteUnlockSessionService(
-          store: Get.find<ProjectStoreService>(),
-          lock: Get.find<AppLockService>(),
-        ).init(),
-        permanent: true,
-      );
+      try {
+        await SecureKeyValueStore.platform().delete(
+          key: 'remote_unlock.saved_windows_password',
+        );
+        await Get.find<ProjectStoreService>().clearRetiredRemoteUnlockSession();
+      } catch (_) {
+        // Secure storage may be unavailable until the phone has been unlocked.
+        // Retry at the next launch without blocking release features.
+      }
     }
     Get.put<ChPlayProjectInspectorService>(
       ChPlayProjectInspectorService(),

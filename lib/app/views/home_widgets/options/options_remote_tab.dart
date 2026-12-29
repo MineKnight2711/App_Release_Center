@@ -100,21 +100,6 @@ class _RemoteControlOptions extends GetView<HomeController> {
                   const SizedBox(height: 4),
                   Tooltip(
                     message: trBi(
-                      'Tắt, khởi động lại, ngủ, khóa máy (áp dụng cho máy ghép sau khi bật).',
-                      'Shutdown, restart, sleep, lock (for phones paired after enabling).',
-                    ),
-                    child: SwitchListTile.adaptive(
-                      dense: true,
-                      value: settings.allowPowerControl,
-                      onChanged: settings.enabled
-                          ? remote.setAllowPowerControl
-                          : null,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(tr('options.remote_perm_power')),
-                    ),
-                  ),
-                  Tooltip(
-                    message: trBi(
                       'Đóng/thu nhỏ cửa sổ và mở ứng dụng trong danh sách cho phép.',
                       'Close/minimize windows and launch allowed apps.',
                     ),
@@ -127,51 +112,6 @@ class _RemoteControlOptions extends GetView<HomeController> {
                       contentPadding: EdgeInsets.zero,
                       title: Text(tr('options.remote_perm_window')),
                     ),
-                  ),
-                  Tooltip(
-                    message: trBi(
-                      'Yêu cầu Credential Provider và ghép lại điện thoại sau khi bật.',
-                      'Requires Windows Credential Provider and re-pairing.',
-                    ),
-                    child: SwitchListTile.adaptive(
-                      dense: true,
-                      value: settings.allowRemoteUnlock,
-                      onChanged: settings.enabled
-                          ? remote.setAllowRemoteUnlock
-                          : null,
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(tr('options.remote_perm_unlock')),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  OutlinedButton.icon(
-                    onPressed: settings.enabled
-                        ? () async {
-                            try {
-                              await remote.installRemoteUnlockProvider();
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Đã cài bộ mở khóa Windows thành công.',
-                                  ),
-                                ),
-                              );
-                            } catch (error) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(error.toString()),
-                                  backgroundColor: Theme.of(
-                                    context,
-                                  ).colorScheme.error,
-                                ),
-                              );
-                            }
-                          }
-                        : null,
-                    icon: const Icon(Icons.key_outlined, size: 17),
-                    label: const Text('Cài mở khóa Windows'),
                   ),
                 ],
               ),
@@ -467,12 +407,7 @@ class _RemoteControlOptions extends GetView<HomeController> {
     // what was enabled today, even if these switches change later.
     final settings = remote.settings.value;
     final session = await controller.createPhonePairing(
-      scopes: [
-        'run',
-        if (settings.allowPowerControl) 'power',
-        if (settings.allowWindowControl) 'window',
-        if (settings.allowRemoteUnlock) 'unlock',
-      ],
+      scopes: ['run', if (settings.allowWindowControl) 'window'],
       desktopId: settings.desktopId,
     );
     if (session == null || !context.mounted) return;

@@ -12,15 +12,12 @@ import 'package:app_management_center/app/models/ios_release.dart';
 import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
 import 'package:app_management_center/app/services/ios_build_host_service.dart';
-import 'package:app_management_center/app/services/machine_power_service.dart';
 import 'package:app_management_center/app/services/mobile_control_credential_store_service.dart';
 import 'package:app_management_center/app/services/notification_credential_store_service.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/services/remote_ios_release_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
-import 'package:app_management_center/app/services/wake_diagnostics_service.dart';
-import 'package:app_management_center/app/services/windows_auto_start_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
@@ -238,12 +235,6 @@ class _Harness {
       mobileCredentialStore: MobileControlCredentialStoreService(
         secureStore: MemorySecureStore(),
       ),
-      power: MachinePowerService(processRunner: _quietProcesses),
-      wakeDiagnostics: WakeDiagnosticsService(processRunner: _quietProcesses),
-      autoStart: WindowsAutoStartService(
-        startupDirectory: temp.path,
-        executablePath: Platform.resolvedExecutable,
-      ),
       iosBuildHost: host,
     ).init();
     await mac.setEnabled(true);
@@ -356,12 +347,3 @@ class _RecordingConnect extends ReleaseCenterConnect {
 }
 
 /// Answers the machine probes a heartbeat makes, so the agent stays quiet.
-Future<ProcessResult> _quietProcesses(
-  String executable,
-  List<String> arguments,
-) async {
-  if (executable == 'powercfg.exe' && arguments.contains('/a')) {
-    return ProcessResult(1, 0, 'Standby (S3)\n', '');
-  }
-  return ProcessResult(1, 0, '{}', '');
-}
