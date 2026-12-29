@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:app_management_center/app/services/android_keystore_generation_service.dart';
+import 'package:app_management_center/app/services/java_tools.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -36,13 +37,19 @@ void main() {
       expect(runner.calls, hasLength(1));
       final call = runner.calls.single;
       expect(call.executable, 'keytool');
+      final stagedKey = _argumentAfter(call.arguments, '-keystore');
+      expect(stagedKey, isNot(result.keystorePath));
+      expect(
+        File(stagedKey).parent.parent.path,
+        File(result.keystorePath).parent.path,
+      );
       expect(
         call.arguments,
         containsAllInOrder([
           '-genkeypair',
           '-v',
           '-keystore',
-          result.keystorePath,
+          stagedKey,
           '-storetype',
           'JKS',
           '-keyalg',
@@ -202,6 +209,48 @@ void main() {
       expect(existing.readAsStringSync(), 'generated');
       expect(runner.calls, hasLength(1));
     });
+
+    test(
+      'failed recreation preserves the existing JKS and signing config',
+      () async {
+        final android = p.join(project.path, 'android');
+        final key = File(p.join(android, 'fastlane', 'keys', 'release.jks'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('existing key');
+        final env = File(p.join(android, 'env.properties'))
+          ..writeAsStringSync('STORE_PASSWORD=existing-config\n');
+        runner.result = const AndroidKeystoreCommandResult(
+          exitCode: 1,
+          stderr: 'Unable to locate a Java Runtime.',
+        );
+
+        await expectLater(
+          service.generate(projectPath: project.path, forceRecreate: true),
+          throwsA(isA<AndroidKeystoreGenerationException>()),
+        );
+
+        expect(key.readAsStringSync(), 'existing key');
+        expect(env.readAsStringSync(), 'STORE_PASSWORD=existing-config\n');
+        final stagedKey = _argumentAfter(
+          runner.calls.single.arguments,
+          '-keystore',
+        );
+        expect(File(stagedKey).parent.existsSync(), isFalse);
+      },
+    );
+
+    test('Java tool lookup honors JAVA_HOME for keytool', () {
+      final jdk = Directory(p.join(tempDir.path, 'Configured JDK'));
+      final bin = Directory(p.join(jdk.path, 'bin'))
+        ..createSync(recursive: true);
+      final extension = Platform.isWindows ? '.exe' : '';
+      File(p.join(bin.path, 'java$extension')).createSync();
+      final keytool = File(p.join(bin.path, 'keytool$extension'))..createSync();
+
+      final tools = JavaTools.locate(environment: {'JAVA_HOME': jdk.path});
+
+      expect(tools.keytool, keytool.path);
+    });
   });
 }
 
@@ -221,6 +270,9 @@ String _argumentAfter(List<String> arguments, String key) {
 
 class _RecordingKeytoolRunner implements AndroidKeystoreCommandRunner {
   final calls = <_CommandCall>[];
+  AndroidKeystoreCommandResult result = const AndroidKeystoreCommandResult(
+    exitCode: 0,
+  );
 
   @override
   Future<AndroidKeystoreCommandResult> run({
@@ -240,7 +292,7 @@ class _RecordingKeytoolRunner implements AndroidKeystoreCommandRunner {
     File(keystorePath)
       ..createSync(recursive: true)
       ..writeAsStringSync('generated');
-    return const AndroidKeystoreCommandResult(exitCode: 0);
+    return result;
   }
 }
 

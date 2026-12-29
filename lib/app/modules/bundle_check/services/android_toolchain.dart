@@ -6,7 +6,10 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart';
 
+import '../../../services/java_tools.dart';
 import 'bundle_zip.dart';
+
+export '../../../services/java_tools.dart' show JavaTools;
 
 class BundleToolException implements Exception {
   const BundleToolException(this.message);
@@ -109,38 +112,6 @@ class IoBundleProcessRunner implements BundleProcessRunner {
         timedOut: true,
       );
     }
-  }
-}
-
-/// Where the JDK lives. `java` runs bundletool, `keytool` reads keystores.
-class JavaTools {
-  const JavaTools({required this.java, required this.keytool});
-
-  final String java;
-  final String keytool;
-
-  /// JAVA_HOME first, then Android Studio's bundled JBR, then PATH.
-  static JavaTools locate({Map<String, String>? environment}) {
-    final env = environment ?? Platform.environment;
-    final exe = Platform.isWindows ? '.exe' : '';
-    final homes = [
-      env['JAVA_HOME'],
-      if (Platform.isWindows) ...[
-        r'C:\Program Files\Android\Android Studio\jbr',
-        p.join(env['LOCALAPPDATA'] ?? '', 'Programs', 'Android Studio', 'jbr'),
-      ],
-      if (Platform.isMacOS)
-        '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
-    ];
-    for (final home in homes) {
-      if (home == null || home.trim().isEmpty) continue;
-      final java = p.join(home, 'bin', 'java$exe');
-      final keytool = p.join(home, 'bin', 'keytool$exe');
-      if (File(java).existsSync() && File(keytool).existsSync()) {
-        return JavaTools(java: java, keytool: keytool);
-      }
-    }
-    return const JavaTools(java: 'java', keytool: 'keytool');
   }
 }
 

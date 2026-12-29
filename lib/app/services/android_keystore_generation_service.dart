@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
+import 'java_tools.dart';
+
 const defaultAndroidKeyAlias = 'release';
 
 class AndroidKeystoreGenerationService extends GetxService {
@@ -56,49 +58,68 @@ class AndroidKeystoreGenerationService extends GetxService {
       p.join('..', 'fastlane', 'keys', fileName),
     );
 
-    if (keystoreFile.existsSync()) {
-      if (!forceRecreate) {
-        throw AndroidKeystoreGenerationException(
-          '${_normalizeRelativePath(p.relative(keystoreFile.path, from: root.path))} đã tồn tại. Bật tạo lại để ghi đè.',
-        );
-      }
-      await keystoreFile.delete();
+    void checkKeystoreTarget() {
+      if (forceRecreate || !keystoreFile.existsSync()) return;
+      throw AndroidKeystoreGenerationException(
+        '${_normalizeRelativePath(p.relative(keystoreFile.path, from: root.path))} đã tồn tại. Bật tạo lại để ghi đè.',
+      );
     }
 
+    checkKeystoreTarget();
     final password = _resolvePassword(storePassword);
-
-    keystoreFile.parent.createSync(recursive: true);
-    final result = await _commandRunner.run(
-      executable: 'keytool',
-      arguments: [
-        '-genkeypair',
-        '-v',
-        '-keystore',
-        keystoreFile.path,
-        '-storetype',
-        'JKS',
-        '-keyalg',
-        'RSA',
-        '-keysize',
-        '2048',
-        '-validity',
-        '10000',
-        '-alias',
-        alias,
-        '-storepass',
-        password,
-        '-keypass',
-        password,
-        '-dname',
-        distinguishedName ?? _defaultDistinguishedName(root),
-      ],
-      workingDirectory: root.path,
+    await _ensureGitignoreEntries(
+      File(p.join(androidDirectory.path, '.gitignore')),
+      const ['/env.properties', '/key.properties'],
     );
-
-    if (result.exitCode != 0) {
-      throw AndroidKeystoreGenerationException(
-        'keytool lỗi, exit code ${result.exitCode}.${_failureOutput(result, password)}',
+    await _ensureGitignoreEntries(
+      File(p.join(keystoreFile.parent.path, '.gitignore')),
+      const ['*.jks', '*.keystore', '!.gitkeep'],
+    );
+    final staging = await keystoreFile.parent.createTemp('.amc-keystore-');
+    try {
+      final stagedKeystore = File(p.join(staging.path, fileName));
+      final result = await _commandRunner.run(
+        executable: 'keytool',
+        arguments: [
+          '-genkeypair',
+          '-v',
+          '-keystore',
+          stagedKeystore.path,
+          '-storetype',
+          'JKS',
+          '-keyalg',
+          'RSA',
+          '-keysize',
+          '2048',
+          '-validity',
+          '10000',
+          '-alias',
+          alias,
+          '-storepass',
+          password,
+          '-keypass',
+          password,
+          '-dname',
+          distinguishedName ?? _defaultDistinguishedName(root),
+        ],
+        workingDirectory: root.path,
       );
+      if (result.exitCode != 0) {
+        throw AndroidKeystoreGenerationException(
+          'keytool lỗi, exit code ${result.exitCode}.${_failureOutput(result, password)}',
+        );
+      }
+      if (!await stagedKeystore.exists() ||
+          await stagedKeystore.length() == 0) {
+        throw const AndroidKeystoreGenerationException(
+          'keytool kết thúc nhưng không tạo được file JKS.',
+        );
+      }
+
+      checkKeystoreTarget();
+      await stagedKeystore.rename(keystoreFile.path);
+    } finally {
+      await staging.delete(recursive: true);
     }
 
     await _writeProperties(envPropertiesFile, {
@@ -113,14 +134,6 @@ class AndroidKeystoreGenerationService extends GetxService {
       'storePassword': password,
       'keyPassword': password,
     });
-    await _ensureGitignoreEntries(
-      File(p.join(androidDirectory.path, '.gitignore')),
-      const ['/env.properties', '/key.properties'],
-    );
-    await _ensureGitignoreEntries(
-      File(p.join(keystoreFile.parent.path, '.gitignore')),
-      const ['*.jks', '*.keystore', '!.gitkeep'],
-    );
 
     return AndroidKeystoreGenerationResult(
       keystorePath: keystoreFile.path,
@@ -279,8 +292,11 @@ class ProcessAndroidKeystoreCommandRunner
     required String workingDirectory,
   }) async {
     try {
+      final resolvedExecutable = executable == 'keytool'
+          ? JavaTools.locate().keytool
+          : executable;
       final result = await Process.run(
-        executable,
+        resolvedExecutable,
         arguments,
         workingDirectory: workingDirectory,
         runInShell: false,
