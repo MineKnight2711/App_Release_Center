@@ -1,6 +1,7 @@
 # App Management Center
 
-Desktop release automation console with remote control on Android and iPhone.
+A desktop workspace for daily plans, projects, and tools such as Git, API testing,
+and app releases. AMC Remote accompanies the desktop app on Android and iPhone.
 
 ## Thống kê sử dụng
 
@@ -840,10 +841,11 @@ privacy policy, age rating and certification notes before submission.
 1. Run `flutter pub get`, `flutter build macos --release --config-only`
    and `(cd macos && pod install)`.
 2. Confirm the macOS app record exists in App Store Connect for
-   `vn.tommyhuyn.amc`. Open `macos/Runner.xcworkspace`, select the **ReleaseStore** scheme and set
-   the Apple Developer Team for Runner. Use **Product → Clean Build Folder**,
-   then **Product → Archive** and **Distribute App → App Store Connect** for
-   `vn.tommyhuyn.amc`.
+   `vn.tommyhuyn.amc`. Open `macos/Runner.xcworkspace`, select **ReleaseStore**,
+   and set the Apple Developer Team for Runner. The target uses the Productivity
+   category. Use **Product → Archive** and **Distribute App → App Store Connect**.
+   For an Individual team, have the Account Holder handle signing if invited
+   App Store Connect members cannot select the team in Xcode.
 3. In the Store build, choose the app's Git repo through the project picker.
    AMC stores read-only access for later launches. In the iOS release dialog,
    use **Cấp quyền đọc repo** if macOS asks you to choose the directory again.
