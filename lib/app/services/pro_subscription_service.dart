@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'dart:convert';
 
 import 'package:app_management_center/app/data/amc_api_client.dart';
@@ -208,7 +209,8 @@ class ProSubscriptionService extends GetxService {
   SharedPreferences? _prefs;
   Worker? _profileWorker;
 
-  String get currentEmail => auth.profile.value?.email.trim().toLowerCase() ?? '';
+  String get currentEmail =>
+      auth.profile.value?.email.trim().toLowerCase() ?? '';
   String get currentUid => auth.profile.value?.uid.trim() ?? '';
 
   bool get isDefaultFounderPro => defaultProEmails.contains(currentEmail);
@@ -595,7 +597,9 @@ class ProSubscriptionService extends GetxService {
   }
 
   void _cacheEntitlement(String uid, ProEntitlement value) {
-    unawaited(_prefs?.setString('$_cacheKeyPrefix$uid', jsonEncode(value.toJson())));
+    unawaited(
+      _prefs?.setString('$_cacheKeyPrefix$uid', jsonEncode(value.toJson())),
+    );
   }
 
   void _loadCachedPaymentConfig() {
@@ -621,15 +625,18 @@ class ProSubscriptionService extends GetxService {
 /// standalone widget tests).
 bool isThemeUnlockedForCurrentUser(AppThemeChoice choice) {
   if (!choice.isPro) return true;
+  if (isMacStoreBuild) return false;
   if (!Get.isRegistered<ProSubscriptionService>()) return true;
   return Get.find<ProSubscriptionService>().canUseTheme(choice);
 }
 
 bool isCurrentUserPro() {
+  if (isMacStoreBuild) return false;
   if (!Get.isRegistered<ProSubscriptionService>()) return true;
   return Get.find<ProSubscriptionService>().isPro;
 }
 
 bool hasProVisualAccessForCurrentUser() =>
+    !isMacStoreBuild &&
     Get.isRegistered<ProSubscriptionService>() &&
     Get.find<ProSubscriptionService>().hasProVisualAccess;

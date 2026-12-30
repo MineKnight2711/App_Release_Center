@@ -84,6 +84,62 @@ export async function logout(env: Env, auth: AuthContext): Promise<Response> {
   return noContent();
 }
 
+export async function deleteAccount(request: Request, env: Env, auth: AuthContext): Promise<Response> {
+  const body = await readJson(request);
+  const passwordKey = requirePasswordKey(body.passwordKey);
+  await enforceRateLimit(request, env, `delete-account:${auth.uid}`);
+  const user = await env.DB.prepare('SELECT password_salt, password_hash FROM users WHERE id = ?1')
+    .bind(auth.uid)
+    .first<Pick<UserRow, 'password_salt' | 'password_hash'>>();
+  if (!user) throw new ApiError(401, 'session-expired', 'Please sign in again.');
+  const computed = await hashPasswordKey(env, user.password_salt, passwordKey);
+  if (!safeEqual(computed, user.password_hash)) {
+    throw new ApiError(403, 'account-delete-password', 'The current password is incorrect.');
+  }
+
+  const change = (sql: string) => env.DB.prepare(sql).bind(auth.uid);
+  await env.DB.batch([
+    // Preserve shared workspaces. Only an outgoing active admin can hand
+    // administration to another member, and only if no other admin remains.
+    change(`UPDATE team_members AS successor SET role = 'admin'
+      WHERE successor.user_id = (
+        SELECT candidate.user_id FROM team_members candidate
+        WHERE candidate.team_id = successor.team_id
+          AND candidate.status = 'active' AND candidate.user_id != ?1
+        ORDER BY candidate.joined_at, candidate.user_id LIMIT 1
+      ) AND EXISTS (
+        SELECT 1 FROM team_members departing WHERE departing.team_id = successor.team_id
+          AND departing.user_id = ?1 AND departing.status = 'active' AND departing.role = 'admin'
+      ) AND NOT EXISTS (
+        SELECT 1 FROM team_members admin WHERE admin.team_id = successor.team_id
+          AND admin.user_id != ?1 AND admin.status = 'active' AND admin.role = 'admin'
+      )`),
+    change(`UPDATE users SET active_team_id = NULL WHERE active_team_id IN (
+      SELECT id FROM teams WHERE created_by_uid = ?1
+      AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = teams.id AND user_id != ?1 AND status = 'active')
+    )`),
+    change(`DELETE FROM teams WHERE created_by_uid = ?1
+      AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = teams.id AND user_id != ?1 AND status = 'active')`),
+    change(`UPDATE teams SET created_by_uid = (
+      SELECT user_id FROM team_members WHERE team_id = teams.id AND user_id != ?1 AND status = 'active'
+      ORDER BY (role = 'admin') DESC, joined_at, user_id LIMIT 1
+    ) WHERE created_by_uid = ?1`),
+    change("DELETE FROM team_invites WHERE created_by_uid = ?1 AND status = 'active'"),
+    change("UPDATE team_invites SET created_by_uid = '' WHERE created_by_uid = ?1"),
+    change('UPDATE team_invites SET used_by_uid = NULL WHERE used_by_uid = ?1'),
+    change('DELETE FROM qa_account_leases WHERE holder_uid = ?1'),
+    change('DELETE FROM qa_account_audit WHERE uid = ?1'),
+    change('DELETE FROM pro_license_keys WHERE created_by_uid = ?1'),
+    change('UPDATE pro_license_keys SET redeemed_by_uid = NULL, redeemed_by_email = NULL WHERE redeemed_by_uid = ?1'),
+    change('UPDATE user_entitlements SET granted_by_uid = NULL WHERE granted_by_uid = ?1'),
+    change('UPDATE billing_settings SET updated_by_uid = NULL WHERE updated_by_uid = ?1'),
+    change('INSERT OR IGNORE INTO desktop_room_deletions (device_id) SELECT id FROM desktop_devices WHERE owner_id = ?1'),
+    // Foreign keys remove sessions, entitlements, shares, devices and analytics.
+    change('DELETE FROM users WHERE id = ?1'),
+  ]);
+  return noContent();
+}
+
 export async function me(env: Env, auth: AuthContext): Promise<Response> {
   return json({
     user: userJson(auth),

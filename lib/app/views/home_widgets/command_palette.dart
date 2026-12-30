@@ -673,7 +673,7 @@ List<_PaletteCommand> _buildPaletteCommands({
     ),
   );
 
-  for (final choice in AppThemeChoice.values) {
+  for (final choice in AppThemeChoice.available) {
     final unlocked = isThemeUnlockedForCurrentUser(choice);
     commands.add(
       _PaletteCommand(
@@ -734,7 +734,7 @@ List<_PaletteCommand> _buildPaletteCommands({
     );
   }
 
-  if (Get.isRegistered<ProSubscriptionService>()) {
+  if (!isMacStoreBuild && Get.isRegistered<ProSubscriptionService>()) {
     commands.add(
       _PaletteCommand(
         id: 'app.proBilling',

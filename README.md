@@ -838,14 +838,23 @@ privacy policy, age rating and certification notes before submission.
 
 ## Mac App Store
 
-1. Run `flutter pub get`, `flutter build macos --release --config-only`
+The `ReleaseStore` scheme omits AMC Pro, including VietQR, license redemption,
+premium themes, and premium appearance controls. Account deletion is under
+**Settings → Security → AMC account** and on the team setup screen.
+Apply the AMC API D1 migrations and deploy the Worker before testing the account
+deletion flow with a disposable review account. The Worker removes all sessions
+and preserves shared workspaces with active members.
+
+1. Read the Store version and build number from
+   `macos/Runner/Configs/ReleaseStore.xcconfig`. For the first release, run
+   `flutter build macos --release --config-only --build-name=1.0.0 --build-number=1`
    and `(cd macos && pod install)`.
 2. Confirm the macOS app record exists in App Store Connect for
    `vn.tommyhuyn.amc`. Open `macos/Runner.xcworkspace`, select **ReleaseStore**,
-   and set the Apple Developer Team for Runner. The target uses the Productivity
-   category. Use **Product → Archive** and **Distribute App → App Store Connect**.
-   For an Individual team, have the Account Holder handle signing if invited
-   App Store Connect members cannot select the team in Xcode.
+   and install the distribution and installer signing identities and the
+   `AMC Mac App Store` provisioning profile issued by the Account Holder.
+   The target uses manual signing and the Productivity category. Use
+   **Product → Archive** and **Distribute App → App Store Connect**.
 3. In the Store build, choose the app's Git repo through the project picker.
    AMC stores read-only access for later launches. In the iOS release dialog,
    use **Cấp quyền đọc repo** if macOS asks you to choose the directory again.

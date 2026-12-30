@@ -52,7 +52,12 @@ export async function desktopDispatch(request: Request, env: Env): Promise<Respo
         const bytes = crypto.getRandomValues(new Uint32Array(2));
         const cloudId = ((BigInt(bytes[0]) << 32n | BigInt(bytes[1])) % 1000000000000n).toString().padStart(12, '0');
         try {
-          await env.DB.prepare('INSERT INTO desktop_devices(id, owner_id, cloud_id, fingerprint, name, platform, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)').bind(id, auth.uid, cloudId, fingerprint, name, platform, new Date().toISOString()).run();
+          const result = await env.DB.prepare(`
+            INSERT INTO desktop_devices(id, owner_id, cloud_id, fingerprint, name, platform, updated_at)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+            WHERE NOT EXISTS (SELECT 1 FROM desktop_room_deletions WHERE device_id = ?1)
+          `).bind(id, auth.uid, cloudId, fingerprint, name, platform, new Date().toISOString()).run();
+          if (!result.meta.changes) throw new ApiError(409, 'device-cleanup', 'Device cleanup is pending.');
           inserted = true;
         } catch (e) { if (!String(e).includes('UNIQUE')) throw e; }
       }
@@ -83,9 +88,31 @@ export async function desktopDispatch(request: Request, env: Env): Promise<Respo
   }));
 }
 
+export async function cleanupDeletedDesktopRooms(env: Env): Promise<void> {
+  const { results } = await env.DB.prepare('SELECT device_id FROM desktop_room_deletions ORDER BY rowid LIMIT 50')
+    .all<{ device_id: string }>();
+  const outcomes = await Promise.allSettled(results.map(async ({ device_id }) => {
+    await env.DESKTOP_ROOMS.getByName(device_id).purgeDeletedRoom();
+    await env.DB.prepare('DELETE FROM desktop_room_deletions WHERE device_id = ?1').bind(device_id).run();
+  }));
+  if (outcomes.some(outcome => outcome.status === 'rejected')) {
+    throw new Error('Some deleted desktop rooms could not be purged; cleanup will retry.');
+  }
+}
+
 /** Private room per host. No media, clipboard or unencrypted signaling is accepted here. */
 export class DesktopRoom extends DurableObject<DesktopEnv> {
   private sockets(role?: string) { return this.ctx.getWebSockets().filter(s => !role || (s.deserializeAttachment() as Peer).role === role); }
+
+  async purgeDeletedRoom(): Promise<void> {
+    const queued = await this.env.DB.prepare('SELECT 1 FROM desktop_room_deletions WHERE device_id = ?1')
+      .bind(this.ctx.id.name)
+      .first();
+    if (!queued) return;
+    for (const socket of this.sockets()) socket.close(1000, 'account deleted');
+    await this.ctx.storage.deleteAll();
+    await this.ctx.storage.deleteAlarm();
+  }
   private async ice(sessionId: string) {
     const stun = (this.env.STUN_URLS ?? '').split(',').map(s => s.trim()).filter(Boolean);
     if (stun.some(u => !/^stun:[^\s/@]+(?::\d+)?$/.test(u))) throw new ApiError(503, 'stun-config', 'STUN configuration is invalid.');

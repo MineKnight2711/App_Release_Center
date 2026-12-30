@@ -1,4 +1,5 @@
 import 'package:app_management_center/app/l10n/app_l10n.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/theme/app_palette.dart';
 import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/glass_painter.dart';
@@ -18,7 +19,10 @@ enum AppThemeChoice {
   clayLight,
   clayDark,
   glassLight,
-  glassDark,
+  glassDark;
+
+  static Iterable<AppThemeChoice> get available =>
+      isMacStoreBuild ? values.where((theme) => !theme.isPro) : values;
 }
 
 extension AppThemeChoiceLabel on AppThemeChoice {

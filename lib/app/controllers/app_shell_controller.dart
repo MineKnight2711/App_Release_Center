@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:app_management_center/app/l10n/app_l10n.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:get/get.dart';
 
@@ -14,6 +15,9 @@ enum ShellSettingsSection {
   workspace,
   security,
   analytics;
+
+  static Iterable<ShellSettingsSection> get available =>
+      isMacStoreBuild ? values.where((section) => section != billing) : values;
 
   String get label => switch (this) {
     ShellSettingsSection.appearance => tr('settings.section_appearance'),
@@ -186,7 +190,9 @@ class AppShellController extends GetxController {
   void openSettings({ShellSettingsSection? section}) {
     _recordPreviousIfDifferent(ShellWorkspace.settings);
     if (section != null) {
-      settingsSection.value = section;
+      settingsSection.value = ShellSettingsSection.available.contains(section)
+          ? section
+          : ShellSettingsSection.appearance;
     }
     activeToolId.value = null;
     workspace.value = ShellWorkspace.settings;

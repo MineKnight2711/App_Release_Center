@@ -1,8 +1,52 @@
 import 'package:app_management_center/app/models/auth_models.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
+import 'package:app_management_center/app/views/account_deletion_dialog.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets(
+    'requires confirmation and keeps the session when the password is rejected',
+    (tester) async {
+      final sessionStore = _MemorySessionStore();
+      final backend = _FakeAuthBackend(
+        currentUser: const AuthBackendUser(
+          uid: 'demo',
+          email: 'demo@example.com',
+          displayName: 'Demo',
+        ),
+      );
+      final auth = await AuthService(
+        sessionStore: sessionStore,
+        backend: backend,
+        teamDataSource: _FakeTeamDataSource(),
+      ).init(backendConfigured: true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AccountDeletionButton(auth: auth)),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('delete-amc-account')));
+      await tester.pumpAndSettle();
+      final confirm = find.byKey(const Key('confirm-delete-account'));
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      final password = find.byKey(const Key('delete-account-password'));
+      await tester.enterText(password, 'incorrect');
+      await tester.pump();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(find.text('Incorrect password.'), findsOneWidget);
+      expect(auth.profile.value?.uid, 'demo');
+      await tester.enterText(password, 'correct');
+      await tester.pump();
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+      expect(sessionStore.authSession, isNull);
+      expect(auth.authStatus.value, AuthStatus.unauthenticated);
+    },
+  );
+
   test('team role permissions match v1 policy', () {
     expect(TeamRole.admin.canManageTeam, isTrue);
     expect(TeamRole.admin.canEditApiTools, isTrue);
@@ -124,6 +168,14 @@ class _MemorySessionStore implements AuthSessionStore {
 }
 
 class _FakeAuthBackend implements AuthBackend {
+  @override
+  Future<void> deleteAccount({required String password}) async {
+    if (password != 'correct') {
+      throw const AuthServiceException('Incorrect password.');
+    }
+    _currentUser = null;
+  }
+
   _FakeAuthBackend({
     AuthBackendUser? currentUser,
     AuthBackendUser? signInUser,

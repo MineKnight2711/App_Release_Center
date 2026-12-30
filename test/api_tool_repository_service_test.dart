@@ -534,6 +534,11 @@ class _MemorySessionStore implements AuthSessionStore {
 }
 
 class _FakeAuthBackend implements AuthBackend {
+  @override
+  Future<void> deleteAccount({required String password}) async {
+    _currentUser = null;
+  }
+
   _FakeAuthBackend(this.user);
 
   final AuthBackendUser user;

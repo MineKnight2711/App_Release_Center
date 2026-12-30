@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 
 import 'package:app_management_center/app/controllers/app_shell_controller.dart';
 import 'package:app_management_center/app/l10n/app_l10n.dart';
@@ -20,6 +21,7 @@ Future<void> showProPaywallDialog(
   bool startOnRedeemTab = false,
   bool previewBatteryProgress = false,
 }) {
+  if (isMacStoreBuild) return Future.value();
   return showDialog<void>(
     context: context,
     builder: (_) => ProPaywallDialog(

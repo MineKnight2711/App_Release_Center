@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
+import 'package:app_management_center/app/views/account_deletion_dialog.dart';
 import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -491,6 +492,10 @@ class _TeamSetupViewState extends State<TeamSetupView> {
                           ),
                         ],
                       ),
+                      if (profile != null) ...[
+                        const SizedBox(height: 10),
+                        AccountDeletionButton(auth: _auth),
+                      ],
                       ],
                     ),
                   ),

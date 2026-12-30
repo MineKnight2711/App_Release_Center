@@ -38,6 +38,7 @@ import 'package:app_management_center/app/services/app_store_version_check_servi
 import 'package:app_management_center/app/services/app_lock_service.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
 import 'package:app_management_center/app/services/auth_token_store_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/ch_play_credential_store_service.dart';
 import 'package:app_management_center/app/services/ch_play_project_inspector_service.dart';
 import 'package:app_management_center/app/services/ch_play_version_check_service.dart';
@@ -123,14 +124,16 @@ class AppBinding extends Bindings {
       permanent: true,
     );
     api?.onUnauthorized = () => unawaited(auth.handleSessionRejected());
-    await Get.putAsync<ProSubscriptionService>(
-      () => ProSubscriptionService(
-        auth: auth,
-        theme: Get.find<ThemeService>(),
-        dataSource: api == null ? null : AmcProBillingDataSource(api),
-      ).init(),
-      permanent: true,
-    );
+    if (!isMacStoreBuild) {
+      await Get.putAsync<ProSubscriptionService>(
+        () => ProSubscriptionService(
+          auth: auth,
+          theme: Get.find<ThemeService>(),
+          dataSource: api == null ? null : AmcProBillingDataSource(api),
+        ).init(),
+        permanent: true,
+      );
+    }
     if (api != null && (Platform.isWindows || Platform.isMacOS)) {
       final prefs = await SharedPreferences.getInstance();
       final fallbackHttp = http.Client();

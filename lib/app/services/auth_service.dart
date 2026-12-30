@@ -49,6 +49,7 @@ abstract class AuthBackend {
     required String displayName,
   });
   Future<void> signOut();
+  Future<void> deleteAccount({required String password});
 }
 
 /// Stretches the password on the client so the raw password never leaves the
@@ -158,6 +159,24 @@ class AmcAuthBackend implements AuthBackend {
     } finally {
       await _tokenStore.saveToken(null);
       _currentUser = null;
+    }
+  }
+
+  @override
+  Future<void> deleteAccount({required String password}) async {
+    final email = _currentUser?.email;
+    if (email == null) {
+      throw const AuthServiceException('Hãy đăng nhập trước.');
+    }
+    await _api.post(
+      '/me/delete-account',
+      body: {'passwordKey': await _deriveKey(email: email, password: password)},
+    );
+    _currentUser = null;
+    try {
+      await _tokenStore.saveToken(null);
+    } catch (_) {
+      // The server already revoked the token and deleted the account.
     }
   }
 
@@ -501,6 +520,22 @@ class AuthService extends GetxService {
     profile.value = null;
     authStatus.value = AuthStatus.unauthenticated;
     await _requireBackend().signOut();
+  }
+
+  Future<void> deleteAccount({required String password}) async {
+    if (isBusy.value) {
+      throw const AuthServiceException('Một thao tác tài khoản đang chạy.');
+    }
+    await _runAuthAction(() async {
+      await _requireBackend().deleteAccount(password: password);
+      profile.value = null;
+      authStatus.value = AuthStatus.unauthenticated;
+      try {
+        await _sessionStore.clearAuthSession();
+      } catch (_) {
+        // The local metadata does not authorize a new session.
+      }
+    });
   }
 
   /// Called when the server rejects the stored session (expired or revoked).

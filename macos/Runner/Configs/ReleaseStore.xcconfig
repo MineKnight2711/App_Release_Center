@@ -3,5 +3,7 @@
 #include "Warnings.xcconfig"
 
 FLUTTER_BUILD_MODE = release
+FLUTTER_BUILD_NAME = 1.0.0
+FLUTTER_BUILD_NUMBER = 1
 // Append the UTF-8, Base64-encoded Dart define AMC_MAC_STORE=true.
 DART_DEFINES = $(inherited),QU1DX01BQ19TVE9SRT10cnVl

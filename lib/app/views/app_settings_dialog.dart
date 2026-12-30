@@ -302,7 +302,7 @@ class AppSettingsDialog extends StatelessWidget {
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final choice in AppThemeChoice.values) ...[
+                          for (final choice in AppThemeChoice.available) ...[
                             () {
                               final unlocked =
                                   pro == null || pro.canUseTheme(choice);

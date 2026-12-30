@@ -1,7 +1,7 @@
 import { generateReleaseNotes } from './ai';
 import { analyticsAccess, analyticsFeatures, cleanupAnalytics, ingestAnalytics } from './analytics';
 import { deleteApiToolCollection, loadApiTools, replaceApiTools } from './apiTools';
-import { type AuthContext, authenticate, login, logout, me, register } from './auth';
+import { type AuthContext, authenticate, deleteAccount, login, logout, me, register } from './auth';
 import {
   adminGrantPro,
   billingStatus,
@@ -14,7 +14,7 @@ import {
 import { ApiError, errorResponse, json } from './http';
 import { collectFuel, readFuel } from './fuel';
 import { collectGold, readGold } from './gold';
-import { desktopDispatch } from './desktop';
+import { cleanupDeletedDesktopRooms, desktopDispatch } from './desktop';
 export { DesktopRoom } from './desktop';
 import {
   addQaAudit,
@@ -81,6 +81,7 @@ const routes: Route[] = [
   route('POST', '/v1/auth/login', { public: (request, env) => login(request, env) }),
   route('POST', '/v1/auth/logout', { session: (_, env, auth) => logout(env, auth) }),
   route('GET', '/v1/me', { session: (_, env, auth) => me(env, auth) }),
+  route('POST', '/v1/me/delete-account', { session: (request, env, auth) => deleteAccount(request, env, auth) }),
   route('POST', '/v1/ai/release-notes', {
     session: (request, env, auth) => generateReleaseNotes(request, env, auth),
   }),
@@ -191,7 +192,9 @@ async function dispatch(request: Request, env: Env): Promise<Response> {
 
 export default {
   async scheduled(event, env): Promise<void> {
-    if (event.cron === '17 * * * *') await cleanupAnalytics(env);
+    if (event.cron === '17 * * * *') {
+      await Promise.all([cleanupAnalytics(env), cleanupDeletedDesktopRooms(env)]);
+    }
     if (event.cron === '*/5 * * * *') {
       await Promise.allSettled([collectGold(env), collectFuel(env)]);
     }

@@ -11,6 +11,7 @@ beforeEach(async () => {
   await env.DB.batch(
     [
       'safe_shares',
+      'desktop_room_deletions',
       'qa_account_audit',
       'qa_account_leases',
       'qa_account_status',
@@ -63,6 +64,49 @@ async function registerUser(email: string, displayName = email.split('@')[0]) {
   expect(response.status).toBe(201);
   return response.body as { token: string; user: { uid: string } };
 }
+
+describe('account deletion', () => {
+  it('requires the current password, deletes a solo workspace, and revokes other sessions', async () => {
+    const email = 'admin@example.com';
+    const { admin, teamId } = await adminWithTeam();
+    const key = await passwordKey(`pw:${email}`);
+    const secondSession = await call('POST', '/v1/auth/login', {
+      body: { email, passwordKey: key },
+    });
+    const path = '/v1/me/delete-account';
+    expect((await call('POST', path, { body: { passwordKey: key } })).status).toBe(401);
+    const incorrect = await call('POST', path, {
+      token: admin.token,
+      body: { passwordKey: await passwordKey('incorrect') },
+    });
+    expect(incorrect.status).toBe(403);
+    expect((await call('GET', '/v1/me', { token: admin.token })).status).toBe(200);
+    expect((await call('POST', path, {
+      token: admin.token,
+      body: { passwordKey: key },
+    })).status).toBe(204);
+    expect((await call('GET', '/v1/me', { token: admin.token })).status).toBe(401);
+    expect((await call('GET', '/v1/me', { token: secondSession.body.token })).status).toBe(401);
+    expect(await env.DB.prepare('SELECT id FROM teams WHERE id = ?').bind(teamId).first()).toBeNull();
+    const fresh = await registerUser(email);
+    expect(fresh.user.uid).not.toBe(admin.user.uid);
+  });
+
+  it('preserves a shared workspace and moves administration to its remaining member', async () => {
+    const { admin, teamId } = await adminWithTeam();
+    const member = await joinAsDev(teamId, admin.token);
+    await env.DB.prepare("INSERT INTO api_tool_documents VALUES (?, 'collection', 'demo', '', '{}', ?)")
+      .bind(teamId, new Date().toISOString()).run();
+    expect((await call('POST', '/v1/me/delete-account', {
+      token: admin.token,
+      body: { passwordKey: await passwordKey('pw:admin@example.com') },
+    })).status).toBe(204);
+    const me = await call('GET', '/v1/me', { token: member.token });
+    expect(me.body.membership).toMatchObject({ teamId, role: 'admin' });
+    expect(await env.DB.prepare('SELECT id FROM api_tool_documents WHERE team_id = ?').bind(teamId).first())
+      .toEqual({ id: 'demo' });
+  });
+});
 
 async function adminWithTeam() {
   const admin = await registerUser('admin@example.com', 'Admin');

@@ -10,6 +10,8 @@ import 'package:app_management_center/app/models/pro_entitlement.dart';
 import 'package:app_management_center/app/services/app_locale_service.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
+import 'package:app_management_center/app/services/auth_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/viet_qr_builder.dart';
@@ -22,6 +24,7 @@ import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/theme/glass_painter.dart';
 import 'package:app_management_center/app/theme/workspace_wallpaper.dart';
 import 'package:app_management_center/app/views/battery_progress_track.dart';
+import 'package:app_management_center/app/views/account_deletion_dialog.dart';
 import 'package:app_management_center/app/views/pro_badge.dart';
 import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:file_selector/file_selector.dart' as file_selector;
@@ -295,7 +298,7 @@ class _SettingsMasterRail extends StatelessWidget {
           : AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.45),
       child: ListView(
         children: [
-          for (final section in ShellSettingsSection.values) ...[
+          for (final section in ShellSettingsSection.available) ...[
             _SettingsSectionTile(
               section: section,
               selected: selected == section,
@@ -418,7 +421,7 @@ class _SettingsCompactTabs extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
-          for (final section in ShellSettingsSection.values) ...[
+          for (final section in ShellSettingsSection.available) ...[
             ChoiceChip(
               key: Key('settings-section-${section.name}'),
               avatar: Icon(section.icon, size: 16),
@@ -582,7 +585,7 @@ class _AppearanceSettingsSection extends StatelessWidget {
               spacing: 10,
               runSpacing: 10,
               children: [
-                for (final choice in AppThemeChoice.values)
+                for (final choice in AppThemeChoice.available)
                   _ThemePreviewCard(
                     choice: choice,
                     selected: theme.choice.value == choice,
@@ -601,12 +604,14 @@ class _AppearanceSettingsSection extends StatelessWidget {
             );
           }),
         ),
-        const SizedBox(height: 16),
-        const _BatteryProgressSettingsCard(),
-        const SizedBox(height: 16),
-        const _GlassEffectsSettingsCard(),
-        const SizedBox(height: 16),
-        const _WorkspaceWallpaperSettingsCard(),
+        if (!isMacStoreBuild) ...[
+          const SizedBox(height: 16),
+          const _BatteryProgressSettingsCard(),
+          const SizedBox(height: 16),
+          const _GlassEffectsSettingsCard(),
+          const SizedBox(height: 16),
+          const _WorkspaceWallpaperSettingsCard(),
+        ],
         const SizedBox(height: 16),
         _SettingsCard(
           title: tr('settings.scale_title'),
@@ -2506,6 +2511,14 @@ class _SecuritySettingsSection extends StatelessWidget {
           _SettingsCard(
             title: tr('settings.applock_title'),
             child: const _SettingsAppLockBody(),
+          ),
+        ],
+        if (Get.isRegistered<AuthService>() &&
+            Get.find<AuthService>().isAuthenticated) ...[
+          const SizedBox(height: 16),
+          _SettingsCard(
+            title: trBi('Tài khoản AMC', 'AMC account'),
+            child: AccountDeletionButton(auth: Get.find<AuthService>()),
           ),
         ],
       ],
