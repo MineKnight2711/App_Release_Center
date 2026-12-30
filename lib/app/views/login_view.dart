@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/views/account_deletion_dialog.dart';
+import 'package:app_management_center/app/views/privacy_policy_link.dart';
 import 'package:app_management_center/app/views/window_chrome.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -292,6 +294,13 @@ class _LoginViewState extends State<LoginView> {
                   _mode == _AuthPanelMode.signIn ? 'Login' : 'Register',
                 ),
               ),
+            ),
+          ],
+          if (isMacStoreBuild) ...[
+            const SizedBox(height: 8),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: PrivacyPolicyLink(key: Key('login-privacy-policy')),
             ),
           ],
         ],

@@ -23,8 +23,9 @@ import 'package:app_management_center/app/theme/clay_painter.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:app_management_center/app/theme/glass_painter.dart';
 import 'package:app_management_center/app/theme/workspace_wallpaper.dart';
-import 'package:app_management_center/app/views/battery_progress_track.dart';
 import 'package:app_management_center/app/views/account_deletion_dialog.dart';
+import 'package:app_management_center/app/views/battery_progress_track.dart';
+import 'package:app_management_center/app/views/privacy_policy_link.dart';
 import 'package:app_management_center/app/views/pro_badge.dart';
 import 'package:app_management_center/app/views/pro_paywall_dialog.dart';
 import 'package:file_selector/file_selector.dart' as file_selector;
@@ -2499,6 +2500,13 @@ class _SecuritySettingsSection extends StatelessWidget {
             ],
           ),
         ),
+        if (isMacStoreBuild) ...[
+          const SizedBox(height: 16),
+          _SettingsCard(
+            title: trBi('Quyền riêng tư', 'Privacy'),
+            child: const PrivacyPolicyLink(key: Key('security-privacy-policy')),
+          ),
+        ],
         if (hasWindowsAutoStart) ...[
           const SizedBox(height: 16),
           _SettingsCard(
