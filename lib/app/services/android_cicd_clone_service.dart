@@ -348,13 +348,33 @@ class AndroidCicdCloneService extends GetxService {
 
   static String? selectDefaultFlavor(List<String> flavors) {
     if (flavors.isEmpty) return null;
-    for (final flavor in flavors) {
-      if (flavor.toLowerCase() == 'production') return flavor;
+    for (final preferred in const ['prod', 'production']) {
+      for (final flavor in flavors) {
+        if (flavor.toLowerCase() == preferred) return flavor;
+      }
     }
     return flavors.first;
   }
 
-  File? _findAppGradleFile(String rootPath) {
+  static String? resolveReleaseFlavor(String projectPath) {
+    final envFile = File(p.join(projectPath, 'android', 'env.properties'));
+    if (envFile.existsSync()) {
+      final assignment = RegExp(r'^\s*ANDROID_FLAVOR\s*=\s*(.*?)\s*$');
+      for (final line in envFile.readAsLinesSync()) {
+        final flavor = assignment.firstMatch(line)?.group(1);
+        if (flavor != null && flavor.isNotEmpty) return flavor;
+      }
+    }
+    final inheritedFlavor = Platform.environment['ANDROID_FLAVOR']?.trim();
+    if (inheritedFlavor != null && inheritedFlavor.isNotEmpty) {
+      return inheritedFlavor;
+    }
+    final gradle = _findAppGradleFile(projectPath);
+    if (gradle == null) return null;
+    return selectDefaultFlavor(parseProductFlavors(gradle.readAsStringSync()));
+  }
+
+  static File? _findAppGradleFile(String rootPath) {
     final candidates = [
       File(p.join(rootPath, 'android', 'app', 'build.gradle')),
       File(p.join(rootPath, 'android', 'app', 'build.gradle.kts')),

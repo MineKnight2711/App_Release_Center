@@ -824,12 +824,13 @@ class _FakeReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
   int callCount = 0;
 
   @override
-  Future<int> buildReleaseApk(ReleaseProject project) async {
+  Future<int> buildReleaseApk(ReleaseProject project, {String? flavor}) async {
     callCount++;
     final output = await Directory(
       p.join(project.path, 'build', 'app', 'outputs', 'flutter-apk'),
     ).create(recursive: true);
-    final apk = File(p.join(output.path, 'app-release.apk'));
+    final name = flavor == null ? 'app-release.apk' : 'app-$flavor-release.apk';
+    final apk = File(p.join(output.path, name));
     if (apkSizeBytes <= 3) {
       await apk.writeAsBytes(List<int>.filled(apkSizeBytes, 1));
     } else {

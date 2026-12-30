@@ -9,7 +9,7 @@ import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 
 abstract class ReleaseApkBuildExecutor {
-  Future<int> buildReleaseApk(ReleaseProject project);
+  Future<int> buildReleaseApk(ReleaseProject project, {String? flavor});
 }
 
 class RunnerReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
@@ -19,7 +19,7 @@ class RunnerReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
   final ReleaseAutoHealerService? autoHealer;
 
   @override
-  Future<int> buildReleaseApk(ReleaseProject project) async {
+  Future<int> buildReleaseApk(ReleaseProject project, {String? flavor}) async {
     Future<CommandRunResult> runBuild({required bool trackStep}) {
       return runner.runCommandWithOutput(
         workingDirectory: project.path,
@@ -30,6 +30,7 @@ class RunnerReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
           'build',
           'apk',
           '--release',
+          if (flavor != null) ...['--flavor', flavor],
           ...ReleaseBuildEnvironment.flutterArguments(project.path),
         ],
         clearLog: false,
@@ -83,20 +84,22 @@ class ReleaseApkArtifactService extends GetxService {
   Future<ReleaseApkArtifact> buildAndRename({
     required ReleaseProject project,
     required String appDisplayName,
+    String? flavor,
   }) async {
     _requiredPubspecVersion(project);
 
-    final exitCode = await _buildExecutor.buildReleaseApk(project);
+    final exitCode = await _buildExecutor.buildReleaseApk(
+      project,
+      flavor: flavor,
+    );
     if (exitCode != 0) {
       throw ReleaseApkArtifactException(
         'Release APK build failed with exit code $exitCode.',
       );
     }
 
-    final outputDirectory = Directory(
-      p.join(project.path, 'build', 'app', 'outputs', 'flutter-apk'),
-    );
-    final source = _findReleaseApk(outputDirectory);
+    final outputDirectory = _releaseApkOutputDirectory(project);
+    final source = _findReleaseApk(outputDirectory, flavor);
     if (source == null) {
       throw ReleaseApkArtifactException(
         'Release APK was not found in ${outputDirectory.path}.',
@@ -108,15 +111,29 @@ class ReleaseApkArtifactService extends GetxService {
       appDisplayName: appDisplayName,
       source: source,
       outputDirectory: outputDirectory,
+      flavor: flavor,
     );
   }
 
   Future<ReleaseApkArtifact?> findExistingAndRename({
     required ReleaseProject project,
     required String appDisplayName,
+    String? flavor,
   }) async {
     final outputDirectory = _releaseApkOutputDirectory(project);
-    final source = _findReleaseApk(outputDirectory);
+    var source = _findReleaseApk(outputDirectory, flavor);
+    if (source == null && flavor != null) {
+      final versionName = _requiredPubspecVersion(
+        project,
+      ).split('+').first.trim();
+      final existing = File(
+        p.join(
+          outputDirectory.path,
+          _apkFileName(appDisplayName, versionName, _now(), flavor),
+        ),
+      );
+      if (existing.existsSync()) source = existing;
+    }
     if (source == null) return null;
 
     return _renameExistingApk(
@@ -124,6 +141,7 @@ class ReleaseApkArtifactService extends GetxService {
       appDisplayName: appDisplayName,
       source: source,
       outputDirectory: outputDirectory,
+      flavor: flavor,
     );
   }
 
@@ -138,14 +156,18 @@ class ReleaseApkArtifactService extends GetxService {
     required String appDisplayName,
     required File source,
     required Directory outputDirectory,
+    required String? flavor,
   }) async {
     final version = _requiredPubspecVersion(project);
 
     final versionName = version.split('+').first.trim();
     final buildDate = _now();
-    final fileName =
-        '${_safeFileSegment(appDisplayName)}_v'
-        '${_safeFileSegment(versionName)}_${_dateLabel(buildDate)}.apk';
+    final fileName = _apkFileName(
+      appDisplayName,
+      versionName,
+      buildDate,
+      flavor,
+    );
     final target = File(p.join(outputDirectory.path, fileName));
     if (!p.equals(source.path, target.path)) {
       if (target.existsSync()) {
@@ -173,10 +195,24 @@ class ReleaseApkArtifactService extends GetxService {
     return version;
   }
 
-  File? _findReleaseApk(Directory outputDirectory) {
-    final standard = File(p.join(outputDirectory.path, 'app-release.apk'));
+  String _apkFileName(
+    String appDisplayName,
+    String versionName,
+    DateTime buildDate,
+    String? flavor,
+  ) {
+    final flavorSuffix = flavor == null ? '' : '_${_safeFileSegment(flavor)}';
+    return '${_safeFileSegment(appDisplayName)}${flavorSuffix}_v'
+        '${_safeFileSegment(versionName)}_${_dateLabel(buildDate)}.apk';
+  }
+
+  File? _findReleaseApk(Directory outputDirectory, String? flavor) {
+    final name = flavor == null
+        ? 'app-release.apk'
+        : 'app-${flavor.toLowerCase()}-release.apk';
+    final standard = File(p.join(outputDirectory.path, name));
     if (standard.existsSync()) return standard;
-    if (!outputDirectory.existsSync()) return null;
+    if (flavor != null || !outputDirectory.existsSync()) return null;
 
     final candidates =
         outputDirectory.listSync().whereType<File>().where((file) {

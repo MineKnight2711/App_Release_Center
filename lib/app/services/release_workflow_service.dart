@@ -9,6 +9,7 @@ import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/release_workflow.dart';
 import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
 import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
+import 'package:app_management_center/app/services/android_cicd_clone_service.dart';
 import 'package:app_management_center/app/services/ch_play_project_inspector_service.dart';
 import 'package:app_management_center/app/services/ch_play_version_check_service.dart';
 import 'package:app_management_center/app/services/release_note_generation_service.dart';
@@ -192,6 +193,9 @@ class ReleaseWorkflowService extends GetxService {
           .where((line) => line.isNotEmpty)
           .toList(growable: false);
       final supportsSplit = await _supportsSplitBuildDeploy(fastfile);
+      final androidFlavor = AndroidCicdCloneService.resolveReleaseFlavor(
+        config.project.path,
+      );
       if (!supportsSplit) {
         _requiredScript(config.project, ReleaseScriptKind.deploy);
       }
@@ -206,6 +210,7 @@ class ReleaseWorkflowService extends GetxService {
           logLines: [
             'Branch Git: $branch',
             'Track: $normalizedTrack',
+            if (androidFlavor != null) 'Android flavor: $androidFlavor',
             'Version hiện tại: ${localVersion.raw}',
             'Version code trên CH Play ($normalizedTrack): $storeCode',
             'Version kế tiếp: $nextName+$nextCode',
@@ -265,6 +270,7 @@ class ReleaseWorkflowService extends GetxService {
         proposedVersion: '$nextName+$nextCode',
         changedFiles: changedFiles,
         supportsSplitBuildDeploy: supportsSplit,
+        androidFlavor: androidFlavor,
         steps: steps,
         createdAt: createdAt,
       );
@@ -944,7 +950,7 @@ class ReleaseWorkflowService extends GetxService {
   Future<_StepResult> _buildAab() async {
     final config = _config!;
     final lane = _requiredLane(config.project, 'build_aab');
-    final flavor = _readAndroidFlavor(config.project.path);
+    final flavor = currentRun.value!.androidFlavor;
 
     Future<CommandRunResult> runBuildLane({required bool trackStep}) {
       return runner.runFastlaneLaneWithOutput(
@@ -1051,7 +1057,7 @@ class ReleaseWorkflowService extends GetxService {
   Future<_StepResult> _deployBuiltAab() async {
     final config = _config!;
     final lane = _requiredLane(config.project, 'upload_to_chplay');
-    final flavor = _readAndroidFlavor(config.project.path);
+    final flavor = currentRun.value!.androidFlavor;
 
     return _withPlayEnvironment((environment) async {
       Future<CommandRunResult> runDeployLane({required bool trackStep}) {
@@ -1192,6 +1198,7 @@ class ReleaseWorkflowService extends GetxService {
 
   Future<_StepResult> _legacyBuildAndDeploy() async {
     final config = _config!;
+    final flavor = currentRun.value!.androidFlavor;
     final deployScript = _requiredScript(
       config.project,
       ReleaseScriptKind.deploy,
@@ -1209,6 +1216,7 @@ class ReleaseWorkflowService extends GetxService {
           ],
           environment: {
             ...environment,
+            'ANDROID_FLAVOR': ?flavor,
             if (config.project.hasLegacyDistributionPrompt)
               'DEPLOY_LEGACY_ARGS': '1',
             'UPLOAD_PLAY_IMAGES': config.uploadListingImages ? '1' : '0',
@@ -1435,6 +1443,7 @@ class ReleaseWorkflowService extends GetxService {
           appDisplayName: config.playProject.name,
           fullVersion: run.proposedVersion,
           releaseNotes: currentRun.value!.releaseNotes,
+          androidFlavor: run.androidFlavor,
         ),
       );
       artifactPath = postResult.artifactPath ?? artifactPath;
@@ -1686,19 +1695,6 @@ class ReleaseWorkflowService extends GetxService {
     await File(p.join(directory.path, 'default.txt')).writeAsString('$notes\n');
   }
 
-  String? _readAndroidFlavor(String projectPath) {
-    final envFile = File(p.join(projectPath, 'android', 'env.properties'));
-    if (!envFile.existsSync()) return null;
-    for (final line in envFile.readAsLinesSync()) {
-      final match = RegExp(
-        r'^\s*ANDROID_FLAVOR\s*=\s*(.*?)\s*$',
-      ).firstMatch(line);
-      final flavor = match?.group(1)?.trim();
-      if (flavor != null && flavor.isNotEmpty) return flavor;
-    }
-    return null;
-  }
-
   String? _artifactFromOutput(String output) {
     final matches = RegExp(
       r'ARC_AAB_PATH:(.+)',
@@ -1714,11 +1710,19 @@ class ReleaseWorkflowService extends GetxService {
       p.join(projectPath, 'build', 'app', 'outputs', 'bundle'),
     );
     if (!root.existsSync()) return null;
+    final flavor = currentRun.value?.androidFlavor?.toLowerCase();
     final files =
         root
             .listSync(recursive: true)
             .whereType<File>()
-            .where((file) => file.path.toLowerCase().endsWith('.aab'))
+            .where((file) {
+              final name = p.basename(file.path).toLowerCase();
+              return name.endsWith('.aab') &&
+                  (flavor == null ||
+                      name == 'app-$flavor-release.aab' ||
+                      p.basename(file.parent.path).toLowerCase() ==
+                          '${flavor}release');
+            })
             .toList()
           ..sort(
             (a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()),

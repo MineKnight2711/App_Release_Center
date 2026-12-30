@@ -294,7 +294,18 @@ esac
       },
     );
 
-    test('uses the first detected flavor when production is absent', () async {
+    test('prefers prod over dev and production', () {
+      expect(
+        AndroidCicdCloneService.selectDefaultFlavor([
+          'dev',
+          'production',
+          'prod',
+        ]),
+        'prod',
+      );
+    });
+
+    test('uses the first detected flavor without a production name', () async {
       final project = _createProject(
         tempDir,
         _groovyGradle(

@@ -74,13 +74,17 @@ void main() {
         hasPlayReleaseTools: true,
       );
 
-      await RunnerReleaseApkBuildExecutor(runner).buildReleaseApk(project);
+      final flavor = packageName == 'another_app' ? 'prod' : null;
+      await RunnerReleaseApkBuildExecutor(
+        runner,
+      ).buildReleaseApk(project, flavor: flavor);
 
       expect(runner.directory, root.path);
       expect(runner.arguments, [
         'build',
         'apk',
         '--release',
+        if (flavor != null) ...['--flavor', flavor],
         if (packageName == 'kysocccd') '--dart-define-from-file=env/env.json',
       ]);
     });
@@ -95,7 +99,7 @@ class _RecordingRunner extends ReleaseRunnerService {
   String resolveFlutterExecutable() => 'flutter';
 
   @override
-  Future<int> runCommand({
+  Future<CommandRunResult> runCommandWithOutput({
     required String workingDirectory,
     required String statusLabel,
     required String activePath,
@@ -110,6 +114,6 @@ class _RecordingRunner extends ReleaseRunnerService {
   }) async {
     directory = workingDirectory;
     this.arguments = arguments;
-    return 0;
+    return const CommandRunResult(exitCode: 0, output: '');
   }
 }

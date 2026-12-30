@@ -116,6 +116,53 @@ void main() {
     expect(await artifact.file.readAsString(), 'renamed-apk');
   });
 
+  test('builds and reuses only the requested flavor APK', () async {
+    final root = await Directory.systemTemp.createTemp('arc_apk_artifact_');
+    addTearDown(() => root.delete(recursive: true));
+    final executor = _FakeReleaseApkBuildExecutor();
+    final service = ReleaseApkArtifactService(
+      buildExecutor: executor,
+      now: () => DateTime(2026, 7, 21),
+    );
+    final project = _project(root, version: '2.0.1+45');
+    final output = await Directory(
+      p.join(root.path, 'build', 'app', 'outputs', 'flutter-apk'),
+    ).create(recursive: true);
+    final devApk = await File(
+      p.join(output.path, 'app-dev-release.apk'),
+    ).writeAsString('dev-bytes');
+    final standardApk = await File(
+      p.join(output.path, 'app-release.apk'),
+    ).writeAsString('standard-bytes');
+    expect(
+      await service.findExistingAndRename(
+        project: project,
+        appDisplayName: 'MPA',
+        flavor: 'prod',
+      ),
+      isNull,
+    );
+
+    final artifact = await service.buildAndRename(
+      project: project,
+      appDisplayName: 'MPA',
+      flavor: 'prod',
+    );
+    expect(executor.lastFlavor, 'prod');
+    expect(p.basename(artifact.file.path), 'MPA_prod_v2.0.1_21_07_2026.apk');
+    expect(await artifact.file.readAsString(), 'apk-bytes');
+    expect(await devApk.readAsString(), 'dev-bytes');
+    expect(await standardApk.readAsString(), 'standard-bytes');
+
+    final reused = await service.findExistingAndRename(
+      project: project,
+      appDisplayName: 'MPA',
+      flavor: 'prod',
+    );
+    expect(reused?.file.path, artifact.file.path);
+    expect(executor.callCount, 1);
+  });
+
   test('returns null when no existing release APK is available', () async {
     final root = await Directory.systemTemp.createTemp('arc_apk_artifact_');
     addTearDown(() => root.delete(recursive: true));
@@ -186,17 +233,22 @@ class _FakeReleaseApkBuildExecutor implements ReleaseApkBuildExecutor {
 
   final int exitCode;
   int callCount = 0;
+  String? lastFlavor;
 
   @override
-  Future<int> buildReleaseApk(ReleaseProject project) async {
+  Future<int> buildReleaseApk(ReleaseProject project, {String? flavor}) async {
     callCount++;
+    lastFlavor = flavor;
     if (exitCode != 0) return exitCode;
 
     final output = await Directory(
       p.join(project.path, 'build', 'app', 'outputs', 'flutter-apk'),
     ).create(recursive: true);
     await File(
-      p.join(output.path, 'app-release.apk'),
+      p.join(
+        output.path,
+        flavor == null ? 'app-release.apk' : 'app-$flavor-release.apk',
+      ),
     ).writeAsString('apk-bytes');
     return 0;
   }

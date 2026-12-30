@@ -1640,17 +1640,24 @@ class HomeController extends GetxController {
     lastConsoleError.value = null;
     _lastConsoleRetryAction = () => runFastlaneLane(lane);
     final customArgs = _customArgs();
+    final flavor =
+        lane.platform != 'ios' &&
+            (lane.name == 'build_aab' || lane.name == 'upload_to_chplay')
+        ? AndroidCicdCloneService.resolveReleaseFlavor(currentProject.path)
+        : null;
+    final environment = {
+      'FASTLANE_SKIP_SCREEN': '1',
+      'TTY_SCREEN_WIDTH': '120',
+      'TTY_SCREEN_HEIGHT': '40',
+      'ANDROID_FLAVOR': ?flavor,
+    };
     final healer = releaseHealer;
     if (healer == null) {
       await runner.runFastlaneLane(
         project: currentProject,
         lane: lane,
         args: customArgs,
-        environment: const {
-          'FASTLANE_SKIP_SCREEN': '1',
-          'TTY_SCREEN_WIDTH': '120',
-          'TTY_SCREEN_HEIGHT': '40',
-        },
+        environment: environment,
         clearLog: true,
       );
       await _refreshProjectSnapshot(currentProject.path);
@@ -1686,11 +1693,7 @@ class HomeController extends GetxController {
           project: currentProject,
           lane: lane,
           args: customArgs,
-          environment: const {
-            'FASTLANE_SKIP_SCREEN': '1',
-            'TTY_SCREEN_WIDTH': '120',
-            'TTY_SCREEN_HEIGHT': '40',
-          },
+          environment: environment,
           clearLog: attempt == 1,
         );
         return HealedAttemptOutput<CommandRunResult>(
@@ -2574,9 +2577,13 @@ class HomeController extends GetxController {
       final sendDriveLinkToTelegram =
           googleDriveReleaseSettings.value.sendApkLinkToTelegramEnabled;
       final appDisplayName = await _deployAppDisplayName(currentProject);
+      final flavor = AndroidCicdCloneService.resolveReleaseFlavor(
+        currentProject.path,
+      );
       final existingArtifact = await releaseApkArtifacts.findExistingAndRename(
         project: currentProject,
         appDisplayName: appDisplayName,
+        flavor: flavor,
       );
       final needsBuild = existingArtifact == null;
       runner.beginWorkflow(
@@ -2592,6 +2599,7 @@ class HomeController extends GetxController {
           await _buildReleaseApkArtifactForDrive(
             project: currentProject,
             appDisplayName: appDisplayName,
+            flavor: flavor,
           );
       if (existingArtifact == null) {
         runner.appendSystemLog('Đã build APK release: ${artifact.file.path}');
@@ -2977,6 +2985,7 @@ class HomeController extends GetxController {
       artifact = await releaseApkArtifacts.buildAndRename(
         project: context.project,
         appDisplayName: context.appDisplayName,
+        flavor: context.androidFlavor,
       );
       runner.appendSystemLog('APK release đã sẵn sàng: ${artifact.file.path}');
     } catch (error) {
@@ -3008,12 +3017,14 @@ class HomeController extends GetxController {
   Future<ReleaseApkArtifact> _buildReleaseApkArtifactForDrive({
     required ReleaseProject project,
     required String appDisplayName,
+    required String? flavor,
   }) async {
     googleDriveReleaseStatus.value =
         'Chưa có APK release; đang build APK mới...';
     return releaseApkArtifacts.buildAndRename(
       project: project,
       appDisplayName: appDisplayName,
+      flavor: flavor,
     );
   }
 
@@ -3122,6 +3133,11 @@ class HomeController extends GetxController {
             googleDriveReleaseSettings.value.sendApkLinkToTelegramEnabled);
     final args = _deployArgs(currentProject, playChoice);
     final deployEnvironment = Map<String, String>.from(environment);
+    final flavor = shouldUpload
+        ? deployEnvironment['ANDROID_FLAVOR'] ??
+              AndroidCicdCloneService.resolveReleaseFlavor(currentProject.path)
+        : null;
+    if (flavor != null) deployEnvironment['ANDROID_FLAVOR'] = flavor;
     if (currentProject.hasPlayReleaseTools) {
       deployEnvironment['UPLOAD_PLAY_IMAGES'] = uploadPlayListingImages.value
           ? '1'
@@ -3209,6 +3225,7 @@ class HomeController extends GetxController {
         final artifact = await releaseApkArtifacts.buildAndRename(
           project: currentProject,
           appDisplayName: appDisplayName,
+          flavor: flavor,
         );
         runner.appendSystemLog(
           'APK release đã sẵn sàng: ${artifact.file.path}',

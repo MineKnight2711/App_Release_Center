@@ -71,6 +71,47 @@ void main() {
   );
 
   test(
+    'pins one Android flavor for AAB build, upload, and APK delivery',
+    () async {
+      final harness = await _WorkflowHarness.create();
+      addTearDown(harness.dispose);
+      File(p.join(harness.project.path, 'android', 'app', 'build.gradle'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('''
+android {
+  productFlavors {
+    dev {}
+    prod {}
+  }
+}
+''');
+      final prepared = await harness.prepare();
+      expect(prepared.androidFlavor, 'prod');
+      expect(
+        ReleaseWorkflowRun.fromJson(prepared.toJson()).androidFlavor,
+        'prod',
+      );
+
+      File(
+        p.join(harness.project.path, 'android', 'env.properties'),
+      ).writeAsStringSync('ANDROID_FLAVOR=dev\n');
+      String? deliveredFlavor;
+      final completed = await harness.service.start(
+        postProcessor: (context) async {
+          deliveredFlavor = context.androidFlavor;
+          return const ReleaseWorkflowPostResult();
+        },
+      );
+
+      expect(completed.isCompleted, isTrue);
+      expect(harness.runner.lastBuildArgs, contains('flavor:prod'));
+      expect(harness.runner.lastDeployArgs, contains('flavor:prod'));
+      expect(deliveredFlavor, 'prod');
+      expect((await harness.prepare()).androidFlavor, 'dev');
+    },
+  );
+
+  test(
     'retry resumes at deploy without repeating version, notes, commit, or build',
     () async {
       final analytics = AnalyticsRecorder();
@@ -638,6 +679,7 @@ class _FakeWorkflowRunner extends ReleaseRunnerService {
   int buildRuns = 0;
   int deployRuns = 0;
   int legacyDeployRuns = 0;
+  List<String> lastBuildArgs = const [];
   List<String> lastDeployArgs = const [];
   List<String> lastLegacyArgs = const [];
   Map<String, String> lastLegacyEnvironment = const {};
@@ -706,6 +748,7 @@ class _FakeWorkflowRunner extends ReleaseRunnerService {
   }) async {
     if (lane.name == 'build_aab') {
       buildRuns++;
+      lastBuildArgs = args;
       final artifact = File(
         p.join(
           project.path,

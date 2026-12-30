@@ -221,6 +221,7 @@ class ReleaseWorkflowRun {
     required this.supportsSplitBuildDeploy,
     required this.steps,
     required this.createdAt,
+    this.androidFlavor,
     this.startedAt,
     this.finishedAt,
     this.releaseNotes = '',
@@ -238,6 +239,7 @@ class ReleaseWorkflowRun {
   final bool supportsSplitBuildDeploy;
   final List<ReleaseWorkflowStepRun> steps;
   final DateTime createdAt;
+  final String? androidFlavor;
   final DateTime? startedAt;
   final DateTime? finishedAt;
   final String releaseNotes;
@@ -273,6 +275,7 @@ class ReleaseWorkflowRun {
     'proposedVersion': proposedVersion,
     'changedFiles': changedFiles.take(50).toList(),
     'supportsSplitBuildDeploy': supportsSplitBuildDeploy,
+    if (androidFlavor != null) 'androidFlavor': androidFlavor,
     'steps': [for (final step in steps) step.toJson()],
     'createdAt': createdAt.toUtc().toIso8601String(),
     'startedAt': startedAt?.toUtc().toIso8601String(),
@@ -305,6 +308,7 @@ class ReleaseWorkflowRun {
                   .toList()
             : const [],
         createdAt: _date(json['createdAt']) ?? DateTime.now(),
+        androidFlavor: json['androidFlavor']?.toString(),
         startedAt: _date(json['startedAt']),
         finishedAt: _date(json['finishedAt']),
         releaseNotes: json['releaseNotes']?.toString() ?? '',
@@ -358,6 +362,7 @@ class ReleaseWorkflowRun {
       supportsSplitBuildDeploy: supportsSplitBuildDeploy,
       steps: steps ?? this.steps,
       createdAt: createdAt,
+      androidFlavor: androidFlavor,
       startedAt: clearStartedAt ? null : startedAt ?? this.startedAt,
       finishedAt: clearFinishedAt ? null : finishedAt ?? this.finishedAt,
       releaseNotes: releaseNotes ?? this.releaseNotes,
@@ -374,12 +379,14 @@ class ReleaseWorkflowPostContext {
     required this.appDisplayName,
     required this.fullVersion,
     required this.releaseNotes,
+    this.androidFlavor,
   });
 
   final ReleaseProject project;
   final String appDisplayName;
   final String fullVersion;
   final String releaseNotes;
+  final String? androidFlavor;
 }
 
 class ReleaseWorkflowPostResult {
