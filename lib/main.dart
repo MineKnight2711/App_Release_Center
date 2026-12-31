@@ -20,6 +20,7 @@ import 'package:app_management_center/app/modules/gold_price/gold_widget_window.
 import 'package:app_management_center/app/bindings/app_binding.dart';
 import 'package:app_management_center/app/config/backend_config.dart';
 import 'package:app_management_center/app/services/legacy_storage_migration_service.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/services/app_locale_service.dart';
 import 'package:app_management_center/app/services/theme_service.dart';
 import 'package:app_management_center/app/services/app_settings_service.dart';
@@ -45,13 +46,15 @@ Future<void> main(List<String> args) async {
     runApp(const ReminderPopupApp());
     return;
   }
-  if (args.contains('--gold-widget-window')) {
+  if (!isMacStoreBuild && args.contains('--gold-widget-window')) {
     runApp(const GoldDesktopWidgetApp());
     return;
   }
-  final goldWidgetSmoke = args
-      .where((a) => a.startsWith('--gold-widget-smoke-report='))
-      .firstOrNull;
+  final goldWidgetSmoke = isMacStoreBuild
+      ? null
+      : args
+            .where((a) => a.startsWith('--gold-widget-smoke-report='))
+            .firstOrNull;
   if (goldWidgetSmoke != null) {
     final reportPath = goldWidgetSmoke.substring(
       '--gold-widget-smoke-report='.length,
@@ -323,7 +326,7 @@ class AppManagementCenterApp extends StatelessWidget {
               child: Stack(
                 children: [
                   child ?? const SizedBox.shrink(),
-                  const GoldWidgetFallbackOverlay(),
+                  if (!isMacStoreBuild) const GoldWidgetFallbackOverlay(),
                 ],
               ),
             ),

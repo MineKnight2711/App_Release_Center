@@ -166,10 +166,10 @@ class AppGuardPhoneService {
 
   /// Whether this phone asked to be buzzed for alerts.
   Future<bool> pushEnabled() async =>
-      (await _store.read(key: _enabledKey)) == '1+push';
+      _push.supported && (await _store.read(key: _enabledKey)) == '1+push';
 
   /// Publishes this phone's keys to the relay so the desktop can trust it.
-  /// With [push], also hands over the FCM token for alerts.
+  /// With [push], also hands over the push token for alerts.
   Future<void> enable({bool push = true}) async {
     final keys = await this.keys();
     var token = '';

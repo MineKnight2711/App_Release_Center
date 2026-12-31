@@ -16,7 +16,6 @@ import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/release_workflow.dart';
-import 'package:app_management_center/app/models/resource_catalog.dart';
 import 'package:app_management_center/app/models/telegram_release_settings.dart';
 import 'package:app_management_center/app/modules/release_healer/models/release_healer_models.dart';
 import 'package:app_management_center/app/modules/release_healer/services/release_auto_healer_service.dart';
@@ -46,19 +45,14 @@ import 'package:app_management_center/app/services/release_installer_artifact_se
 import 'package:app_management_center/app/services/release_note_generation_service.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:app_management_center/app/services/release_workflow_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_crypto_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_excel_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_password_store_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
 import 'package:app_management_center/app/services/telegram_release_notification_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:uuid/uuid.dart';
 
 enum PlayUploadChoice { ask, upload, skip }
 
@@ -90,19 +84,15 @@ class HomeController extends GetxController {
     required this.appStoreVersionChecker,
     IosReleaseWorkflowService? iosRelease,
     RemoteIosReleaseService? remoteIosRelease,
-    ResourceCatalogPasswordStoreService? resourceCatalogPasswords,
-    ResourceCatalogExcelService? resourceCatalogExcel,
     CiCdDependencyDoctorService? cicdDoctor,
     CiCdDependencyInstallerService? cicdInstaller,
-    Uuid? uuid,
     MachinePowerService? machineShutdown,
     Future<String?> Function()? resolveArfExecutable,
     this.iosExportCompliance = const IosExportComplianceService(),
   }) : _iosReleaseOverride = iosRelease,
        _remoteIosReleaseOverride = remoteIosRelease,
        _resolveArfExecutableOverride = resolveArfExecutable,
-       arfRunner =
-           arfRunner ?? ReleaseRunnerService(notificationService: notifications),
+       arfRunner = arfRunner ?? ReleaseRunnerService(),
        releaseHealer =
            releaseHealer ??
            (Get.isRegistered<ReleaseAutoHealerService>()
@@ -124,16 +114,6 @@ class HomeController extends GetxController {
            ),
        cicdDoctor = cicdDoctor ?? CiCdDependencyDoctorService(),
        cicdInstaller = cicdInstaller ?? const CiCdDependencyInstallerService() {
-    final passwordStore =
-        resourceCatalogPasswords ?? ResourceCatalogPasswordStoreService();
-    this.resourceCatalogPasswords = passwordStore;
-    this.resourceCatalogExcel =
-        resourceCatalogExcel ??
-        ResourceCatalogExcelService(
-          crypto: ResourceCatalogCryptoService(env: geminiEnv),
-          passwordStore: passwordStore,
-        );
-    _uuid = uuid ?? const Uuid();
     this.machineShutdown = machineShutdown ?? MachinePowerService();
   }
 
@@ -207,9 +187,6 @@ class HomeController extends GetxController {
       );
   final CiCdDependencyDoctorService cicdDoctor;
   final CiCdDependencyInstallerService cicdInstaller;
-  late final ResourceCatalogPasswordStoreService resourceCatalogPasswords;
-  late final ResourceCatalogExcelService resourceCatalogExcel;
-  late final Uuid _uuid;
   late final MachinePowerService machineShutdown;
   final shutdownAfterDeploy = false.obs;
 
@@ -276,15 +253,6 @@ class HomeController extends GetxController {
   final hasGoogleDriveOAuthClientSecret = false.obs;
   final hasGoogleDriveCredentials = false.obs;
   final googleDriveReleaseStatus = ''.obs;
-  final resourceCatalogItems = <ResourceCatalogItem>[].obs;
-  final resourcePasswordEntries = <ResourcePasswordEntry>[].obs;
-  final selectedResourceCatalogKind = Rxn<ResourceCatalogKind>();
-  final resourceCatalogSearch = ''.obs;
-  final revealedResourcePasswordIds = <String>{}.obs;
-  final revealedResourcePasswords = <String, String>{}.obs;
-  final isExportingResourceCatalog = false.obs;
-  final isImportingResourceCatalog = false.obs;
-  final resourceCatalogStatus = ''.obs;
   final cicdDependencySnapshot = Rxn<CiCdDependencySnapshot>();
   final selectedCiCdSetupOptionIds = CiCdSetupCatalog.defaultSelectedIds.obs;
   final cicdInstallSteps = <CiCdInstallStep>[].obs;
@@ -306,7 +274,6 @@ class HomeController extends GetxController {
   final stdinController = TextEditingController();
   final notificationEndpointController = TextEditingController();
   final notificationTokenController = TextEditingController();
-  final resourceCatalogSearchController = TextEditingController();
   final _sessionChPlayCredentials = <String, ChPlayCredentials>{};
   final _sessionAppStoreCredentials = <String, AppStoreCredentials>{};
   _GeneratedReleaseContext? _generatedReleaseContext;
@@ -351,7 +318,6 @@ class HomeController extends GetxController {
       _syncGoogleDriveFormState,
     );
     releaseNotesController.addListener(_syncReleaseNoteState);
-    resourceCatalogSearchController.addListener(_syncResourceCatalogSearch);
     recentPaths.assignAll(_initialProjectPaths());
     _loadGeminiApiKey();
     _loadTelegramReleaseState();
@@ -380,7 +346,6 @@ class HomeController extends GetxController {
       _syncGoogleDriveFormState,
     );
     releaseNotesController.removeListener(_syncReleaseNoteState);
-    resourceCatalogSearchController.removeListener(_syncResourceCatalogSearch);
     releaseNotesController.dispose();
     geminiApiKeyController.dispose();
     releaseNotePromptController.dispose();
@@ -392,7 +357,6 @@ class HomeController extends GetxController {
     stdinController.dispose();
     notificationEndpointController.dispose();
     notificationTokenController.dispose();
-    resourceCatalogSearchController.dispose();
     super.onClose();
   }
 
@@ -660,303 +624,6 @@ class HomeController extends GetxController {
       dialogTitle: 'Chọn Android keystore',
       extensions: const ['jks', 'keystore'],
     );
-  }
-
-  bool get canUseResourceCatalog => project.value != null;
-
-  bool get isResourceCatalogBusy {
-    return isExportingResourceCatalog.value || isImportingResourceCatalog.value;
-  }
-
-  List<ResourceCatalogItem> get filteredResourceCatalogItems {
-    final query = resourceCatalogSearch.value.trim().toLowerCase();
-    final kind = selectedResourceCatalogKind.value;
-    return resourceCatalogItems
-        .where((entry) => kind == null || entry.kind == kind)
-        .where((entry) => _matchesResourceCatalogItem(entry, query))
-        .toList();
-  }
-
-  List<ResourcePasswordEntry> get filteredResourcePasswordEntries {
-    final query = resourceCatalogSearch.value.trim().toLowerCase();
-    return resourcePasswordEntries
-        .where((entry) => _matchesResourcePasswordEntry(entry, query))
-        .toList();
-  }
-
-  void setResourceCatalogKindFilter(ResourceCatalogKind? kind) {
-    selectedResourceCatalogKind.value = kind;
-  }
-
-  Future<void> upsertResourceCatalogItem(ResourceCatalogItem item) async {
-    final currentProject = project.value;
-    if (currentProject == null) {
-      resourceCatalogStatus.value = 'Chọn dự án trước khi lưu tài nguyên.';
-      return;
-    }
-
-    final title = item.title.trim();
-    final url = item.url.trim();
-    final localPath = item.localPath.trim();
-    if (title.isEmpty && url.isEmpty && localPath.isEmpty) {
-      resourceCatalogStatus.value = 'Nhập tiêu đề, link hoặc đường dẫn.';
-      return;
-    }
-
-    final now = DateTime.now().toUtc();
-    final updated = item.copyWith(
-      id: item.id.trim().isEmpty ? _uuid.v4() : item.id.trim(),
-      title: title.isEmpty
-          ? url.isEmpty
-                ? localPath
-                : url
-          : title,
-      url: url,
-      localPath: localPath,
-      environment: item.environment.trim(),
-      owner: item.owner.trim(),
-      notes: item.notes.trim(),
-      tags: _normalizedTags(item.tags),
-      updatedAt: now,
-    );
-
-    final entries = resourceCatalogItems.toList();
-    final index = entries.indexWhere((entry) => entry.id == updated.id);
-    if (index >= 0) {
-      entries[index] = updated;
-    } else {
-      entries.add(updated);
-    }
-    entries.sort(_compareResourceCatalogItems);
-    resourceCatalogItems.assignAll(entries);
-    await _saveResourceCatalogForProject(currentProject.path);
-    resourceCatalogStatus.value = 'Đã lưu tài nguyên.';
-  }
-
-  Future<void> deleteResourceCatalogItem(ResourceCatalogItem item) async {
-    final currentProject = project.value;
-    if (currentProject == null) return;
-    resourceCatalogItems.removeWhere((entry) => entry.id == item.id);
-    await _saveResourceCatalogForProject(currentProject.path);
-    resourceCatalogStatus.value = 'Đã xoá tài nguyên.';
-  }
-
-  Future<void> upsertResourcePasswordEntry(
-    ResourcePasswordEntry entry, {
-    String? password,
-  }) async {
-    final currentProject = project.value;
-    if (currentProject == null) {
-      resourceCatalogStatus.value = 'Chọn dự án trước khi lưu mật khẩu.';
-      return;
-    }
-
-    final site = entry.site.trim();
-    final loginUrl = entry.loginUrl.trim();
-    final username = entry.username.trim();
-    if (site.isEmpty && loginUrl.isEmpty && username.isEmpty) {
-      resourceCatalogStatus.value = 'Nhập trang, URL đăng nhập hoặc tài khoản.';
-      return;
-    }
-
-    final secretKey = entry.secretKey.trim().isEmpty
-        ? _uuid.v4()
-        : entry.secretKey.trim();
-    final updated = entry.copyWith(
-      id: entry.id.trim().isEmpty ? _uuid.v4() : entry.id.trim(),
-      secretKey: secretKey,
-      site: site.isEmpty ? loginUrl : site,
-      loginUrl: loginUrl,
-      username: username,
-      environment: entry.environment.trim(),
-      owner: entry.owner.trim(),
-      twoFactorLocation: entry.twoFactorLocation.trim(),
-      notes: entry.notes.trim(),
-      tags: _normalizedTags(entry.tags),
-      updatedAt: DateTime.now().toUtc(),
-    );
-
-    if (password != null) {
-      await resourceCatalogPasswords.save(secretKey, password);
-      if (revealedResourcePasswordIds.contains(updated.id)) {
-        if (password.isEmpty) {
-          hideResourcePassword(updated.id);
-        } else {
-          revealedResourcePasswords[updated.id] = password;
-        }
-      }
-    }
-
-    final entries = resourcePasswordEntries.toList();
-    final index = entries.indexWhere((entry) => entry.id == updated.id);
-    if (index >= 0) {
-      final previous = entries[index];
-      if (previous.secretKey != updated.secretKey) {
-        await resourceCatalogPasswords.delete(previous.secretKey);
-      }
-      entries[index] = updated;
-    } else {
-      entries.add(updated);
-    }
-    entries.sort(_compareResourcePasswordEntries);
-    resourcePasswordEntries.assignAll(entries);
-    await _saveResourceCatalogForProject(currentProject.path);
-    resourceCatalogStatus.value = 'Đã lưu mật khẩu.';
-  }
-
-  Future<void> deleteResourcePasswordEntry(ResourcePasswordEntry entry) async {
-    final currentProject = project.value;
-    if (currentProject == null) return;
-    resourcePasswordEntries.removeWhere(
-      (candidate) => candidate.id == entry.id,
-    );
-    hideResourcePassword(entry.id);
-    await resourceCatalogPasswords.delete(entry.secretKey);
-    await _saveResourceCatalogForProject(currentProject.path);
-    resourceCatalogStatus.value = 'Đã xoá mật khẩu.';
-  }
-
-  Future<String?> revealResourcePassword(ResourcePasswordEntry entry) async {
-    final password = await resourceCatalogPasswords.read(entry.secretKey);
-    if (password == null || password.isEmpty) {
-      hideResourcePassword(entry.id);
-      resourceCatalogStatus.value = 'Mục này chưa lưu mật khẩu.';
-      return null;
-    }
-
-    revealedResourcePasswordIds.add(entry.id);
-    revealedResourcePasswords[entry.id] = password;
-    return password;
-  }
-
-  void hideResourcePassword(String entryId) {
-    revealedResourcePasswordIds.remove(entryId);
-    revealedResourcePasswords.remove(entryId);
-  }
-
-  Future<void> copyResourcePassword(ResourcePasswordEntry entry) async {
-    final password = await resourceCatalogPasswords.read(entry.secretKey);
-    if (password == null || password.isEmpty) {
-      resourceCatalogStatus.value = 'Mục này chưa lưu mật khẩu.';
-      return;
-    }
-
-    await Clipboard.setData(ClipboardData(text: password));
-    resourceCatalogStatus.value = 'Đã sao chép mật khẩu.';
-  }
-
-  Future<void> copyResourceCatalogValue(String value) async {
-    final text = value.trim();
-    if (text.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    resourceCatalogStatus.value = 'Đã sao chép.';
-  }
-
-  Future<void> openResourceCatalogItem(ResourceCatalogItem item) async {
-    if (item.hasUrl) {
-      final launched = await _launchUrlText(item.url);
-      resourceCatalogStatus.value = launched
-          ? 'Đã mở tài nguyên.'
-          : 'Không mở được URL tài nguyên.';
-      return;
-    }
-
-    if (item.hasLocalPath) {
-      final opened = await _openLocalPath(item.localPath);
-      resourceCatalogStatus.value = opened
-          ? 'Đã mở đường dẫn tài nguyên.'
-          : 'Không mở được đường dẫn tài nguyên.';
-    }
-  }
-
-  Future<void> openResourcePasswordLogin(ResourcePasswordEntry entry) async {
-    if (!entry.hasLoginUrl) return;
-    final launched = await _launchUrlText(entry.loginUrl);
-    resourceCatalogStatus.value = launched
-        ? 'Đã mở trang đăng nhập.'
-        : 'Không mở được URL đăng nhập.';
-  }
-
-  Future<ResourceCatalogExcelExportResult?> exportResourceCatalogExcel() async {
-    final currentProject = project.value;
-    if (currentProject == null) {
-      resourceCatalogStatus.value = 'Chọn dự án trước khi xuất.';
-      return null;
-    }
-    if (resourceCatalogItems.isEmpty && resourcePasswordEntries.isEmpty) {
-      resourceCatalogStatus.value = 'Thêm ít nhất một mục vào danh mục.';
-      return null;
-    }
-
-    final outputPath = await _pickSaveFilePath(
-      dialogTitle: 'Xuất danh mục tài nguyên',
-      suggestedName: '${_safeFileName(currentProject.name)}_resources.xlsx',
-      extensions: const ['xlsx'],
-    );
-    if (outputPath == null) return null;
-
-    isExportingResourceCatalog.value = true;
-    resourceCatalogStatus.value = 'Đang xuất danh mục tài nguyên...';
-    try {
-      final result = await resourceCatalogExcel.exportCatalog(
-        outputPath: _withExtension(outputPath, '.xlsx'),
-        resources: resourceCatalogItems.toList(),
-        passwords: resourcePasswordEntries.toList(),
-      );
-      resourceCatalogStatus.value =
-          'Đã xuất ${result.resourceCount} tài nguyên và ${result.passwordCount} mật khẩu.';
-      return result;
-    } catch (error) {
-      resourceCatalogStatus.value = 'Xuất danh mục tài nguyên lỗi: $error';
-      return null;
-    } finally {
-      isExportingResourceCatalog.value = false;
-    }
-  }
-
-  Future<ResourceCatalogExcelImportResult?> importResourceCatalogExcel() async {
-    final currentProject = project.value;
-    if (currentProject == null) {
-      resourceCatalogStatus.value = 'Chọn dự án trước khi nhập.';
-      return null;
-    }
-
-    final inputPath = await _pickFilePath(
-      dialogTitle: 'Nhập danh mục tài nguyên',
-      extensions: const ['xlsx'],
-    );
-    if (inputPath == null) return null;
-
-    isImportingResourceCatalog.value = true;
-    resourceCatalogStatus.value = 'Đang nhập danh mục tài nguyên...';
-    try {
-      final previousSecrets = resourcePasswordEntries
-          .map((entry) => entry.secretKey)
-          .toSet();
-      final result = await resourceCatalogExcel.importCatalog(
-        projectPath: currentProject.path,
-        inputPath: inputPath,
-      );
-      resourceCatalogItems.assignAll(result.bundle.resources);
-      resourcePasswordEntries.assignAll(result.bundle.passwords);
-      final importedSecrets = result.bundle.passwords
-          .map((entry) => entry.secretKey)
-          .toSet();
-      for (final secretKey in previousSecrets.difference(importedSecrets)) {
-        await resourceCatalogPasswords.delete(secretKey);
-      }
-      revealedResourcePasswordIds.clear();
-      revealedResourcePasswords.clear();
-      await _saveResourceCatalogForProject(currentProject.path);
-      resourceCatalogStatus.value =
-          'Đã nhập ${result.resourceCount} tài nguyên và ${result.passwordCount} mật khẩu.';
-      return result;
-    } catch (error) {
-      resourceCatalogStatus.value = 'Nhập danh mục tài nguyên lỗi: $error';
-      return null;
-    } finally {
-      isImportingResourceCatalog.value = false;
-    }
   }
 
   Future<ChPlayCredentials> readChPlayCredentials(String projectId) async {
@@ -1281,7 +948,6 @@ class HomeController extends GetxController {
         _clearGeneratedReleaseContext(clearReleaseNotes: true);
       }
       project.value = loadedProject;
-      _loadResourceCatalogForProject(loadedProject.path);
       playUploadChoice.value = loadedProject.hasPlayReleaseTools
           ? PlayUploadChoice.ask
           : PlayUploadChoice.skip;
@@ -1295,13 +961,11 @@ class HomeController extends GetxController {
     } on FileSystemException catch (error) {
       _clearGeneratedReleaseContext(clearReleaseNotes: true);
       project.value = null;
-      _clearResourceCatalogState();
       projectError.value = error.message;
       _refreshCiCdInstallPlan();
     } catch (error) {
       _clearGeneratedReleaseContext(clearReleaseNotes: true);
       project.value = null;
-      _clearResourceCatalogState();
       projectError.value = error.toString();
       _refreshCiCdInstallPlan();
     } finally {
@@ -2756,13 +2420,7 @@ class HomeController extends GetxController {
     await notifications.saveSettings(updated);
     await notifications.saveApiToken(notificationTokenController.text);
     _syncNotificationStateFromStore();
-    notificationStatus.value = 'Đã lưu cài đặt thông báo.';
-  }
-
-  Future<void> setNotificationsEnabled(bool enabled) async {
-    final updated = notificationSettings.value.copyWith(enabled: enabled);
-    await notifications.saveSettings(updated);
-    _syncNotificationStateFromStore();
+    notificationStatus.value = 'Đã lưu cấu hình relay.';
   }
 
   Future<void> refreshLinkedNotificationDevices() async {
@@ -2786,32 +2444,18 @@ class HomeController extends GetxController {
           : 'Đã làm mới danh sách điện thoại.';
     } catch (error) {
       notificationStatus.value = error.toString();
-      runner.appendSystemLog('Làm mới thiết bị nhận thông báo lỗi: $error');
+      runner.appendSystemLog('Làm mới thiết bị liên kết lỗi: $error');
     } finally {
       isLoadingNotificationDevices.value = false;
     }
-  }
-
-  Future<void> toggleNotificationDevice(String deviceId, bool selected) async {
-    final ids = notificationSettings.value.selectedDeviceIds.toSet();
-    if (selected) {
-      ids.add(deviceId);
-    } else {
-      ids.remove(deviceId);
-    }
-
-    await notifications.saveSettings(
-      notificationSettings.value.copyWith(selectedDeviceIds: ids.toList()),
-    );
-    _syncNotificationStateFromStore();
   }
 
   Future<NotificationPairingSession?> createPhonePairing({
     List<String> scopes = const ['run'],
     String desktopId = '',
   }) async {
-    await saveNotificationConfiguration();
     try {
+      await saveNotificationConfiguration();
       final session = await notifications.createPairingSession(
         scopes: scopes,
         desktopId: desktopId,
@@ -2854,45 +2498,6 @@ class HomeController extends GetxController {
     } catch (error) {
       notificationStatus.value = error.toString();
       runner.appendSystemLog('Bỏ liên kết điện thoại lỗi: $error');
-    }
-  }
-
-  Future<void> sendTestNotification() async {
-    await saveNotificationConfiguration();
-    try {
-      await notifications.sendTestNotification();
-      notificationStatus.value = 'Đã gửi thông báo thử.';
-    } catch (error) {
-      notificationStatus.value = error.toString();
-      runner.appendSystemLog('Gửi thông báo thử lỗi: $error');
-    }
-  }
-
-  /// Sends a "release finished" push to every Android phone that turned
-  /// release notifications on, end to end through the relay and FCM.
-  Future<void> sendTestReleasePush() async {
-    await saveNotificationConfiguration();
-    try {
-      final result = await notifications.sendReleasePush(
-        const ReleasePushEvent(
-          outcome: ReleasePushOutcome.succeeded,
-          title: 'Thử thông báo release',
-          body:
-              'Máy tính gửi tới điện thoại được. Release thật sẽ báo xong '
-              'hoặc lỗi như thế này.',
-          tag: 'release-push-test',
-        ),
-      );
-      notificationStatus.value = result.devices == 0
-          ? 'Chưa có điện thoại nào bật thông báo release. Trong app Android: '
-                'Máy tính → Thông báo release.'
-          : result.failed == 0
-          ? 'Đã gửi thông báo release tới ${result.sent} điện thoại Android.'
-          : 'Gửi được ${result.sent}/${result.devices}: '
-                '${result.failures.join('; ')}';
-    } catch (error) {
-      notificationStatus.value = error.toString();
-      runner.appendSystemLog('Gửi thử thông báo release lỗi: $error');
     }
   }
 
@@ -3495,30 +3100,6 @@ class HomeController extends GetxController {
     return result?.files.single.path;
   }
 
-  Future<String?> _pickSaveFilePath({
-    required String dialogTitle,
-    required String suggestedName,
-    required List<String> extensions,
-  }) async {
-    if (Platform.isWindows) {
-      final location = await file_selector.getSaveLocation(
-        acceptedTypeGroups: [file_selector.XTypeGroup(extensions: extensions)],
-        initialDirectory: _existingDirectoryOrNull(_initialDirectory()),
-        suggestedName: suggestedName,
-        confirmButtonText: 'Lưu',
-      );
-      return location?.path;
-    }
-
-    return FilePicker.platform.saveFile(
-      dialogTitle: dialogTitle,
-      fileName: suggestedName,
-      initialDirectory: _initialDirectory(),
-      type: FileType.custom,
-      allowedExtensions: extensions,
-    );
-  }
-
   String? _existingDirectoryOrNull(String? path) {
     if (path == null || path.trim().isEmpty) return null;
     final normalizedPath = p.normalize(path);
@@ -3637,160 +3218,6 @@ class HomeController extends GetxController {
 
   void _syncReleaseNoteState() {
     hasReleaseNoteText.value = releaseNotesController.text.trim().isNotEmpty;
-  }
-
-  void _syncResourceCatalogSearch() {
-    resourceCatalogSearch.value = resourceCatalogSearchController.text.trim();
-  }
-
-  void _loadResourceCatalogForProject(String projectPath) {
-    final catalog = store.resourceCatalogForProject(projectPath);
-    resourceCatalogItems.assignAll(
-      catalog.resources.toList()..sort(_compareResourceCatalogItems),
-    );
-    resourcePasswordEntries.assignAll(
-      catalog.passwords.toList()..sort(_compareResourcePasswordEntries),
-    );
-    revealedResourcePasswordIds.clear();
-    revealedResourcePasswords.clear();
-    resourceCatalogStatus.value = '';
-  }
-
-  void _clearResourceCatalogState() {
-    resourceCatalogItems.clear();
-    resourcePasswordEntries.clear();
-    revealedResourcePasswordIds.clear();
-    revealedResourcePasswords.clear();
-    selectedResourceCatalogKind.value = null;
-    resourceCatalogStatus.value = '';
-  }
-
-  Future<void> _saveResourceCatalogForProject(String projectPath) async {
-    await store.saveResourceCatalog(
-      ResourceCatalogBundle(
-        projectPath: projectPath,
-        resources: resourceCatalogItems.toList(),
-        passwords: resourcePasswordEntries.toList(),
-      ),
-    );
-  }
-
-  bool _matchesResourceCatalogItem(ResourceCatalogItem entry, String query) {
-    if (query.isEmpty) return true;
-    return _searchSource([
-      entry.kind.label,
-      entry.title,
-      entry.url,
-      entry.localPath,
-      entry.environment,
-      entry.owner,
-      entry.notes,
-      ...entry.tags,
-    ]).contains(query);
-  }
-
-  bool _matchesResourcePasswordEntry(
-    ResourcePasswordEntry entry,
-    String query,
-  ) {
-    if (query.isEmpty) return true;
-    return _searchSource([
-      entry.site,
-      entry.loginUrl,
-      entry.username,
-      entry.environment,
-      entry.owner,
-      entry.twoFactorLocation,
-      entry.notes,
-      ...entry.tags,
-    ]).contains(query);
-  }
-
-  String _searchSource(Iterable<String> values) {
-    return values.join(' ').toLowerCase();
-  }
-
-  List<String> _normalizedTags(Iterable<String> tags) {
-    final seen = <String>{};
-    return tags
-        .expand((entry) => entry.split(','))
-        .map((entry) => entry.trim())
-        .where((entry) => entry.isNotEmpty)
-        .where((entry) => seen.add(entry.toLowerCase()))
-        .toList();
-  }
-
-  int _compareResourceCatalogItems(
-    ResourceCatalogItem a,
-    ResourceCatalogItem b,
-  ) {
-    final byKind = a.kind.index.compareTo(b.kind.index);
-    if (byKind != 0) return byKind;
-    return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-  }
-
-  int _compareResourcePasswordEntries(
-    ResourcePasswordEntry a,
-    ResourcePasswordEntry b,
-  ) {
-    return a.site.toLowerCase().compareTo(b.site.toLowerCase());
-  }
-
-  Future<bool> _launchUrlText(String value) async {
-    final uri = _urlFromInput(value);
-    if (uri == null) return false;
-    return launchUrl(uri, mode: LaunchMode.externalApplication);
-  }
-
-  Uri? _urlFromInput(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return null;
-    final parsed = Uri.tryParse(trimmed);
-    if (parsed != null &&
-        parsed.hasScheme &&
-        (parsed.scheme == 'http' || parsed.scheme == 'https')) {
-      return parsed;
-    }
-    return Uri.tryParse('https://$trimmed');
-  }
-
-  Future<bool> _openLocalPath(String value) async {
-    final resolvedPath = _resolvedCatalogPath(value);
-    if (!File(resolvedPath).existsSync() &&
-        !Directory(resolvedPath).existsSync()) {
-      return false;
-    }
-
-    if (Platform.isWindows) {
-      await Process.start('explorer.exe', [resolvedPath]);
-      return true;
-    }
-
-    return launchUrl(
-      Uri.file(resolvedPath),
-      mode: LaunchMode.externalApplication,
-    );
-  }
-
-  String _resolvedCatalogPath(String value) {
-    final trimmed = value.trim();
-    if (p.isAbsolute(trimmed)) return p.normalize(trimmed);
-    final currentProject = project.value;
-    if (currentProject == null) return p.normalize(trimmed);
-    return p.normalize(p.join(currentProject.path, trimmed));
-  }
-
-  String _safeFileName(String value) {
-    final sanitized = value.replaceAll(RegExp(r'[<>:"/\\|?*\x00-\x1F]'), '_');
-    return sanitized.trim().isEmpty ? 'resources' : sanitized.trim();
-  }
-
-  String _withExtension(String path, String extension) {
-    final normalized = p.normalize(path);
-    if (p.extension(normalized).toLowerCase() == extension.toLowerCase()) {
-      return normalized;
-    }
-    return '$normalized$extension';
   }
 
   void _clearGeneratedReleaseContext({bool clearReleaseNotes = false}) {

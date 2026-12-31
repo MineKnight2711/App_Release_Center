@@ -11,7 +11,6 @@ import '../../services/release_runner_service.dart';
 import 'catalog.dart';
 
 part 'git_host.dart';
-part 'progress_push.dart';
 part 'store_host.dart';
 part 'local_logs.dart';
 
@@ -74,7 +73,6 @@ class ArfHost {
     required this.runner,
     this.execute = invokeArf,
     this.storage,
-    this.pushProgress,
   });
 
   final List<ArfApp> Function() catalog;
@@ -82,9 +80,6 @@ class ArfHost {
   final ReleaseRunnerService runner;
   final ArfExecutor execute;
   final File? storage;
-  final Future<void> Function(ArfData)? pushProgress;
-  final _progressTimers = <(String, String), Timer>{};
-  final _sentProgress = <(String, String), String>{};
   final _previews = <String, ArfData>{};
   final _gitReviews = <String, ArfData>{};
   final _storeReviews = <String, ArfData>{};
@@ -128,7 +123,6 @@ class ArfHost {
           job['status'] = 'failed';
           job['error'] =
               'AMC đã bị ngắt. Thử lại để đối chiếu các bước đã chạy.';
-          _notifyProgress(job);
         }
       }
     }
@@ -149,10 +143,6 @@ class ArfHost {
     _previews.clear();
     _gitReviews.clear();
     _storeReviews.clear();
-    for (final timer in _progressTimers.values) {
-      timer.cancel();
-    }
-    _progressTimers.clear();
   }
 
   void _save() {
@@ -338,7 +328,6 @@ class ArfHost {
         for (final id in ids) {
           _previews.remove(id);
         }
-        _notifyProgress(incoming.first);
         return {'batchId': batch};
       case 'cancel':
       case 'retry':
@@ -367,7 +356,6 @@ class ArfHost {
             ..addAll(original);
           rethrow;
         }
-        _notifyProgress(job);
         return _publicJob(job);
       default:
         throw StateError('Lệnh AMC Remote không hợp lệ.');
@@ -435,7 +423,6 @@ class ArfHost {
       final group = pending == null ? _next() : [pending];
       if (group.isEmpty) return;
       final previous = <String, String>{};
-      final affected = group.toList();
       group.removeWhere((job) {
         try {
           _checkPolicy(job, true);
@@ -456,15 +443,7 @@ class ArfHost {
         }
         rethrow;
       }
-      if (pending == null) {
-        for (final job in affected) {
-          _notifyProgress(job);
-        }
-      }
-      if (group.isEmpty) {
-        if (pending != null) _notifyProgress(pending);
-        return;
-      }
+      if (group.isEmpty) return;
       runner.beginWorkflow(totalSteps: 1, label: 'AMC Remote');
       runner.beginWorkflowStep(group.map((j) => j['name']).join(' · '));
       try {
@@ -493,9 +472,6 @@ class ArfHost {
                 .millisecondsSinceEpoch;
           }
           _save();
-          if (pending == null || job['status'] != 'running') {
-            _notifyProgress(job);
-          }
         }
       } on _ArfProcessFailure catch (error) {
         for (final job in group.where((j) => j['status'] == 'running')) {
@@ -515,9 +491,6 @@ class ArfHost {
           success: group.every((j) => j['status'] != 'failed'),
         );
         _save();
-        for (final job in group) {
-          _notifyProgress(job);
-        }
       }
     } catch (e) {
       runner.appendSystemLog('AMC Remote gặp lỗi: $e');

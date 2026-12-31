@@ -148,8 +148,8 @@ toolchain, khóa ký và quyền truy cập store. Điện thoại gửi yêu c�
 
 ### Ghép điện thoại để chạy tác vụ
 
-1. Trên AMC Desktop, lưu endpoint và token desktop trong **Thông báo**.
-   Trong **Điều khiển từ xa**, bật **Trung chuyển lệnh từ điện thoại** và tạo
+1. Trên AMC Desktop, mở **Điều khiển từ xa → Kết nối relay** và lưu endpoint
+   cùng token desktop. Bật **Trung chuyển lệnh từ điện thoại** và tạo
    mã ghép điều khiển.
 2. Trên Android hoặc iPhone, nhập endpoint và mã ghép. Nếu dùng relay mặc định,
    endpoint là `https://amc-relay.huynhphuocdat2.workers.dev/api`.
@@ -158,9 +158,9 @@ toolchain, khóa ký và quyền truy cập store. Điện thoại gửi yêu c�
    được máy tính cho phép. Dùng **Release** để mở các bước release được hỗ trợ
    và **Khóa app** để xem trạng thái App Guard khi đã ghép tin cậy.
 
-Máy tính cần giữ AMC chạy và còn kết nối relay. Android có thông báo kết quả
-qua Firebase Cloud Messaging khi đã cấu hình. Dùng nút thử thông báo trên AMC
-để kiểm tra thiết lập.
+Máy tính cần giữ AMC chạy và còn kết nối relay. Mở AMC Remote để xem tiến
+trình release và cảnh báo App Guard. Bản Android này không nhận thông báo
+đẩy khi ứng dụng đóng.
 
 ### Phát hành qua App Release Flow (ARF)
 
@@ -207,11 +207,16 @@ tạo PR nháp hoặc chuyển/gộp về main sau khi xem trước và xác nh�
   thị trường. Dùng `AMC_API_BASE_URL` để ghi đè địa chỉ mặc định. Thứ tự ưu
   tiên là `--dart-define`, biến môi trường, rồi file `.env`. HTTP chỉ được
   chấp nhận với localhost.
+- **AMC Pro:** trước khi phát hành Worker có thay đổi billing, áp dụng
+  [migration quyền billing](cloudflare/amc-api/migrations/0009_billing_account_roles.sql)
+  rồi tạo bản ghi `billing_account_roles` cho từng ID tài khoản AMC đã được
+  xác minh độc lập. Đặt `is_admin = 1` cho người quản trị billing và
+  `is_founder = 1` cho Founder Pro. Bảng ban đầu rỗng. Người dùng xem ID tại
+  **Cài đặt → Bảo mật → Tài khoản AMC**. Bản AMC cập nhật dùng ID đó để cấp
+  hoặc thu hồi Pro trực tiếp.
 - **Relay và thông báo:** Worker nằm trong repository
   [AppReleaseCenterNotification](https://github.com/MineKnight2711/AppReleaseCenterNotification).
   Khi tự triển khai, cấu hình D1 và `DESKTOP_API_TOKEN` theo tài liệu repo relay.
-  Nếu triển khai thông báo Android, cấu hình thêm `FCM_SERVICE_ACCOUNT_JSON`
-  và dùng bản Android đã được cấu hình Firebase.
 - [Phạm vi thống kê và thứ tự cập nhật Worker](docs/feature-analytics-phase2.md).
 
 ## Phát triển từ mã nguồn

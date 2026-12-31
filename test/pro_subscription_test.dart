@@ -35,7 +35,7 @@ class _FakeProBillingDataSource implements ProBillingDataSource {
       expiresAt: DateTime.utc(2028, 1, 1),
     ),
   };
-  final Map<String, ProEntitlement> grantedByEmail = {};
+  final Map<String, ProEntitlement> grantedByUserId = {};
 
   @override
   Future<ProBillingStatusPayload> fetchStatus() async {
@@ -108,7 +108,7 @@ class _FakeProBillingDataSource implements ProBillingDataSource {
 
   @override
   Future<ProEntitlement> adminGrantPro({
-    required String email,
+    required String userId,
     required String planId,
     String note = '',
   }) async {
@@ -119,7 +119,7 @@ class _FakeProBillingDataSource implements ProBillingDataSource {
             source: 'admin_grant',
             note: note,
           );
-    grantedByEmail[email.trim().toLowerCase()] = next;
+    grantedByUserId[userId] = next;
     return next;
   }
 
@@ -208,37 +208,45 @@ void main() {
   });
 
   group('ProSubscriptionService', () {
-    test(
-      'auto-unlocks the 3 founder Pro emails and grants admin only to owner',
-      () async {
-        final store = await ProjectStoreService().init();
-        final theme = await ThemeService().init();
-        final auth = AuthService(sessionStore: store);
-        final pro = await ProSubscriptionService(
-          auth: auth,
-          theme: theme,
-        ).init();
+    test('requires server confirmation for founder and admin access', () async {
+      SharedPreferences.setMockInitialValues({
+        'amc_pro_entitlement_v1_founder-id': '{"tier":"founder_lifetime"}',
+      });
+      final store = await ProjectStoreService().init();
+      final theme = await ThemeService().init();
+      final auth = AuthService(sessionStore: store);
+      auth.profile.value = _profile(
+        uid: 'founder-id',
+        email: 'founder@test.invalid',
+      );
+      final api = _FakeProBillingDataSource();
+      final pro = await ProSubscriptionService(
+        auth: auth,
+        theme: theme,
+        dataSource: api,
+      ).init();
 
-        for (final email in [
-          'DATTOMMY@VIPMAIL.COM',
-          'hieupm@gmail.com',
-          'nguyenbanha1997@gmail.com',
-        ]) {
-          auth.profile.value = _profile(uid: 'u-$email', email: email);
-          expect(pro.isPro, isTrue, reason: '$email should be Pro');
-          expect(pro.entitlement.value.tier, ProTier.founderLifetime);
-          expect(pro.canUseTheme(AppThemeChoice.clayLight), isTrue);
-          expect(pro.canUseTheme(AppThemeChoice.clayDark), isTrue);
-          expect(pro.canUseTheme(AppThemeChoice.glassLight), isTrue);
-          expect(pro.canUseTheme(AppThemeChoice.glassDark), isTrue);
-          expect(
-            pro.isProAdmin,
-            email.toLowerCase() == 'dattommy@vipmail.com',
-            reason: 'Only owner should be billing admin',
-          );
-        }
-      },
-    );
+      expect(pro.isPro, isFalse);
+      await pro.refreshFromServer();
+      expect(pro.isPro, isFalse);
+      expect(pro.isProAdmin, isFalse);
+
+      api.entitlement = const ProEntitlement(tier: ProTier.founderLifetime);
+      api.isAdmin = true;
+      await pro.refreshFromServer();
+      expect(pro.isPro, isTrue);
+      expect(pro.entitlement.value.tier, ProTier.founderLifetime);
+      expect(pro.isProAdmin, isTrue);
+
+      api.entitlement = ProEntitlement.free;
+      api.isAdmin = false;
+      auth.profile.value = _profile(
+        uid: 'other-id',
+        email: 'founder@test.invalid',
+      );
+      expect(pro.isPro, isFalse);
+      expect(pro.isProAdmin, isFalse);
+    });
 
     test(
       'gates Pro themes for Free accounts, auto-downgrades, previews 30s, and unlocks on redeem',
@@ -313,7 +321,7 @@ void main() {
       final auth = AuthService(sessionStore: store);
       auth.profile.value = _profile(
         uid: 'owner-uid',
-        email: 'dattommy@vipmail.com',
+        email: 'owner@test.invalid',
       );
       final fakeApi = _FakeProBillingDataSource()..isAdmin = true;
       final pro = await ProSubscriptionService(
@@ -322,6 +330,7 @@ void main() {
         dataSource: fakeApi,
       ).init();
 
+      await pro.refreshFromServer();
       final created = await pro.createAdminLicenseKey(
         planId: 'pro_yearly',
         note: 'Khach A',
@@ -333,14 +342,14 @@ void main() {
       await pro.revokeAdminLicenseKey(created.id);
       expect(pro.adminKeys.first.isRevoked, isTrue);
 
-      final granted = await pro.grantProToEmail(
-        email: 'vip@test.invalid',
+      final granted = await pro.grantProToUser(
+        userId: 'vip-uid',
         planId: 'pro_lifetime',
         note: 'Direct transfer',
       );
       expect(granted, isTrue);
       expect(
-        fakeApi.grantedByEmail['vip@test.invalid']?.tier,
+        fakeApi.grantedByUserId['vip-uid']?.tier,
         ProTier.proLifetime,
       );
 
@@ -360,16 +369,19 @@ void main() {
   });
 
   group('AMC Pro UI & Paywall widget flows', () {
-    Future<({
-      ThemeService theme,
-      AppShellController shell,
-      ProSubscriptionService pro,
-      _FakeProBillingDataSource api,
-    })>
+    Future<
+      ({
+        ThemeService theme,
+        AppShellController shell,
+        ProSubscriptionService pro,
+        _FakeProBillingDataSource api,
+      })
+    >
     mountSettings(
       WidgetTester tester, {
       required String email,
       bool isAdmin = false,
+      bool isFounder = false,
       ShellSettingsSection initialSection = ShellSettingsSection.appearance,
     }) async {
       tester.view.physicalSize = const Size(1280, 820);
@@ -385,6 +397,9 @@ void main() {
       final auth = Get.put(AuthService(sessionStore: store));
       auth.profile.value = _profile(uid: 'u-$email', email: email);
       final api = _FakeProBillingDataSource()..isAdmin = isAdmin;
+      if (isFounder) {
+        api.entitlement = const ProEntitlement(tier: ProTier.founderLifetime);
+      }
       final pro = Get.put(
         await ProSubscriptionService(
           auth: auth,
@@ -463,12 +478,13 @@ void main() {
     );
 
     testWidgets(
-      'Owner (dattommy@vipmail.com) unlocks all Pro themes directly and sees Owner Admin billing panel',
+      'Provisioned founder and admin can use Pro themes and billing controls',
       (tester) async {
         final ctx = await mountSettings(
           tester,
-          email: 'dattommy@vipmail.com',
+          email: 'owner@test.invalid',
           isAdmin: true,
+          isFounder: true,
         );
 
         // Direct switch to Clay Sáng and Glass Tối without paywall

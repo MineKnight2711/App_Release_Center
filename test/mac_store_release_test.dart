@@ -16,6 +16,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('the market workspace respects the Mac App Store build flag', () async {
+    SharedPreferences.setMockInitialValues({});
+    final shell = AppShellController(store: await ProjectStoreService().init());
+
+    shell.openTool('goldPrice', marketAsset: 'fuel');
+
+    expect(shell.activeToolId.value, isMacStoreBuild ? isNull : 'goldPrice');
+    expect(shell.marketOpenNonce.value, isMacStoreBuild ? 0 : 1);
+  });
+
   testWidgets('login and Security open the localized AMC privacy policy', (
     tester,
   ) async {

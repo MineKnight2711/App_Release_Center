@@ -7,8 +7,10 @@ class AppDelegate: FlutterAppDelegate {
   var backgroundEnabled = false
   private var statusItem: NSStatusItem?
   private var backgroundChannel: FlutterMethodChannel?
+  #if !AMC_MAC_STORE
   private var goldWidgetChannel: FlutterMethodChannel?
   private var goldWidgetPanel: GoldWidgetPanel?
+  #endif
   private var terminating = false
   private var quitting = false
   var isQuitting: Bool { quitting }
@@ -40,7 +42,12 @@ class AppDelegate: FlutterAppDelegate {
             self.statusItem?.button?.image = NSImage(systemSymbolName: "desktopcomputer", accessibilityDescription: "App Management Center")
           }
           let menu = NSMenu()
-          for (title, selector) in [("Mở AMC", #selector(self.restoreAMC)), ("Giá vàng & xăng", #selector(self.openGoldWidgetDialog)), ("Thoát AMC", #selector(self.quitAMC))] {
+          var actions = [("Mở AMC", #selector(self.restoreAMC))]
+          #if !AMC_MAC_STORE
+          actions.append(("Giá vàng & xăng", #selector(self.openGoldWidgetDialog)))
+          #endif
+          actions.append(("Thoát AMC", #selector(self.quitAMC)))
+          for (title, selector) in actions {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
             item.target = self; menu.addItem(item)
           }
@@ -58,7 +65,9 @@ class AppDelegate: FlutterAppDelegate {
                             "windowClass": self.mainFlutterWindow.map { String(describing: type(of: $0)) } ?? "none"])
       case "quitNow":
         self.quitting = true
+        #if !AMC_MAC_STORE
         self.goldWidgetPanel?.hide()
+        #endif
         result(nil)
         if self.terminating { NSApp.reply(toApplicationShouldTerminate: true) }
         else { NSApp.terminate(nil) }
@@ -80,9 +89,12 @@ class AppDelegate: FlutterAppDelegate {
       default: result(FlutterMethodNotImplemented)
       }
     }
+    #if !AMC_MAC_STORE
     installGoldWidget(messenger)
+    #endif
   }
 
+  #if !AMC_MAC_STORE
   private func installGoldWidget(_ messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "amc/gold_widget", binaryMessenger: messenger)
     goldWidgetChannel = channel
@@ -108,15 +120,18 @@ class AppDelegate: FlutterAppDelegate {
       }
     }
   }
+  #endif
 
   @objc private func restoreAMC() {
     NSApp.activate(ignoringOtherApps: true)
     mainFlutterWindow?.makeKeyAndOrderFront(nil)
   }
+  #if !AMC_MAC_STORE
   @objc private func openGoldWidgetDialog() {
     restoreAMC()
     backgroundChannel?.invokeMethod("open", arguments: "goldWidget")
   }
+  #endif
   @objc private func quitAMC() { NSApp.terminate(nil) }
   override func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if quitting || backgroundChannel == nil { return .terminateNow }
@@ -157,6 +172,7 @@ class AppDelegate: FlutterAppDelegate {
   }
 }
 
+#if !AMC_MAC_STORE
 // MARK: - Native Floating Gold Price Widget (macOS)
 
 final class GoldWidgetPanel: NSObject, NSWindowDelegate {
@@ -822,3 +838,4 @@ final class GoldWidgetCardView: NSView {
     ctx.restoreGState()
   }
 }
+#endif

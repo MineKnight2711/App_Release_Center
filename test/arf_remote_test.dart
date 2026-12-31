@@ -387,18 +387,14 @@ void main() {
     },
   );
 
-  testWidgets('Mac reports progress without polling from the phone', (
-    tester,
-  ) async {
-    final pushed = <ArfData>[];
+  testWidgets('shows queued, running and done ARF jobs in history', (tester) async {
     final release = StreamController<ArfData>();
     late String jobId;
     host = ArfHost(
-      storage: File.fromUri(dir.uri.resolve('notify.json')),
+      storage: File.fromUri(dir.uri.resolve('progress.json')),
       settings: () => settings,
       catalog: () => apps,
       runner: ReleaseRunnerService(),
-      pushProgress: (update) async => pushed.add(update),
       execute: (input) {
         if (input['action'] != 'run') return execute(input);
         jobId = (input['jobs'] as List).single['id'];
@@ -407,24 +403,20 @@ void main() {
     );
     final ids = await preview();
     await enqueue([ids.first]);
-    await tester.pump(const Duration(seconds: 2));
-    expect(pushed.single['status'], 'queued');
+    expect((await history()).single['status'], 'queued');
+
     final drain = host.drain();
     await tester.pump();
     release.add({'id': jobId, 'status': 'running', 'step': 'Build AAB'});
     await tester.pump();
-    await tester.pump(const Duration(seconds: 2));
-    expect(pushed.last['detail'], 'Build AAB');
+    final running = (await history()).single;
+    expect(running['status'], 'running');
+    expect(running['step'], 'Build AAB');
+
     release.add({'id': jobId, 'status': 'done'});
     await release.close();
     await drain;
-    await tester.pump(const Duration(seconds: 2));
-    expect(pushed.map((p) => p['status']), ['queued', 'running', 'done']);
-    expect(pushed.last['finished'], 1);
-    expect(
-      pushed.every((p) => p['batchId'] == 'one' && p['deviceId'] == 'owner'),
-      true,
-    );
+    expect((await history()).single['status'], 'done');
   });
 
   test(

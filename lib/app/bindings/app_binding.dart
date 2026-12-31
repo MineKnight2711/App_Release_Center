@@ -61,9 +61,6 @@ import 'package:app_management_center/app/services/release_installer_artifact_se
 import 'package:app_management_center/app/services/release_note_generation_service.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
 import 'package:app_management_center/app/services/release_workflow_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_crypto_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_excel_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_password_store_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
 import 'package:app_management_center/app/services/app_locale_service.dart';
@@ -134,7 +131,9 @@ class AppBinding extends Bindings {
         permanent: true,
       );
     }
-    if (api != null && (Platform.isWindows || Platform.isMacOS)) {
+    if (!isMacStoreBuild &&
+        api != null &&
+        (Platform.isWindows || Platform.isMacOS)) {
       final prefs = await SharedPreferences.getInstance();
       final fallbackHttp = http.Client();
       final goldRepository = Get.put<GoldRepository>(
@@ -261,9 +260,7 @@ class AppBinding extends Bindings {
       permanent: true,
     );
     Get.put<ReleaseRunnerService>(
-      ReleaseRunnerService(
-        notificationService: Get.find<CommandNotificationService>(),
-      ),
+      ReleaseRunnerService(),
       permanent: true,
     );
     final ledgerStore = Get.put<ReleaseErrorLedgerStore>(
@@ -318,21 +315,6 @@ class AppBinding extends Bindings {
         buildExecutor: RunnerReleaseInstallerBuildExecutor(
           Get.find<ReleaseRunnerService>(),
         ),
-      ),
-      permanent: true,
-    );
-    Get.put<ResourceCatalogPasswordStoreService>(
-      ResourceCatalogPasswordStoreService(),
-      permanent: true,
-    );
-    Get.put<ResourceCatalogCryptoService>(
-      ResourceCatalogCryptoService(env: Get.find<GeminiEnvService>()),
-      permanent: true,
-    );
-    Get.put<ResourceCatalogExcelService>(
-      ResourceCatalogExcelService(
-        crypto: Get.find<ResourceCatalogCryptoService>(),
-        passwordStore: Get.find<ResourceCatalogPasswordStoreService>(),
       ),
       permanent: true,
     );
@@ -491,9 +473,6 @@ class AppBinding extends Bindings {
         appStoreInspector: Get.find<AppStoreProjectInspectorService>(),
         appStoreCredentialStore: Get.find<AppStoreCredentialStoreService>(),
         appStoreVersionChecker: Get.find<AppStoreVersionCheckService>(),
-        resourceCatalogPasswords:
-            Get.find<ResourceCatalogPasswordStoreService>(),
-        resourceCatalogExcel: Get.find<ResourceCatalogExcelService>(),
         cicdDoctor: Get.find<CiCdDependencyDoctorService>(),
         cicdInstaller: Get.find<CiCdDependencyInstallerService>(),
         machineShutdown: Get.find<MachinePowerService>(),

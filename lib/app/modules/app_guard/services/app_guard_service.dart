@@ -9,6 +9,7 @@ import 'package:local_auth/local_auth.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../services/app_background_service.dart';
+import '../../../services/mac_store_repository_access.dart';
 import '../models/app_guard_models.dart';
 import '../models/app_guard_remote.dart';
 import 'app_guard_mac_watchdog.dart';
@@ -82,11 +83,14 @@ class DefaultAppGuardDesktopHooks implements AppGuardDesktopHooks {
   Future<void> setBackground(bool enabled) async {
     await AppBackgroundService.shared.reason('appGuard', enabled);
     // Turning the guard off hands start-at-login back to the login item.
-    if (!enabled && Platform.isMacOS) await AppGuardMacWatchdog().remove();
+    if (!enabled && Platform.isMacOS && !isMacStoreBuild) {
+      await AppGuardMacWatchdog().remove();
+    }
   }
 
   @override
   Future<String?> ensureAutoStart() async {
+    if (isMacStoreBuild) return null;
     if (Platform.isMacOS) {
       // The watchdog both starts AMC at login and restarts it when killed;
       // the login item would only race it.

@@ -99,8 +99,7 @@ class _MobileAppGuardTabState extends State<MobileAppGuardTab> {
     await _phone.enable(push: _push);
     _status = await _phone.pushEnabled()
         ? 'Đã bật. Điện thoại sẽ rung khi có cảnh báo.'
-        : 'Đã bật, nhưng chưa nhận thông báo đẩy (chưa được phép hoặc bản '
-              'app chưa có Firebase). Mở app để xem.';
+        : 'Đã bật. Mở app để xem cảnh báo.';
     await widget.remote.refreshMobileDesktopState();
   });
 

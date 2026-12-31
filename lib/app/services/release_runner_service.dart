@@ -3,10 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:app_management_center/app/models/release_fastlane_lane.dart';
-import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
-import 'package:app_management_center/app/services/command_notification_service.dart';
 import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
@@ -18,9 +16,6 @@ import 'package:path/path.dart' as p;
 enum ReleaseRunnerState { idle, running, completed, failed }
 
 class ReleaseRunnerService extends GetxService {
-  ReleaseRunnerService({CommandNotificationSender? notificationService})
-    : _notificationService = notificationService;
-
   final isRunning = false.obs;
   final runState = ReleaseRunnerState.idle.obs;
   final status = 'Chờ'.obs;
@@ -42,7 +37,6 @@ class ReleaseRunnerService extends GetxService {
   int _completedWorkflowSteps = 0;
   bool _workflowStepActive = false;
   String _workflowTitle = '';
-  final CommandNotificationSender? _notificationService;
 
   bool get isBusy => isRunning.value || isWorkflowRunning.value;
 
@@ -68,7 +62,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: project.autoDirectory.path,
       statusLabel: script.fileName,
       activePath: script.path,
-      projectName: project.name,
       environment: environment,
       useBashEnvironment: Platform.isMacOS && script.isShellScript,
       clearLog: clearLog,
@@ -91,7 +84,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: project.autoDirectory.path,
       statusLabel: script.fileName,
       activePath: script.path,
-      projectName: project.name,
       environment: environment,
       useBashEnvironment: Platform.isMacOS && script.isShellScript,
       clearLog: clearLog,
@@ -133,7 +125,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: laneDirectory.path,
       statusLabel: lane.name,
       activePath: lane.key,
-      projectName: project.name,
       environment: fastlaneEnvironment,
       clearLog: clearLog,
       allowDuringWorkflow: allowDuringWorkflow,
@@ -174,7 +165,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: laneDirectory.path,
       statusLabel: lane.name,
       activePath: lane.key,
-      projectName: project.name,
       environment: fastlaneEnvironment,
       clearLog: clearLog,
       captureOutput: true,
@@ -205,7 +195,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: workingDirectory,
       statusLabel: statusLabel,
       activePath: activePath,
-      projectName: projectName ?? p.basename(workingDirectory),
       environment: environment,
       clearLog: clearLog,
       allowDuringWorkflow: allowDuringWorkflow,
@@ -236,7 +225,6 @@ class ReleaseRunnerService extends GetxService {
       workingDirectory: workingDirectory,
       statusLabel: statusLabel,
       activePath: activePath,
-      projectName: projectName ?? p.basename(workingDirectory),
       environment: environment,
       clearLog: clearLog,
       captureOutput: true,
@@ -332,20 +320,6 @@ class ReleaseRunnerService extends GetxService {
     _append(message);
   }
 
-  /// Tells linked phones that a release finished or failed.
-  ///
-  /// Fire and forget: a phone that cannot be reached must not turn a finished
-  /// release into a failed one, nor hold up whatever runs next.
-  void notifyRelease(ReleasePushEvent event) {
-    final sender = _notificationService;
-    if (sender == null) return;
-    unawaited(
-      sender.sendReleaseEvent(event).catchError((Object error) {
-        _append('Gửi thông báo release tới điện thoại lỗi: $error');
-      }),
-    );
-  }
-
   void beginWorkflow({required int totalSteps, required String label}) {
     final normalizedTotal = totalSteps < 1 ? 1 : totalSteps;
     _workflowTitle = label.trim().isEmpty ? 'Chuỗi lệnh' : label.trim();
@@ -412,7 +386,6 @@ class ReleaseRunnerService extends GetxService {
     required String workingDirectory,
     required String statusLabel,
     required String activePath,
-    required String? projectName,
     required Map<String, String> environment,
     required bool clearLog,
     bool useBashEnvironment = false,
@@ -452,21 +425,7 @@ class ReleaseRunnerService extends GetxService {
     activeScriptPath.value = activePath;
     exitCode.value = null;
     _append('\$ ${plan.display}');
-    final notificationLogTail = _NotificationLogTailBuffer();
-    notificationLogTail.addLine('\$ ${plan.display}');
     final capturedOutput = StringBuffer();
-    final startedAt = DateTime.now();
-    final baseEvent = CommandNotificationEvent(
-      runId: 'run_${startedAt.microsecondsSinceEpoch}',
-      event: CommandNotificationEventType.started,
-      command: plan.display,
-      statusLabel: statusLabel,
-      activePath: activePath,
-      projectName: projectName,
-      startedAt: startedAt,
-    );
-    unawaited(_notifyCommandEvent(baseEvent));
-
     Directory? bashEnvironmentDirectory;
     try {
       // A Finder launch has a limited PATH, even when a command starts by
@@ -516,21 +475,17 @@ class ReleaseRunnerService extends GetxService {
       _stdoutSubscription = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .listen((chunk) {
-            final sanitizedChunk = _sanitizeTerminalOutput(chunk);
             if (captureOutput) {
-              capturedOutput.write(sanitizedChunk);
+              capturedOutput.write(_sanitizeTerminalOutput(chunk));
             }
-            notificationLogTail.addChunk(sanitizedChunk);
             _appendOutput(chunk);
           });
       _stderrSubscription = process.stderr
           .transform(const Utf8Decoder(allowMalformed: true))
           .listen((chunk) {
-            final sanitizedChunk = _sanitizeTerminalOutput(chunk);
             if (captureOutput) {
-              capturedOutput.write(sanitizedChunk);
+              capturedOutput.write(_sanitizeTerminalOutput(chunk));
             }
-            notificationLogTail.addChunk(sanitizedChunk, prefix: '[stderr] ');
             _appendOutput(chunk, prefix: '[stderr] ');
           });
 
@@ -545,21 +500,6 @@ class ReleaseRunnerService extends GetxService {
           : ReleaseRunnerState.failed;
       status.value = code == 0 ? 'Xong' : 'Lỗi';
       _append('Kết thúc với exit code $code.');
-      notificationLogTail.addLine('Kết thúc với exit code $code.');
-      final finishedAt = DateTime.now();
-      unawaited(
-        _notifyCommandEvent(
-          baseEvent.copyWith(
-            event: code == 0
-                ? CommandNotificationEventType.completed
-                : CommandNotificationEventType.failed,
-            finishedAt: finishedAt,
-            durationMs: finishedAt.difference(startedAt).inMilliseconds,
-            exitCode: code,
-            logTail: notificationLogTail.lines,
-          ),
-        ),
-      );
       return CommandRunResult(
         exitCode: code,
         output: capturedOutput.toString(),
@@ -573,21 +513,6 @@ class ReleaseRunnerService extends GetxService {
       runState.value = ReleaseRunnerState.failed;
       status.value = 'Không khởi động được';
       _append('Không khởi động được $statusLabel: $message');
-      notificationLogTail.addLine(
-        'Không khởi động được $statusLabel: $message',
-      );
-      final finishedAt = DateTime.now();
-      unawaited(
-        _notifyCommandEvent(
-          baseEvent.copyWith(
-            event: CommandNotificationEventType.failed,
-            finishedAt: finishedAt,
-            durationMs: finishedAt.difference(startedAt).inMilliseconds,
-            exitCode: -1,
-            logTail: notificationLogTail.lines,
-          ),
-        ),
-      );
       return CommandRunResult(exitCode: -1, output: capturedOutput.toString());
     } finally {
       if (trackWorkflowStep) {
@@ -609,17 +534,6 @@ class ReleaseRunnerService extends GetxService {
           _append('Không xoá được file hỗ trợ Bash: ${error.message}');
         }
       }
-    }
-  }
-
-  Future<void> _notifyCommandEvent(CommandNotificationEvent event) async {
-    final notificationService = _notificationService;
-    if (notificationService == null) return;
-
-    try {
-      await notificationService.sendCommandEvent(event);
-    } catch (error) {
-      _append('Gửi thông báo lỗi: $error');
     }
   }
 
@@ -1050,63 +964,6 @@ class CommandPlan {
   }
 }
 
-class _NotificationLogTailBuffer {
-  static const _maxLines = 20;
-  static const _maxChars = 4096;
-  static const _maxLineChars = 700;
-
-  final _lines = <String>[];
-
-  void addChunk(String chunk, {String prefix = ''}) {
-    final normalized = chunk.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    for (final line in normalized.split('\n')) {
-      if (line.trim().isEmpty) continue;
-      addLine('$prefix$line');
-    }
-  }
-
-  void addLine(String line) {
-    final redacted = _redactNotificationLogLine(line.trimRight());
-    if (redacted.trim().isEmpty) return;
-    _lines.add(_truncateLine(redacted));
-    _trim();
-  }
-
-  List<String> get lines => List.unmodifiable(_lines);
-
-  String _truncateLine(String line) {
-    if (line.length <= _maxLineChars) return line;
-    return '...${line.substring(line.length - _maxLineChars)}';
-  }
-
-  void _trim() {
-    while (_lines.length > _maxLines) {
-      _lines.removeAt(0);
-    }
-
-    while (_lines.length > 1 && _totalChars() > _maxChars) {
-      _lines.removeAt(0);
-    }
-
-    if (_lines.length == 1 && _totalChars() > _maxChars) {
-      _lines[0] = '...${_lines[0].substring(_lines[0].length - _maxChars)}';
-    }
-  }
-
-  int _totalChars() => _lines.fold(0, (total, line) => total + line.length + 1);
-}
-
-String _redactNotificationLogLine(String value) {
-  var result = value;
-  for (final pattern in _notificationSecretPatterns) {
-    result = result.replaceAllMapped(
-      pattern,
-      (match) => '${match.group(1)}[redacted]',
-    );
-  }
-  return result;
-}
-
 // Define read in each shell's startup file on macOS. Importing an exported read
 // function in Apple's Bash 3.2 clears BASH_SOURCE after the first call.
 const _macOSBashEnvironment =
@@ -1163,19 +1020,6 @@ final _yesNoPromptPattern = RegExp(
   r'(?:^|[\s\[(])(?:y\s*/\s*n|n\s*/\s*y)(?:\]|\))?\s*[:?]?\s*$',
   caseSensitive: false,
 );
-
-final _notificationSecretPatterns = [
-  RegExp(r'(authorization\s*[:=]\s*bearer\s+)([^\s]+)', caseSensitive: false),
-  RegExp(r'(bearer\s+)([A-Za-z0-9._~+/=-]+)', caseSensitive: false),
-  RegExp(
-    r'((?:token|password|secret|api[_-]?key)\s*[:=]\s*)([^\s,;]+)',
-    caseSensitive: false,
-  ),
-  RegExp(
-    r'(--(?:token|password|secret|api-key|api_key)\s+)([^\s]+)',
-    caseSensitive: false,
-  ),
-];
 
 final _ansiEscapePattern = RegExp(r'\x1B\[[0-?]*[ -/]*[@-~]');
 final _ansiOscPattern = RegExp(r'\x1B\][^\x07]*(?:\x07|\x1B\\)');

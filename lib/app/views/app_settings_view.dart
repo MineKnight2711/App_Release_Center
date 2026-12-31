@@ -1773,7 +1773,7 @@ class _BillingSettingsSection extends StatefulWidget {
 class _BillingSettingsSectionState extends State<_BillingSettingsSection> {
   final _redeemController = TextEditingController();
   final _keyNoteController = TextEditingController();
-  final _grantEmailController = TextEditingController();
+  final _grantUserIdController = TextEditingController();
   final _grantNoteController = TextEditingController();
   final _accountNumberController = TextEditingController();
   final _accountNameController = TextEditingController();
@@ -1816,7 +1816,7 @@ class _BillingSettingsSectionState extends State<_BillingSettingsSection> {
   void dispose() {
     _redeemController.dispose();
     _keyNoteController.dispose();
-    _grantEmailController.dispose();
+    _grantUserIdController.dispose();
     _grantNoteController.dispose();
     _accountNumberController.dispose();
     _accountNameController.dispose();
@@ -2115,8 +2115,9 @@ class _BillingSettingsSectionState extends State<_BillingSettingsSection> {
 
   Widget _buildAdminDirectGrantCard(ProSubscriptionService pro) {
     return _SettingsCard(
-      title: 'Owner · Cấp / Thu hồi Pro theo Email',
-      hintTooltip: 'Cấp hoặc thu hồi Pro trực tiếp cho tài khoản AMC.',
+      title: 'Owner · Cấp / Thu hồi Pro theo ID',
+      hintTooltip:
+          'Người nhận có thể lấy ID trong Cài đặt → Bảo mật → Tài khoản AMC.',
       child: Wrap(
         spacing: 10,
         runSpacing: 10,
@@ -2125,9 +2126,9 @@ class _BillingSettingsSectionState extends State<_BillingSettingsSection> {
           SizedBox(
             width: 220,
             child: TextField(
-              key: const Key('admin-grant-email-input'),
-              controller: _grantEmailController,
-              decoration: const InputDecoration(labelText: 'Email tài khoản'),
+              key: const Key('admin-grant-user-id-input'),
+              controller: _grantUserIdController,
+              decoration: const InputDecoration(labelText: 'ID tài khoản AMC'),
             ),
           ),
           SizedBox(
@@ -2180,13 +2181,13 @@ class _BillingSettingsSectionState extends State<_BillingSettingsSection> {
             onPressed: pro.isAdminBusy.value
                 ? null
                 : () async {
-                    final ok = await pro.grantProToEmail(
-                      email: _grantEmailController.text,
+                    final ok = await pro.grantProToUser(
+                      userId: _grantUserIdController.text,
                       planId: _grantPlanId,
                       note: _grantNoteController.text,
                     );
                     if (ok) {
-                      _grantEmailController.clear();
+                      _grantUserIdController.clear();
                       _grantNoteController.clear();
                     }
                   },
@@ -2481,6 +2482,10 @@ class _SecuritySettingsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasWindowsAutoStart = WindowsAutoStartService().isSupported;
     final hasAppLock = Get.isRegistered<AppLockService>();
+    final auth = Get.isRegistered<AuthService>()
+        ? Get.find<AuthService>()
+        : null;
+    final account = auth?.profile.value;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2521,12 +2526,20 @@ class _SecuritySettingsSection extends StatelessWidget {
             child: const _SettingsAppLockBody(),
           ),
         ],
-        if (Get.isRegistered<AuthService>() &&
-            Get.find<AuthService>().isAuthenticated) ...[
+        if (auth != null && account != null && auth.isAuthenticated) ...[
           const SizedBox(height: 16),
           _SettingsCard(
             title: trBi('Tài khoản AMC', 'AMC account'),
-            child: AccountDeletionButton(auth: Get.find<AuthService>()),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  '${trBi('ID tài khoản', 'Account ID')}: ${account.uid}',
+                ),
+                const SizedBox(height: 8),
+                AccountDeletionButton(auth: auth),
+              ],
+            ),
           ),
         ],
       ],

@@ -22,7 +22,7 @@ abstract class ProBillingDataSource {
   });
   Future<void> revokeAdminKey(String id);
   Future<ProEntitlement> adminGrantPro({
-    required String email,
+    required String userId,
     required String planId,
     String note = '',
   });
@@ -119,17 +119,13 @@ class AmcProBillingDataSource implements ProBillingDataSource {
 
   @override
   Future<ProEntitlement> adminGrantPro({
-    required String email,
+    required String userId,
     required String planId,
     String note = '',
   }) async {
     final body = await _api.post(
       '/billing/admin/grant',
-      body: {
-        'email': email.trim().toLowerCase(),
-        'planId': planId,
-        'note': note.trim(),
-      },
+      body: {'userId': userId.trim(), 'planId': planId, 'note': note.trim()},
     );
     final raw = body['entitlement'];
     if (raw is Map) {
@@ -165,17 +161,6 @@ class ProSubscriptionService extends GetxService {
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
-  /// Permanent pre-unlocked Founder / Team Pro accounts (case-insensitive).
-  static const Set<String> defaultProEmails = {
-    'dattommy@vipmail.com',
-    'hieupm@gmail.com',
-    'nguyenbanha1997@gmail.com',
-  };
-
-  /// Owner accounts allowed to create license keys, grant/revoke Pro by email,
-  /// and update VietQR bank receiving details from inside Settings.
-  static const Set<String> billingAdminEmails = {'dattommy@vipmail.com'};
-
   static const _cacheKeyPrefix = 'amc_pro_entitlement_v1_';
   static const _paymentCacheKey = 'amc_pro_payment_config_v1';
   static const previewDurationSeconds = 30;
@@ -208,17 +193,15 @@ class ProSubscriptionService extends GetxService {
 
   SharedPreferences? _prefs;
   Worker? _profileWorker;
+  int _statusRequest = 0;
 
   String get currentEmail =>
       auth.profile.value?.email.trim().toLowerCase() ?? '';
   String get currentUid => auth.profile.value?.uid.trim() ?? '';
 
-  bool get isDefaultFounderPro => defaultProEmails.contains(currentEmail);
+  bool get isPro => entitlement.value.isActive(_now());
 
-  bool get isPro => isDefaultFounderPro || entitlement.value.isActive(_now());
-
-  bool get isProAdmin =>
-      billingAdminEmails.contains(currentEmail) || serverIsAdmin.value;
+  bool get isProAdmin => serverIsAdmin.value;
 
   bool get isPreviewing => previewTheme.value != null;
 
@@ -280,6 +263,9 @@ class ProSubscriptionService extends GetxService {
   }
 
   void _applyForCurrentUser() {
+    _statusRequest++;
+    isLoading.value = false;
+    adminKeys.clear();
     errorMessage.value = '';
     statusMessage.value = '';
     serverIsAdmin.value = false;
@@ -289,15 +275,6 @@ class ProSubscriptionService extends GetxService {
     if (profile == null) {
       entitlement.value = ProEntitlement.free;
       _enforceThemeAccess();
-      return;
-    }
-
-    if (isDefaultFounderPro) {
-      entitlement.value = const ProEntitlement(
-        tier: ProTier.founderLifetime,
-        source: 'founder',
-        note: 'Mở khóa mặc định trọn đời',
-      );
       return;
     }
 
@@ -320,6 +297,7 @@ class ProSubscriptionService extends GetxService {
       return;
     }
 
+    final request = ++_statusRequest;
     isLoading.value = true;
     if (!silent) {
       errorMessage.value = '';
@@ -327,21 +305,14 @@ class ProSubscriptionService extends GetxService {
     }
     try {
       final payload = await source.fetchStatus();
+      if (request != _statusRequest) return;
       paymentConfig.value = payload.paymentConfig;
       _cachePaymentConfig(payload.paymentConfig);
       serverIsAdmin.value = payload.isAdmin;
       serverTransferCode.value = payload.transferCode;
 
-      if (isDefaultFounderPro && !payload.entitlement.isActive(_now())) {
-        entitlement.value = const ProEntitlement(
-          tier: ProTier.founderLifetime,
-          source: 'founder',
-          note: 'Mở khóa mặc định trọn đời',
-        );
-      } else {
-        entitlement.value = payload.entitlement;
-        _cacheEntitlement(profile.uid, payload.entitlement);
-      }
+      entitlement.value = payload.entitlement;
+      _cacheEntitlement(profile.uid, payload.entitlement);
       if (isPro && isPreviewing) {
         stopPreview(restoreTheme: false);
       }
@@ -352,6 +323,7 @@ class ProSubscriptionService extends GetxService {
             : 'Tài khoản hiện đang ở gói Miễn phí. Nếu bạn vừa chuyển khoản, vui lòng chờ admin xác nhận hoặc nhập mã kích hoạt.';
       }
     } on AmcApiException catch (error) {
+      if (request != _statusRequest) return;
       if (!silent) {
         errorMessage.value = error.statusCode == 404
             ? 'Backend amc-api chưa deploy API thu phí (/v1/billing/status → 404). '
@@ -359,11 +331,12 @@ class ProSubscriptionService extends GetxService {
             : error.message;
       }
     } catch (error) {
+      if (request != _statusRequest) return;
       if (!silent) {
         errorMessage.value = 'Không kiểm tra được trạng thái Pro: $error';
       }
     } finally {
-      isLoading.value = false;
+      if (request == _statusRequest) isLoading.value = false;
     }
   }
 
@@ -522,15 +495,15 @@ class ProSubscriptionService extends GetxService {
     }
   }
 
-  Future<bool> grantProToEmail({
-    required String email,
+  Future<bool> grantProToUser({
+    required String userId,
     required String planId,
     String note = '',
   }) async {
     if (!isProAdmin || dataSource == null) return false;
-    final cleanEmail = email.trim().toLowerCase();
-    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
-      errorMessage.value = 'Email người nhận không hợp lệ.';
+    final cleanUserId = userId.trim();
+    if (cleanUserId.isEmpty) {
+      errorMessage.value = 'Cần nhập ID tài khoản AMC của người nhận.';
       return false;
     }
     isAdminBusy.value = true;
@@ -538,16 +511,16 @@ class ProSubscriptionService extends GetxService {
     statusMessage.value = '';
     try {
       final granted = await dataSource!.adminGrantPro(
-        email: cleanEmail,
+        userId: cleanUserId,
         planId: planId,
         note: note,
       );
-      if (cleanEmail == currentEmail && !isDefaultFounderPro) {
+      if (cleanUserId == currentUid) {
         entitlement.value = granted;
       }
       statusMessage.value = planId == 'free'
-          ? 'Đã chuyển $cleanEmail về gói Miễn phí.'
-          : 'Đã cấp ${granted.tier.label} cho $cleanEmail.';
+          ? 'Đã chuyển $cleanUserId về gói Miễn phí.'
+          : 'Đã cấp ${granted.tier.label} cho $cleanUserId.';
       return true;
     } on AmcApiException catch (error) {
       errorMessage.value = error.message;
@@ -590,13 +563,20 @@ class ProSubscriptionService extends GetxService {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        return ProEntitlement.fromJson(Map<String, Object?>.from(decoded));
+        final cached = ProEntitlement.fromJson(
+          Map<String, Object?>.from(decoded),
+        );
+        if (cached.tier != ProTier.founderLifetime) return cached;
       }
     } catch (_) {}
     return null;
   }
 
   void _cacheEntitlement(String uid, ProEntitlement value) {
+    if (value.tier == ProTier.founderLifetime) {
+      unawaited(_prefs?.remove('$_cacheKeyPrefix$uid'));
+      return;
+    }
     unawaited(
       _prefs?.setString('$_cacheKeyPrefix$uid', jsonEncode(value.toJson())),
     );

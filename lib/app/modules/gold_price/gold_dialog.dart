@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:app_management_center/app/controllers/app_shell_controller.dart';
+import 'package:app_management_center/app/services/mac_store_repository_access.dart';
 import 'package:app_management_center/app/theme/app_palette.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
 import 'package:flutter/material.dart';
@@ -25,6 +26,7 @@ Future<void> showGoldPrices(
   BuildContext context, {
   MarketAsset? initialAsset,
 }) async {
+  if (isMacStoreBuild) return;
   if (Get.isRegistered<AppShellController>()) {
     Get.find<AppShellController>().openTool(
       'goldPrice',

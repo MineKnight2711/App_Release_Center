@@ -62,7 +62,6 @@ class RemoteControlService extends GetxService {
         catalog: () => managedApps(_store),
         settings: () => settings.value,
         runner: _runner,
-        pushProgress: _pushArfProgress,
       );
 
   final ProjectStoreService _store;
@@ -75,7 +74,7 @@ class RemoteControlService extends GetxService {
   /// Runs iOS steps a paired desktop sends to this Mac.
   final IosBuildHostService iosBuildHost;
 
-  /// This phone's notification channels and FCM token.
+  /// This phone's notification channels and push token.
   final ReleasePushDevice releasePushDevice;
 
   /// The desktop's release flows, registered by the home controller once it
@@ -376,7 +375,7 @@ class RemoteControlService extends GetxService {
   /// Turns release notifications on or off for this phone.
   ///
   /// On: asks for the notification permission, then hands the relay this
-  /// phone's FCM token. Off: takes the token back, so the relay stops sending.
+  /// phone's push token. Off: takes the token back, so the relay stops sending.
   Future<void> setReleasePushEnabled(bool enabled) async {
     if (releasePushBusy.value) return;
     releasePushBusy.value = true;
@@ -385,7 +384,7 @@ class RemoteControlService extends GetxService {
         final status = await releasePushDevice.status();
         if (!status.available) {
           throw const RemoteControlException(
-            'Bản app này chưa có cấu hình Firebase (google-services.json).',
+            'Bản app này không hỗ trợ thông báo đẩy.',
           );
         }
         if (!await releasePushDevice.requestPermission()) {
@@ -439,7 +438,9 @@ class RemoteControlService extends GetxService {
     try {
       final token = await releasePushDevice.token();
       if (token.isEmpty) {
-        throw const RemoteControlException('Firebase không cấp được token.');
+        throw const RemoteControlException(
+          'Không lấy được token thông báo đẩy.',
+        );
       }
       final mobile = _requireMobileSettings();
       final isArf = mobile.arfDesktopId.isNotEmpty;
@@ -457,24 +458,6 @@ class RemoteControlService extends GetxService {
       releasePushStatus.value = 'Không đăng ký được thông báo: $error';
       if (!quiet) rethrow;
     }
-  }
-
-  Future<void> _pushArfProgress(ArfData update) async {
-    final endpoint = _desktopEndpoint;
-    if (endpoint == null) return;
-    final response = await _connect
-        .post(
-          _endpoint(endpoint, 'arf-progress'),
-          update,
-          headers: await _desktopHeaders(),
-        )
-        .timeout(const Duration(seconds: 10));
-    if (response.statusCode == 404) return;
-    _ensureResponseOk(
-      response.statusCode ?? 0,
-      response.body,
-      'push ARF progress',
-    );
   }
 
   Future<void> _registerReleasePushToken(String token) async {
@@ -719,7 +702,7 @@ class RemoteControlService extends GetxService {
     }
   }
 
-  /// Publishes this phone's App Guard keys, and the FCM token to buzz for
+  /// Publishes this phone's App Guard keys, and the push token to buzz for
   /// alerts (empty: no buzz). The desktop pins the keys only after its owner
   /// compares the safety code on both screens.
   Future<Map<String, Object?>> publishAppGuardKeys({

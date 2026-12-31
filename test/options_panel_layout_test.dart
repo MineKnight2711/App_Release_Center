@@ -16,7 +16,6 @@ import 'package:app_management_center/app/models/release_fastlane_lane.dart';
 import 'package:app_management_center/app/models/release_project.dart';
 import 'package:app_management_center/app/models/release_script.dart';
 import 'package:app_management_center/app/models/release_workflow.dart';
-import 'package:app_management_center/app/models/resource_catalog.dart';
 import 'package:app_management_center/app/services/android_cicd_clone_service.dart';
 import 'package:app_management_center/app/services/android_keystore_generation_service.dart';
 import 'package:app_management_center/app/services/api_tool_service.dart';
@@ -24,6 +23,7 @@ import 'package:app_management_center/app/services/app_store_credential_store_se
 import 'package:app_management_center/app/services/app_store_project_inspector_service.dart';
 import 'package:app_management_center/app/services/app_store_version_check_service.dart';
 import 'package:app_management_center/app/services/auth_service.dart';
+import 'package:app_management_center/app/models/pro_entitlement.dart';
 import 'package:app_management_center/app/services/pro_subscription_service.dart';
 import 'package:app_management_center/app/services/ios_release_workflow_service.dart';
 import 'package:app_management_center/app/services/remote_ios_release_service.dart';
@@ -44,9 +44,6 @@ import 'package:app_management_center/app/services/release_apk_artifact_service.
 import 'package:app_management_center/app/services/release_installer_artifact_service.dart';
 import 'package:app_management_center/app/services/release_note_generation_service.dart';
 import 'package:app_management_center/app/services/release_runner_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_crypto_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_excel_service.dart';
-import 'package:app_management_center/app/services/resource_catalog_password_store_service.dart';
 import 'package:app_management_center/app/services/remote_control_service.dart';
 import 'package:app_management_center/app/services/script_catalog_service.dart';
 import 'package:app_management_center/app/services/telegram_credential_store_service.dart';
@@ -703,10 +700,10 @@ void main() {
     expect(find.byKey(const Key('options-tab-release')), findsNothing);
 
     // Navigating via showOptionsTab automatically restores the hidden panel.
-    shell.showOptionsTab(ShellOptionsTab.resources);
+    shell.showOptionsTab(ShellOptionsTab.remote);
     await tester.pumpAndSettle();
     expect(shell.isOptionsPanelVisible.value, isTrue);
-    expect(find.byKey(const Key('resource-options')), findsOneWidget);
+    expect(find.text('Ghép app điều khiển'), findsOneWidget);
   });
 
   testWidgets(
@@ -754,11 +751,11 @@ void main() {
   );
 
   testWidgets(
-    'Phase 2 options tabs provide health summary, section filters and smart accordions',
+    'setup, Telegram and remote options render their controls',
     (tester) async {
       await _pumpHome(tester, harness);
 
-      // 1. Setup tab: Doctor health summary + actionable filter + selector toggle
+      // Setup tab: Doctor health summary + actionable filter + selector toggle
       await tester.tap(find.byKey(const Key('options-tab-setup')).hitTestable());
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('cicd-doctor-check')));
@@ -772,54 +769,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('cicd-option-git')), findsNothing);
 
-      // 2. Resources tab: All / Tài nguyên / Mật khẩu filter bar
-      await tester.tap(
-        find.byKey(const Key('options-tab-resources')).hitTestable(),
-      );
-      await tester.pumpAndSettle();
-      await tester.runAsync(() async {
-        await harness.controller.upsertResourceCatalogItem(
-          ResourceCatalogItem(
-            id: 'res-p2',
-            kind: ResourceCatalogKind.figma,
-            title: 'Design System',
-            url: 'https://figma.com/file/demo',
-            updatedAt: DateTime.utc(2026, 8, 3),
-          ),
-        );
-        await harness.controller.upsertResourcePasswordEntry(
-          ResourcePasswordEntry(
-            id: 'pwd-p2',
-            secretKey: 'pwd-p2-key',
-            site: 'Console Login',
-            username: 'ops@example.com',
-            updatedAt: DateTime.utc(2026, 8, 3),
-          ),
-          password: 'hidden',
-        );
-      });
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('resource-view-filter')), findsOneWidget);
-      expect(find.text('Design System'), findsOneWidget);
-      expect(find.text('Console Login'), findsOneWidget);
-
-      await tester.ensureVisible(
-        find.byKey(const Key('resource-filter-resources')),
-      );
-      await tester.tap(find.byKey(const Key('resource-filter-resources')));
-      await tester.pumpAndSettle();
-      expect(find.text('Design System'), findsOneWidget);
-      expect(find.text('Console Login'), findsNothing);
-
-      await tester.ensureVisible(
-        find.byKey(const Key('resource-filter-passwords')),
-      );
-      await tester.tap(find.byKey(const Key('resource-filter-passwords')));
-      await tester.pumpAndSettle();
-      expect(find.text('Design System'), findsNothing);
-      expect(find.text('Console Login'), findsOneWidget);
-
-      // 3. Telegram tab: smart Bot & Chat accordion collapses/expands cleanly
+      // Telegram tab: smart Bot & Chat accordion collapses/expands cleanly
       await tester.tap(
         find.byKey(const Key('options-tab-telegram')).hitTestable(),
       );
@@ -834,20 +784,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Telegram bot token'), findsNothing);
 
-      // 4. Notifications tab: smart Server accordion collapses/expands cleanly
-      await tester.tap(find.byKey(const Key('options-tab-push')).hitTestable());
-      await tester.pumpAndSettle();
-      expect(find.text('Serverless endpoint'), findsOneWidget);
-      await tester.ensureVisible(
-        find.byKey(const Key('toggle-notification-server-accordion')),
-      );
-      await tester.tap(
-        find.byKey(const Key('toggle-notification-server-accordion')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Serverless endpoint'), findsNothing);
-
-      // 5. Remote Control tab: grouped cards render cleanly with zero overflow
+      // Remote Control tab: grouped cards render cleanly with zero overflow
       await tester.tap(
         find.byKey(const Key('options-tab-remote')).hitTestable(),
       );
@@ -1231,7 +1168,7 @@ void main() {
       final auth = Get.put(AuthService(sessionStore: harness.controller.store));
       auth.profile.value = CurrentUserProfile(
         uid: 'owner-uid',
-        email: 'dattommy@vipmail.com',
+        email: 'founder@test.invalid',
         displayName: 'Dat',
         teamId: 'team-1',
         teamName: 'ÉCO TEAM',
@@ -1244,6 +1181,8 @@ void main() {
           theme: theme,
         ).init(),
       );
+
+      pro.entitlement.value = const ProEntitlement(tier: ProTier.founderLifetime);
 
       await _pumpHome(tester, harness);
       expect(find.byKey(const Key('account-hud-pro-badge')), findsOneWidget);
@@ -1399,12 +1338,12 @@ void main() {
     await _pressPaletteShortcut(tester);
     await tester.enterText(
       find.byKey(const Key('command-palette-query')),
-      'tuy chon tai nguyen',
+      'tuy chon dieu khien',
     );
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('command-palette-item-goto.options:resources')),
+      find.byKey(const Key('command-palette-item-goto.options:remote')),
       findsOneWidget,
     );
 
@@ -1412,7 +1351,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('command-palette')), findsNothing);
-    expect(shell.optionsTab.value, ShellOptionsTab.resources);
+    expect(shell.optionsTab.value, ShellOptionsTab.remote);
   });
 
   testWidgets('matches palette commands typed without diacritics', (
@@ -1421,16 +1360,16 @@ void main() {
     await _pumpHome(tester, harness);
 
     await _pressPaletteShortcut(tester);
-    // "Tài nguyên" typed the way a Vietnamese keyboard-less search actually
+    // "Điều khiển" typed the way a Vietnamese keyboard-less search actually
     // arrives.
     await tester.enterText(
       find.byKey(const Key('command-palette-query')),
-      'tai nguyen',
+      'dieu khien',
     );
     await tester.pumpAndSettle();
 
     expect(
-      find.byKey(const Key('command-palette-item-goto.options:resources')),
+      find.byKey(const Key('command-palette-item-goto.options:remote')),
       findsOneWidget,
     );
   });
@@ -3628,22 +3567,8 @@ void main() {
     await _pumpHome(tester, harness);
 
     expect(find.text('Release note'), findsOneWidget);
-
-    await tester.ensureVisible(find.byKey(const Key('options-tab-resources')));
-    await tester.tap(
-      find.byKey(const Key('options-tab-resources')).hitTestable(),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byKey(const Key('resource-options')), findsOneWidget);
-    // Collecting env files and keys moved to the safe's folder scan.
-    expect(find.byKey(const Key('resource-safe-hint')), findsOneWidget);
-    expect(find.text('Thu gom'), findsNothing);
-    expect(
-      find.byKey(const Key('resource-catalog-add-resource')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('options-tab-resources')), findsNothing);
+    expect(find.byKey(const Key('options-tab-push')), findsNothing);
 
     await tester.tap(find.text('Telegram'));
     await tester.pumpAndSettle();
@@ -3654,67 +3579,38 @@ void main() {
     expect(installerButton, findsOneWidget);
     expect(tester.widget<FilledButton>(installerButton).onPressed, isNull);
 
-    await tester.tap(find.text('Thông báo'));
-    await tester.pumpAndSettle();
-    expect(find.text('Thông báo trạng thái lệnh'), findsOneWidget);
-    expect(find.text('Serverless endpoint'), findsOneWidget);
-
     await tester.tap(find.text('Điều khiển'));
     await tester.pumpAndSettle();
     expect(find.text('Trung chuyển lệnh từ điện thoại'), findsOneWidget);
     expect(find.text('Ghép app điều khiển'), findsOneWidget);
-    expect(find.text('Gửi cho script'), findsOneWidget);
+    expect(find.byKey(const Key('remote-relay-endpoint')), findsOneWidget);
   });
 
-  testWidgets('shows resource catalog and masks passwords by default', (
-    tester,
-  ) async {
+  testWidgets('saves a relay connection from Remote Control', (tester) async {
     await _pumpHome(tester, harness);
+    Get.find<AppShellController>().showOptionsTab(ShellOptionsTab.remote);
+    await tester.pumpAndSettle();
+    final endpoint = find.byKey(const Key('remote-relay-endpoint'));
+    final token = find.byKey(const Key('remote-relay-token'));
+    await tester.ensureVisible(endpoint);
+    await tester.enterText(endpoint, 'https://relay.example.test/api');
+    await tester.ensureVisible(token);
+    await tester.enterText(token, 'local-test-token');
+    final save = find.byKey(const Key('save-remote-relay'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.byKey(const Key('options-tab-resources')));
-    await tester.tap(
-      find.byKey(const Key('options-tab-resources')).hitTestable(),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    await tester.runAsync(() async {
-      await harness.controller.upsertResourceCatalogItem(
-        ResourceCatalogItem(
-          id: 'resource-1',
-          kind: ResourceCatalogKind.googleSheet,
-          title: 'Task tracker',
-          url: 'https://docs.google.com/spreadsheets/d/demo',
-          updatedAt: DateTime.utc(2026, 8, 3),
-        ),
-      );
-      await harness.controller.upsertResourcePasswordEntry(
-        ResourcePasswordEntry(
-          id: 'password-1',
-          secretKey: 'secret-key-1',
-          site: 'Admin portal',
-          loginUrl: 'https://admin.example.com',
-          username: 'release@example.com',
-          updatedAt: DateTime.utc(2026, 8, 3),
-        ),
-        password: 'top-secret-pass',
-      );
-    });
-    await tester.pump();
-
-    expect(find.text('Task tracker'), findsOneWidget);
-    expect(find.text('Admin portal'), findsOneWidget);
-    expect(find.text('release@example.com'), findsOneWidget);
-    expect(find.textContaining('top-secret-pass'), findsNothing);
-    expect(find.text('********'), findsWidgets);
-
-    await tester.runAsync(
-      () => harness.controller.revealResourcePassword(
-        harness.controller.resourcePasswordEntries.single,
-      ),
-    );
-    await tester.pump();
-    expect(find.text('top-secret-pass'), findsOneWidget);
+    expect(harness.controller.notifications.settings.endpointBaseUrl,
+        'https://relay.example.test/api');
+    expect(await harness.controller.notifications.readApiToken(), 'local-test-token');
+    final accordion = find.byKey(const Key('toggle-remote-relay-accordion'));
+    await tester.ensureVisible(accordion);
+    await tester.tap(accordion);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(endpoint).controller?.text,
+        'https://relay.example.test/api');
+    expect(tester.widget<TextField>(token).obscureText, isTrue);
   });
 
   testWidgets('updates command dock running and prompt states', (tester) async {
@@ -4643,7 +4539,7 @@ class _Harness {
       httpClient: _NoopNotificationHttpClient(),
     );
     final resolvedRunner =
-        runner ?? ReleaseRunnerService(notificationService: notifications);
+        runner ?? ReleaseRunnerService();
     final telegramCredentials = TelegramCredentialStoreService(
       secureStore: secureStore,
     );
@@ -4684,15 +4580,6 @@ class _Harness {
     final appStoreCredentialStore = AppStoreCredentialStoreService(
       secureStore: secureStore,
     );
-    final resourceCatalogPasswords = ResourceCatalogPasswordStoreService(
-      secureStore: secureStore,
-    );
-    final resourceCatalogCrypto = ResourceCatalogCryptoService(env: geminiEnv);
-    final resourceCatalogExcel = ResourceCatalogExcelService(
-      crypto: resourceCatalogCrypto,
-      passwordStore: resourceCatalogPasswords,
-    );
-
     Get.put<ProjectStoreService>(store);
     Get.put<ThemeService>(theme);
     Get.put<ScriptCatalogService>(catalog);
@@ -4729,9 +4616,6 @@ class _Harness {
         runner: resolvedRunner,
       ),
     );
-    Get.put<ResourceCatalogPasswordStoreService>(resourceCatalogPasswords);
-    Get.put<ResourceCatalogCryptoService>(resourceCatalogCrypto);
-    Get.put<ResourceCatalogExcelService>(resourceCatalogExcel);
 
     Get.put<GitInspectorService>(_FakeGitInspectorService());
     Get.put<AppShellController>(AppShellController(store: store));
@@ -4771,8 +4655,6 @@ class _Harness {
           credentials: appStoreCredentialStore.read,
           secureStore: _MemorySecureKeyValueStore(),
         ),
-        resourceCatalogPasswords: resourceCatalogPasswords,
-        resourceCatalogExcel: resourceCatalogExcel,
         cicdDoctor: cicdDoctor,
         cicdInstaller: cicdInstaller,
         resolveArfExecutable: resolveArfExecutable ?? () async => null,

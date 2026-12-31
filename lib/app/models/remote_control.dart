@@ -170,7 +170,7 @@ class MobileControlSettings {
   /// The person asked for a buzz when a release finishes or fails.
   final bool releasePushEnabled;
 
-  /// The FCM token last handed to the relay, to notice when it changes.
+  /// The push token last handed to the relay, to notice when it changes.
   final String releasePushToken;
 
   bool get isLinked =>

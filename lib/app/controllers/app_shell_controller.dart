@@ -32,7 +32,7 @@ enum ShellSettingsSection {
 enum ShellFlowTab { storeVersions, fastlaneFlow, fastlaneCommand, projectTasks }
 
 /// Which tab the Options inspector shows.
-enum ShellOptionsTab { release, setup, resources, telegram, push, remote }
+enum ShellOptionsTab { release, setup, telegram, remote }
 
 /// Owns the shell-level UI state: active workspace, embedded tool sessions
 /// (lazy-mount + keep-alive vs auto-locking transient tools), sidebar expand
@@ -147,6 +147,7 @@ class AppShellController extends GetxController {
     String? apiMonitorUrl,
     String? marketAsset,
   }) {
+    if (isMacStoreBuild && id == 'goldPrice') return;
     if (diskCleanerTab != null) {
       diskCleanerInitialTab.value = diskCleanerTab;
       diskCleanerOpenNonce.value++;

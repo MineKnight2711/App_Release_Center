@@ -42,8 +42,8 @@ class _PaletteMatch {
 
 /// Vietnamese letters mapped to the ASCII key people actually type.
 ///
-/// Typing without diacritics is the norm, so the palette has to match `tai
-/// nguyen` against "Tài nguyên"; folding both sides makes that one comparison
+/// Typing without diacritics is the norm, so the palette has to match `dieu
+/// khien` against "Điều khiển"; folding both sides makes that one comparison
 /// instead of a special case.
 const _paletteDiacriticFolding = <String, String>{
   'à': 'a',

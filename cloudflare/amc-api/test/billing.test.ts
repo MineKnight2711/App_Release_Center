@@ -43,38 +43,46 @@ async function createUser(email: string) {
   return { uid, email, token };
 }
 
+async function provisionRoles(uid: string, admin: boolean, founder: boolean) {
+  await env.DB.prepare(
+    'INSERT INTO billing_account_roles (user_id, is_admin, is_founder) VALUES (?1, ?2, ?3)',
+  ).bind(uid, Number(admin), Number(founder)).run();
+}
+
 describe('pro billing', () => {
-  it('auto-unlocks the three founder Pro accounts and grants admin only to owner', async () => {
-    const owner = await createUser('dattommy@vipmail.com');
-    const hieu = await createUser('hieupm@gmail.com');
-    const ha = await createUser('nguyenbanha1997@gmail.com');
-    const regular = await createUser('buyer1@test.invalid');
+  it('keeps admin and founder privileges attached to provisioned account IDs', async () => {
+    const ownerEmail = 'owner@test.invalid';
+    const owner = await createUser(ownerEmail);
+    const founder = await createUser('founder@test.invalid');
+    await provisionRoles(owner.uid, true, true);
+    await provisionRoles(founder.uid, false, true);
+
+    await env.DB.prepare('UPDATE users SET email = ?1 WHERE id = ?2')
+      .bind('updated-owner@test.invalid', owner.uid)
+      .run();
+    const regular = await createUser(ownerEmail);
 
     const ownerRes = await call('GET', 'status', owner.token);
     expect(ownerRes.status).toBe(200);
     expect(ownerRes.body.entitlement.tier).toBe('founder_lifetime');
     expect(ownerRes.body.isAdmin).toBe(true);
 
-    const hieuRes = await call('GET', 'status', hieu.token);
-    expect(hieuRes.body.entitlement.tier).toBe('founder_lifetime');
-    expect(hieuRes.body.isAdmin).toBe(false);
-
-    const haRes = await call('GET', 'status', ha.token);
-    expect(haRes.body.entitlement.tier).toBe('founder_lifetime');
-    expect(haRes.body.isAdmin).toBe(false);
+    const founderRes = await call('GET', 'status', founder.token);
+    expect(founderRes.body.entitlement.tier).toBe('founder_lifetime');
+    expect(founderRes.body.isAdmin).toBe(false);
 
     const regularRes = await call('GET', 'status', regular.token);
     expect(regularRes.body.entitlement.tier).toBe('free');
     expect(regularRes.body.isAdmin).toBe(false);
     expect(regularRes.body.transferCode).toContain('AMCPRO');
-
-    // Non-admin cannot access admin endpoints
     expect((await call('GET', 'admin/keys', regular.token)).status).toBe(403);
-    expect((await call('GET', 'admin/keys', hieu.token)).status).toBe(403);
+    expect((await call('GET', 'admin/keys', founder.token)).status).toBe(403);
+    expect((await call('GET', 'admin/keys', owner.token)).status).toBe(200);
   });
 
   it('lets owner issue/revoke keys, configure VietQR, grant Pro, and lets buyers redeem once', async () => {
-    const owner = await createUser('dattommy@vipmail.com');
+    const owner = await createUser('billing-owner@test.invalid');
+    await provisionRoles(owner.uid, true, false);
     const buyer = await createUser('customer@test.invalid');
 
     // 1. Configure VietQR payment bank details
@@ -116,9 +124,13 @@ describe('pro billing', () => {
     const secondRedeem = await call('POST', 'redeem', buyer.token, { code: key1.body.key.code });
     expect(secondRedeem.status).toBe(409);
 
-    // 4. Owner upgrades buyer to lifetime directly by email, then revokes to free
-    const grantRes = await call('POST', 'admin/grant', owner.token, {
+    // Direct grants require an account ID.
+    expect((await call('POST', 'admin/grant', owner.token, {
       email: buyer.email,
+      planId: 'pro_lifetime',
+    })).status).toBe(400);
+    const grantRes = await call('POST', 'admin/grant', owner.token, {
+      userId: buyer.uid,
       planId: 'pro_lifetime',
       note: 'Upgrade lifetime',
     });
@@ -127,7 +139,7 @@ describe('pro billing', () => {
     expect(grantRes.body.entitlement.expiresAt).toBeNull();
 
     const revokeRes = await call('POST', 'admin/grant', owner.token, {
-      email: buyer.email,
+      userId: buyer.uid,
       planId: 'free',
     });
     expect(revokeRes.status).toBe(200);

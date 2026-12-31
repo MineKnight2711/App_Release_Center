@@ -6,13 +6,6 @@ import 'package:app_management_center/app/services/notification_credential_store
 import 'package:app_management_center/app/services/project_store_service.dart';
 import 'package:get/get.dart';
 
-abstract class CommandNotificationSender {
-  Future<void> sendCommandEvent(CommandNotificationEvent event);
-
-  /// Tells phones with release notifications on that a release ended.
-  Future<void> sendReleaseEvent(ReleasePushEvent event);
-}
-
 abstract class NotificationHttpClient {
   Future<NotificationHttpResponse> getJson(
     String url, {
@@ -83,8 +76,7 @@ class ReleaseCenterNotificationHttpClient implements NotificationHttpClient {
   }
 }
 
-class CommandNotificationService extends GetxService
-    implements CommandNotificationSender {
+class CommandNotificationService extends GetxService {
   CommandNotificationService({
     required ProjectStoreService store,
     required NotificationCredentialStoreService credentialStore,
@@ -207,69 +199,11 @@ class CommandNotificationService extends GetxService
     );
   }
 
-  Future<void> sendTestNotification() async {
-    final currentSettings = _requireReadySettings();
-    final response = await _httpClient.postJson(
-      _endpoint(currentSettings, 'test-notifications'),
-      {'targetDeviceIds': currentSettings.selectedDeviceIds},
-      headers: await _headers(),
-    );
-    _ensureOk(response, 'send test notification');
-  }
-
-  /// Phones opt in to release pushes themselves, so this needs only a relay;
-  /// the web push device selection and switch do not apply.
-  @override
-  Future<void> sendReleaseEvent(ReleasePushEvent event) async {
-    if (!settings.hasEndpoint) return;
-    await sendReleasePush(event);
-  }
-
-  Future<ReleasePushResult> sendReleasePush(ReleasePushEvent event) async {
-    final currentSettings = _requireConfiguredSettings();
-    final response = await _httpClient.postJson(
-      _endpoint(currentSettings, 'release-events'),
-      event.toJson(),
-      headers: await _headers(),
-    );
-    _ensureOk(response, 'send release notification');
-    return ReleasePushResult.fromJson(_bodyMap(response.body));
-  }
-
-  @override
-  Future<void> sendCommandEvent(CommandNotificationEvent event) async {
-    final currentSettings = settings;
-    if (!currentSettings.enabled ||
-        !currentSettings.hasEndpoint ||
-        !currentSettings.hasSelectedDevices) {
-      return;
-    }
-
-    final response = await _httpClient.postJson(
-      _endpoint(currentSettings, 'command-events'),
-      event
-          .copyWith(targetDeviceIds: currentSettings.selectedDeviceIds)
-          .toJson(),
-      headers: await _headers(),
-    );
-    _ensureOk(response, 'send command notification');
-  }
-
   ReleaseNotificationSettings _requireConfiguredSettings() {
     final currentSettings = settings;
     if (!currentSettings.hasEndpoint) {
       throw const NotificationConfigurationException(
         'Notification endpoint is required.',
-      );
-    }
-    return currentSettings;
-  }
-
-  ReleaseNotificationSettings _requireReadySettings() {
-    final currentSettings = _requireConfiguredSettings();
-    if (!currentSettings.hasSelectedDevices) {
-      throw const NotificationConfigurationException(
-        'Select at least one linked phone.',
       );
     }
     return currentSettings;

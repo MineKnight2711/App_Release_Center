@@ -84,6 +84,9 @@ class _RemoteControlOptions extends GetView<HomeController> {
           ),
           const SizedBox(height: 10),
 
+          const _RemoteRelayConnectionOptions(),
+          const SizedBox(height: 10),
+
           // 2. Permissions card (grouped cleanly, dimmed when master switch off)
           AnimatedOpacity(
             opacity: settings.enabled ? 1 : 0.6,
@@ -248,6 +251,8 @@ class _RemoteControlOptions extends GetView<HomeController> {
               ],
             ),
           ),
+          const SizedBox(height: 10),
+          const _RemoteLinkedDevices(),
         ],
       );
     });
@@ -459,6 +464,143 @@ class _RemoteControlOptions extends GetView<HomeController> {
   }
 }
 
+class _RemoteRelayConnectionOptions extends StatefulWidget {
+  const _RemoteRelayConnectionOptions();
+
+  @override
+  State<_RemoteRelayConnectionOptions> createState() =>
+      _RemoteRelayConnectionOptionsState();
+}
+
+class _RemoteRelayConnectionOptionsState
+    extends State<_RemoteRelayConnectionOptions> {
+  bool? _expanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = Get.find<HomeController>();
+    return Obx(() {
+      final configured = controller.notificationSettings.value.hasEndpoint;
+      final expanded = _expanded ?? !configured;
+      final status = controller.notificationStatus.value;
+      return _HudCardShell(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _OptionsAccordionHeader(
+              key: const Key('toggle-remote-relay-accordion'),
+              icon: Icons.cloud_queue_outlined,
+              title: trBi('Kết nối relay', 'Relay connection'),
+              expanded: expanded,
+              statusIcon: configured
+                  ? Icons.link_outlined
+                  : Icons.settings_outlined,
+              statusLabel: configured
+                  ? tr('common.ready')
+                  : trBi('Cần nhập', 'Setup needed'),
+              statusHighlighted: configured,
+              onToggle: () => setState(() => _expanded = !expanded),
+            ),
+            if (expanded) ...[
+              const SizedBox(height: 10),
+              TextField(
+                key: const Key('remote-relay-endpoint'),
+                controller: controller.notificationEndpointController,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: 'Serverless endpoint',
+                  prefixIcon: Icon(Icons.cloud_queue_outlined),
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const Key('remote-relay-token'),
+                controller: controller.notificationTokenController,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Desktop API token',
+                  prefixIcon: Icon(Icons.key_outlined),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonalIcon(
+                  key: const Key('save-remote-relay'),
+                  onPressed: () async {
+                    try {
+                      await controller.saveNotificationConfiguration();
+                    } catch (error) {
+                      controller.notificationStatus.value = error.toString();
+                    }
+                  },
+                  icon: const Icon(Icons.save_outlined, size: 17),
+                  label: Text(trBi('Lưu', 'Save')),
+                ),
+              ),
+            ],
+            if (status.isNotEmpty) ...[const SizedBox(height: 8), Text(status)],
+          ],
+        ),
+      );
+    });
+  }
+}
+
+class _RemoteLinkedDevices extends GetView<HomeController> {
+  const _RemoteLinkedDevices();
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(() {
+      final devices = controller.linkedNotificationDevices.toList();
+      final canRefresh =
+          controller.notificationSettings.value.hasEndpoint &&
+          !controller.isLoadingNotificationDevices.value;
+      return _HudCardShell(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: _PanelTitle(
+                    icon: Icons.devices_outlined,
+                    title: trBi('Thiết bị liên kết', 'Linked devices'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: trBi('Làm mới thiết bị', 'Refresh devices'),
+                  onPressed: canRefresh
+                      ? controller.refreshLinkedNotificationDevices
+                      : null,
+                  icon: const Icon(Icons.refresh_outlined, size: 17),
+                ),
+              ],
+            ),
+            if (devices.isEmpty)
+              Text(trBi('Chưa có thiết bị liên kết.', 'No linked devices.')),
+            for (final device in devices)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(device.label),
+                subtitle: Text(device.detail),
+                trailing: IconButton(
+                  tooltip: trBi('Bỏ liên kết', 'Unlink'),
+                  onPressed: () => controller.unlinkNotificationDevice(device),
+                  icon: const Icon(Icons.link_off_outlined, size: 18),
+                ),
+              ),
+          ],
+        ),
+      );
+    });
+  }
+}
+
 class _AllowedRootsDialog extends StatefulWidget {
   const _AllowedRootsDialog();
 
@@ -621,4 +763,448 @@ class _AllowedAppsDialogState extends State<_AllowedAppsDialog> {
       ],
     );
   }
+}
+
+class _PhonePairingDialog extends StatefulWidget {
+  const _PhonePairingDialog({required this.session});
+
+  final NotificationPairingSession session;
+
+  @override
+  State<_PhonePairingDialog> createState() => _PhonePairingDialogState();
+}
+
+class _PhonePairingDialogState extends State<_PhonePairingDialog> {
+  Timer? _pollTimer;
+  Timer? _countdownTimer;
+  bool _isPolling = false;
+  NotificationPairingStatus _status = NotificationPairingStatus.pending;
+  LinkedNotificationDevice? _device;
+  Duration _initialRemaining = Duration.zero;
+  Duration _remaining = Duration.zero;
+
+  HomeController get controller => Get.find<HomeController>();
+
+  @override
+  void initState() {
+    super.initState();
+    _remaining = _remainingUntilExpiry();
+    _initialRemaining = _remaining;
+    _countdownTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _syncRemaining(),
+    );
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+    unawaited(_poll());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _countdownTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final statusLabel = switch (_status) {
+      NotificationPairingStatus.pending => 'Đang chờ điện thoại',
+      NotificationPairingStatus.linked => 'Linked ${_device?.label ?? ''}',
+      NotificationPairingStatus.expired => 'Mã ghép đã hết hạn',
+    };
+    final countdownLabel = _status == NotificationPairingStatus.linked
+        ? 'Đã liên kết'
+        : _status == NotificationPairingStatus.expired
+        ? 'Hết hạn'
+        : 'Hết hạn sau ${_formatRemaining(_remaining)}';
+    final countdownColor = _status == NotificationPairingStatus.linked
+        ? AppCyberTheme.neonGreen
+        : _status == NotificationPairingStatus.expired
+        ? Theme.of(context).colorScheme.error
+        : _isExpiringSoon
+        ? const Color(0xFFF79009)
+        : AppCyberTheme.electricBlue;
+
+    return AlertDialog(
+      backgroundColor: AppCyberTheme.panelBackgroundStrong,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: AppCyberTheme.palette.cardBorder),
+      ),
+      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
+      contentPadding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+      actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      title: const _PanelTitle(
+        icon: Icons.qr_code_2_outlined,
+        title: 'Liên kết điện thoại',
+      ),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: QrImageView(
+                  data: widget.session.pairingUrl,
+                  version: QrVersions.auto,
+                  size: 220,
+                  backgroundColor: Colors.white,
+                  eyeStyle: const QrEyeStyle(color: Colors.black),
+                  dataModuleStyle: const QrDataModuleStyle(color: Colors.black),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            SelectableText(
+              widget.session.pairingCode,
+              style: AppCyberTheme.dataTextStyle(
+                size: 26,
+                color: AppCyberTheme.textPrimary,
+                weight: FontWeight.w900,
+              ),
+            ),
+            const SizedBox(height: 8),
+            _MetaChip(
+              icon: _status == NotificationPairingStatus.linked
+                  ? Icons.check_circle_outline
+                  : _status == NotificationPairingStatus.expired
+                  ? Icons.error_outline
+                  : Icons.hourglass_top_outlined,
+              label: statusLabel,
+              highlighted: _status == NotificationPairingStatus.linked,
+            ),
+            const SizedBox(height: 10),
+            _PairingCountdown(
+              label: countdownLabel,
+              progress: _countdownProgress,
+              color: countdownColor,
+            ),
+            const SizedBox(height: 10),
+            SelectableText(
+              widget.session.pairingUrl,
+              maxLines: 2,
+              style: AppCyberTheme.dataTextStyle(
+                size: 10.8,
+                color: AppCyberTheme.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: widget.session.pairingUrl));
+          },
+          icon: const Icon(Icons.content_copy_outlined),
+          label: const Text('Sao chép link'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close_outlined),
+          label: const Text('Đóng'),
+        ),
+      ],
+    );
+  }
+
+  bool get _isExpiringSoon =>
+      _status == NotificationPairingStatus.pending &&
+      _remaining <= const Duration(seconds: 60);
+
+  double get _countdownProgress {
+    if (_status == NotificationPairingStatus.linked) return 1;
+    final totalMillis = _initialRemaining.inMilliseconds;
+    if (totalMillis <= 0) return 0;
+    return (_remaining.inMilliseconds / totalMillis).clamp(0.0, 1.0).toDouble();
+  }
+
+  void _syncRemaining({bool expireWhenElapsed = true}) {
+    final clamped = _remainingUntilExpiry();
+    if (!mounted) {
+      _remaining = clamped;
+      return;
+    }
+
+    setState(() {
+      _remaining = clamped;
+      if (expireWhenElapsed &&
+          clamped == Duration.zero &&
+          _status == NotificationPairingStatus.pending) {
+        _status = NotificationPairingStatus.expired;
+      }
+    });
+
+    if (_status == NotificationPairingStatus.expired) {
+      _pollTimer?.cancel();
+      _countdownTimer?.cancel();
+    }
+  }
+
+  Duration _remainingUntilExpiry() {
+    final nextRemaining = widget.session.expiresAt.difference(DateTime.now());
+    return nextRemaining.isNegative ? Duration.zero : nextRemaining;
+  }
+
+  Future<void> _poll() async {
+    if (_isPolling || _status != NotificationPairingStatus.pending) return;
+    _isPolling = true;
+    try {
+      final result = await controller.pollPhonePairing(
+        widget.session.pairingId,
+      );
+      if (!mounted || result == null) return;
+      if (_status == NotificationPairingStatus.expired &&
+          result.status == NotificationPairingStatus.pending) {
+        return;
+      }
+
+      setState(() {
+        _status = result.status;
+        _device = result.device;
+      });
+
+      if (result.status != NotificationPairingStatus.pending) {
+        _pollTimer?.cancel();
+        _countdownTimer?.cancel();
+      }
+      if (result.status == NotificationPairingStatus.linked && mounted) {
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        if (mounted) Navigator.of(context).pop();
+      }
+    } finally {
+      _isPolling = false;
+    }
+  }
+}
+
+/// The code and key fingerprint a Mac build host shows to the desktop that
+/// will drive it.
+class _IosBuildPairingDialog extends StatefulWidget {
+  const _IosBuildPairingDialog({
+    required this.session,
+    required this.fingerprint,
+    required this.desktopId,
+  });
+
+  final NotificationPairingSession session;
+  final String fingerprint;
+  final String desktopId;
+
+  @override
+  State<_IosBuildPairingDialog> createState() => _IosBuildPairingDialogState();
+}
+
+class _IosBuildPairingDialogState extends State<_IosBuildPairingDialog> {
+  Timer? _pollTimer;
+  bool _isPolling = false;
+  NotificationPairingStatus _status = NotificationPairingStatus.pending;
+  String _deviceLabel = '';
+
+  HomeController get controller => Get.find<HomeController>();
+
+  @override
+  void initState() {
+    super.initState();
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) => _poll());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  /// Watches the pairing without saving the desktop as a notification target:
+  /// it drives builds, it is not a phone to push to.
+  Future<void> _poll() async {
+    if (_isPolling || _status != NotificationPairingStatus.pending) return;
+    _isPolling = true;
+    try {
+      final result = await controller.notifications.pollPairing(
+        widget.session.pairingId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _status = result.status;
+        _deviceLabel = result.device?.label ?? '';
+      });
+      if (result.status != NotificationPairingStatus.pending) {
+        _pollTimer?.cancel();
+      }
+    } catch (_) {
+      // The next tick tries again; the code stays valid meanwhile.
+    } finally {
+      _isPolling = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final expires = widget.session.expiresAt.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final (statusIcon, statusLabel) = switch (_status) {
+      NotificationPairingStatus.pending => (
+        Icons.hourglass_top_outlined,
+        'Đang chờ máy điều khiển · hết hạn lúc '
+            '${two(expires.hour)}:${two(expires.minute)}',
+      ),
+      NotificationPairingStatus.linked => (
+        Icons.check_circle_outline,
+        'Đã ghép ${_deviceLabel.isEmpty ? 'máy điều khiển' : _deviceLabel}',
+      ),
+      NotificationPairingStatus.expired => (
+        Icons.error_outline,
+        'Mã ghép đã hết hạn',
+      ),
+    };
+    final hint = Theme.of(context).textTheme.bodySmall;
+    return AlertDialog(
+      key: const Key('ios-build-pairing-dialog'),
+      backgroundColor: AppCyberTheme.panelBackgroundStrong,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: AppCyberTheme.palette.cardBorder),
+      ),
+      title: const _PanelTitle(
+        icon: Icons.dns_outlined,
+        title: 'Ghép máy điều khiển build',
+      ),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Trên máy Windows: mở Release iOS → Máy build → Ghép Mac, rồi '
+              'nhập mã này.',
+            ),
+            const SizedBox(height: 14),
+            Center(
+              child: SelectableText(
+                widget.session.pairingCode,
+                style: AppCyberTheme.dataTextStyle(
+                  size: 30,
+                  color: AppCyberTheme.textPrimary,
+                  weight: FontWeight.w900,
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Sau khi ghép, máy Windows hiện mã khoá. Mã đó phải giống:',
+              style: hint,
+            ),
+            const SizedBox(height: 6),
+            SelectableText(
+              widget.fingerprint,
+              style: AppCyberTheme.dataTextStyle(
+                size: 17,
+                color: AppCyberTheme.textPrimary,
+                weight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 12),
+            _MetaChip(
+              icon: statusIcon,
+              label: statusLabel,
+              highlighted: _status == NotificationPairingStatus.linked,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Máy build: ${widget.desktopId}. Máy điều khiển chỉ được chạy '
+              'release iOS trên Mac này, không có quyền chạy lệnh khác.',
+              style: hint,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () => Clipboard.setData(
+            ClipboardData(text: widget.session.pairingCode),
+          ),
+          icon: const Icon(Icons.content_copy_outlined),
+          label: const Text('Sao chép mã'),
+        ),
+        FilledButton.icon(
+          onPressed: () => Navigator.of(context).pop(),
+          icon: const Icon(Icons.close_outlined),
+          label: const Text('Đóng'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PairingCountdown extends StatelessWidget {
+  const _PairingCountdown({
+    required this.label,
+    required this.progress,
+    required this.color,
+  });
+
+  final String label;
+  final double progress;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return _HudCardShell(
+      active: true,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.timer_outlined, size: 15, color: color),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppCyberTheme.dataTextStyle(
+                    size: 11,
+                    color: AppCyberTheme.textPrimary,
+                    weight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 5,
+              value: progress,
+              color: color,
+              backgroundColor: color.withValues(alpha: 0.16),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatRemaining(Duration duration) {
+  final minutes = duration.inMinutes.remainder(60).toString().padLeft(2, '0');
+  final seconds = duration.inSeconds.remainder(60).toString().padLeft(2, '0');
+  if (duration.inHours > 0) {
+    final hours = duration.inHours.toString().padLeft(2, '0');
+    return '$hours:$minutes:$seconds';
+  }
+  return '$minutes:$seconds';
 }

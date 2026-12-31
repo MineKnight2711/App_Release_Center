@@ -1,6 +1,6 @@
 part of '../home_view.dart';
 
-/// Right-hand collapsible inspector panel hosting the 6 project/app option tabs.
+/// Right-hand collapsible inspector panel hosting the project and app options.
 ///
 /// Each tab implementation lives in its own focused file under
 /// `home_widgets/options/` to keep every section small, scannable, and easy to
@@ -87,7 +87,6 @@ class _OptionsPanelState extends State<_OptionsPanel>
               children: const [
                 _OptionsTabShell(child: _ReleaseOptions()),
                 _OptionsTabShell(child: _CiCdSetupOptions()),
-                _OptionsTabShell(child: _ResourceOptions()),
                 _OptionsTabShell(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -98,7 +97,6 @@ class _OptionsPanelState extends State<_OptionsPanel>
                     ],
                   ),
                 ),
-                _OptionsTabShell(child: _NotificationOptions()),
                 _OptionsTabShell(child: _RemoteControlOptions()),
               ],
             ),
@@ -114,9 +112,7 @@ extension _OptionsTabMeta on ShellOptionsTab {
     return switch (this) {
       ShellOptionsTab.release => Icons.rocket_launch_outlined,
       ShellOptionsTab.setup => Icons.construction_outlined,
-      ShellOptionsTab.resources => Icons.inventory_2_outlined,
       ShellOptionsTab.telegram => Icons.send_outlined,
-      ShellOptionsTab.push => Icons.notifications_active_outlined,
       ShellOptionsTab.remote => Icons.settings_remote_outlined,
     };
   }
@@ -125,9 +121,7 @@ extension _OptionsTabMeta on ShellOptionsTab {
     return switch (this) {
       ShellOptionsTab.release => tr('options.tab_release'),
       ShellOptionsTab.setup => tr('options.tab_setup'),
-      ShellOptionsTab.resources => tr('options.tab_resources'),
       ShellOptionsTab.telegram => tr('options.tab_telegram'),
-      ShellOptionsTab.push => tr('options.tab_notifications'),
       ShellOptionsTab.remote => tr('options.tab_remote'),
     };
   }

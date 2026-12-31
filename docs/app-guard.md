@@ -226,8 +226,9 @@ The service refuses a phone whose key id does not match its key.
 AMC reads new log entries every 3 seconds (`log` over the pipe, or its own
 log), keeps the ones the alert setting wants, seals each for each trusted
 phone and hands them to the relay (`POST /api/app-guard-alerts`), which sends
-an FCM push to the phones that asked for one. The first read after a start —
-or after the lock moves between AMC and the service — only notes where the log
+an alert to phones with a registered push transport. The current AMC Remote
+Android build shows alerts in the app. The first read after a start or after
+the lock moves between AMC and the service only notes where the log
 is, and entries older than 15 minutes are never sent, so history does not turn
 into a burst of alerts. At most five entries go out per round.
 
@@ -294,13 +295,13 @@ A separate repository (`serverless/notifications`); **deploy it before**
 the app changes are used (`npx wrangler deploy`). No schema change: devices
 are JSON documents.
 
-- `POST /api/mobile/app-guard` (phone): the two public keys and the FCM token
+- `POST /api/mobile/app-guard` (phone): the two public keys and an optional push token
   for alerts; empty keys withdraw them.
 - `GET /api/devices` (desktop) now shows `appGuard: {signPublicKey,
   boxPublicKey, push}`; never the token.
 - `POST /api/app-guard-alerts` (desktop): `{alerts: [{deviceId, envelope,
-  tag}]}`, at most 40; FCM on channel `app_guard_alert_v1` with a fixed text.
-  Needs `FCM_SERVICE_ACCOUNT_JSON`, like release pushes.
+  tag}]}`, at most 40. The relay protocol still supports registered
+  transports for older clients.
 - Command type `appGuard` (control lane, needs the device's `run` scope and a
   target desktop): payload checked for shape only.
 

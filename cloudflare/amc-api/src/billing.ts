@@ -5,14 +5,6 @@ import { ApiError, json, noContent, nowIso, readJson, str } from './http';
 // 32-char unambiguous Crockford-style alphabet (divides 256 cleanly for randomCode)
 const KEY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-const FOUNDER_PRO_EMAILS = new Set([
-  'dattommy@vipmail.com',
-  'hieupm@gmail.com',
-  'nguyenbanha1997@gmail.com',
-]);
-
-const BILLING_ADMIN_EMAILS = new Set(['dattommy@vipmail.com']);
-
 interface PlanSpec {
   id: 'pro_monthly' | 'pro_yearly' | 'pro_lifetime';
   tier: 'pro_monthly' | 'pro_yearly' | 'pro_lifetime';
@@ -55,16 +47,20 @@ interface LicenseKeyRow {
   redeemed_at: string | null;
 }
 
-function isFounderEmail(email: string): boolean {
-  return FOUNDER_PRO_EMAILS.has(email.trim().toLowerCase());
+interface BillingRoles {
+  is_admin: number;
+  is_founder: number;
 }
 
-function isBillingAdmin(auth: AuthContext): boolean {
-  return BILLING_ADMIN_EMAILS.has(auth.email.trim().toLowerCase());
+async function loadBillingRoles(env: Env, userId: string): Promise<BillingRoles | null> {
+  return env.DB.prepare('SELECT is_admin, is_founder FROM billing_account_roles WHERE user_id = ?1')
+    .bind(userId)
+    .first<BillingRoles>();
 }
 
-function requireBillingAdmin(auth: AuthContext): void {
-  if (!isBillingAdmin(auth)) {
+async function requireBillingAdmin(env: Env, auth: AuthContext): Promise<void> {
+  const roles = await loadBillingRoles(env, auth.uid);
+  if (roles?.is_admin !== 1) {
     throw new ApiError(403, 'forbidden', 'Chỉ quản trị viên thanh toán mới có quyền thực hiện thao tác này.');
   }
 }
@@ -92,8 +88,8 @@ async function loadPaymentConfig(env: Env) {
   };
 }
 
-async function resolveEntitlement(env: Env, userId: string, email: string) {
-  if (isFounderEmail(email)) {
+async function resolveEntitlement(env: Env, userId: string, roles: BillingRoles | null) {
+  if (roles?.is_founder === 1) {
     return {
       tier: 'founder_lifetime',
       source: 'founder',
@@ -139,14 +135,14 @@ function computeNewExpiry(existing: EntitlementRow | null, durationDays: number 
 }
 
 export async function billingStatus(env: Env, auth: AuthContext): Promise<Response> {
-  const [entitlement, paymentConfig] = await Promise.all([
-    resolveEntitlement(env, auth.uid, auth.email),
+  const [roles, paymentConfig] = await Promise.all([
+    loadBillingRoles(env, auth.uid),
     loadPaymentConfig(env),
   ]);
   return json({
-    entitlement,
+    entitlement: await resolveEntitlement(env, auth.uid, roles),
     paymentConfig,
-    isAdmin: isBillingAdmin(auth),
+    isAdmin: roles?.is_admin === 1,
     transferCode: buildTransferCode(auth),
   });
 }
@@ -218,11 +214,12 @@ export async function redeemLicenseKey(request: Request, env: Env, auth: AuthCon
     .bind(auth.uid, nextTier, keyRow.note, auth.uid, now, expiresAt)
     .run();
 
-  return json({ entitlement: await resolveEntitlement(env, auth.uid, auth.email) });
+  const roles = await loadBillingRoles(env, auth.uid);
+  return json({ entitlement: await resolveEntitlement(env, auth.uid, roles) });
 }
 
 export async function listAdminLicenseKeys(env: Env, auth: AuthContext): Promise<Response> {
-  requireBillingAdmin(auth);
+  await requireBillingAdmin(env, auth);
   const { results } = await env.DB.prepare(
     `SELECT id, code_prefix, plan_id, duration_days, note, status, created_at, redeemed_by_email, redeemed_at
      FROM pro_license_keys
@@ -246,7 +243,7 @@ export async function listAdminLicenseKeys(env: Env, auth: AuthContext): Promise
 }
 
 export async function createAdminLicenseKey(request: Request, env: Env, auth: AuthContext): Promise<Response> {
-  requireBillingAdmin(auth);
+  await requireBillingAdmin(env, auth);
   const body = await readJson(request);
   const planId = str(body.planId);
   const plan = PLAN_SPECS[planId];
@@ -291,7 +288,7 @@ export async function createAdminLicenseKey(request: Request, env: Env, auth: Au
 }
 
 export async function revokeAdminLicenseKey(env: Env, auth: AuthContext, keyId: string): Promise<Response> {
-  requireBillingAdmin(auth);
+  await requireBillingAdmin(env, auth);
   const result = await env.DB.prepare(
     `UPDATE pro_license_keys SET status = 'revoked' WHERE id = ?1 AND status = 'active'`,
   )
@@ -304,30 +301,30 @@ export async function revokeAdminLicenseKey(env: Env, auth: AuthContext, keyId: 
 }
 
 export async function adminGrantPro(request: Request, env: Env, auth: AuthContext): Promise<Response> {
-  requireBillingAdmin(auth);
+  await requireBillingAdmin(env, auth);
   const body = await readJson(request);
-  const email = str(body.email).toLowerCase();
+  const userId = str(body.userId);
   const planId = str(body.planId);
   const note = str(body.note).slice(0, 120);
 
-  if (!email || !email.includes('@')) {
-    throw new ApiError(400, 'invalid-email', 'Email không hợp lệ.');
+  if (!userId) {
+    throw new ApiError(400, 'invalid-user-id', 'Cần nhập ID tài khoản AMC.');
   }
 
-  const user = await env.DB.prepare('SELECT id, email FROM users WHERE email = ?1')
-    .bind(email)
-    .first<{ id: string; email: string }>();
+  const user = await env.DB.prepare('SELECT id FROM users WHERE id = ?1')
+    .bind(userId)
+    .first<{ id: string }>();
   if (!user) {
-    throw new ApiError(404, 'user-not-found', `Chưa có tài khoản AMC nào đăng ký với email ${email}.`);
+    throw new ApiError(404, 'user-not-found', 'Không tìm thấy ID tài khoản AMC này.');
   }
 
-  const now = nowIso();
+  const roles = await loadBillingRoles(env, user.id);
   if (planId === 'free') {
-    if (isFounderEmail(user.email)) {
+    if (roles?.is_founder === 1) {
       throw new ApiError(400, 'cannot-revoke-founder', 'Không thể thu hồi Pro của tài khoản Founder mặc định.');
     }
     await env.DB.prepare('DELETE FROM user_entitlements WHERE user_id = ?1').bind(user.id).run();
-    return json({ entitlement: await resolveEntitlement(env, user.id, user.email) });
+    return json({ entitlement: await resolveEntitlement(env, user.id, roles) });
   }
 
   const plan = PLAN_SPECS[planId];
@@ -340,6 +337,7 @@ export async function adminGrantPro(request: Request, env: Env, auth: AuthContex
   )
     .bind(user.id)
     .first<EntitlementRow>();
+  const now = nowIso();
   const expiresAt = computeNewExpiry(existing, plan.durationDays, Date.now());
 
   await env.DB.prepare(
@@ -357,7 +355,7 @@ export async function adminGrantPro(request: Request, env: Env, auth: AuthContex
     .bind(user.id, plan.tier, note, auth.uid, now, expiresAt)
     .run();
 
-  return json({ entitlement: await resolveEntitlement(env, user.id, user.email) });
+  return json({ entitlement: await resolveEntitlement(env, user.id, roles) });
 }
 
 export async function updateAdminPaymentConfig(
@@ -365,7 +363,7 @@ export async function updateAdminPaymentConfig(
   env: Env,
   auth: AuthContext,
 ): Promise<Response> {
-  requireBillingAdmin(auth);
+  await requireBillingAdmin(env, auth);
   const body = await readJson(request);
   const bankBin = str(body.bankBin).replace(/\s+/g, '').slice(0, 16);
   const bankShortName = str(body.bankShortName).slice(0, 32);

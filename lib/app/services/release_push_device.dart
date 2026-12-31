@@ -1,17 +1,11 @@
-import 'dart:io';
-
 import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:flutter/services.dart';
 
-/// The phone's side of release notifications: permission, FCM token, and the
-/// notification channels that carry their own sound and vibration.
-///
-/// Lives in the Android runner (MainActivity, ReleaseNotifications.kt) rather
-/// than a Firebase plugin, so the desktop builds carry no Firebase at all.
+/// Optional native transport for mobile release and App Guard notifications.
 class ReleasePushDevice {
   ReleasePushDevice({MethodChannel? channel, bool? supported})
     : _channel = channel ?? const MethodChannel('amc/release_push'),
-      supported = supported ?? Platform.isAndroid;
+      supported = supported ?? (channel != null);
 
   final MethodChannel _channel;
   final bool supported;
@@ -61,7 +55,7 @@ class ReleasePushDevice {
 class ReleasePushDeviceStatus {
   const ReleasePushDeviceStatus({this.available = false, this.canPost = false});
 
-  /// Firebase is configured in this build of the app.
+  /// A push transport is configured in this build of the app.
   final bool available;
 
   /// The system will show our notifications (permission granted, not blocked).

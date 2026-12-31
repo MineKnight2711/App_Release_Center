@@ -1,12 +1,10 @@
-/// Right Options Panel (6 tabs) & Auth / Lock / Mobile Control strings.
+/// Right Options Panel & Auth / Lock / Mobile Control strings.
 const Map<String, String> optionsViStrings = {
   // Options Panel tabs
   'options.title': 'Tuỳ chọn',
   'options.tab_release': 'Release',
   'options.tab_setup': 'Thiết lập',
-  'options.tab_resources': 'Tài nguyên',
   'options.tab_telegram': 'Telegram',
-  'options.tab_notifications': 'Thông báo',
   'options.tab_remote': 'Điều khiển',
 
   // Release tab
@@ -32,15 +30,11 @@ const Map<String, String> optionsViStrings = {
   'options.drive_oauth_show': 'Cấu hình OAuth',
   'options.drive_oauth_hide': 'Ẩn cấu hình OAuth',
 
-  // Telegram, Notifications & Remote
+  // Telegram & Remote
   'options.telegram_auto_send': 'Tự động gửi cập nhật release',
   'options.telegram_send_now': 'Gửi ngay',
   'options.telegram_show_bot': 'Cấu hình Bot',
   'options.telegram_hide_bot': 'Ẩn Bot',
-  'options.notify_status': 'Thông báo trạng thái lệnh',
-  'options.notify_link_phone': 'Liên kết điện thoại',
-  'options.notify_push_server': 'Máy chủ đẩy',
-  'options.notify_linked_devices': 'Thiết bị liên kết',
   'options.remote_title': 'Điều khiển từ xa',
   'options.remote_relay': 'Trung chuyển lệnh từ điện thoại',
   'options.remote_pair': 'Ghép app điều khiển',
@@ -68,9 +62,7 @@ const Map<String, String> optionsEnStrings = {
   'options.title': 'Options',
   'options.tab_release': 'Release',
   'options.tab_setup': 'Setup',
-  'options.tab_resources': 'Resources',
   'options.tab_telegram': 'Telegram',
-  'options.tab_notifications': 'Alerts',
   'options.tab_remote': 'Remote',
 
   // Release tab
@@ -96,15 +88,11 @@ const Map<String, String> optionsEnStrings = {
   'options.drive_oauth_show': 'OAuth Setup',
   'options.drive_oauth_hide': 'Hide OAuth Setup',
 
-  // Telegram, Notifications & Remote
+  // Telegram & Remote
   'options.telegram_auto_send': 'Auto-send release updates',
   'options.telegram_send_now': 'Send now',
   'options.telegram_show_bot': 'Bot Setup',
   'options.telegram_hide_bot': 'Hide Bot',
-  'options.notify_status': 'Command status alerts',
-  'options.notify_link_phone': 'Link phone',
-  'options.notify_push_server': 'Push server',
-  'options.notify_linked_devices': 'Linked devices',
   'options.remote_title': 'Remote Control',
   'options.remote_relay': 'Relay commands from phone',
   'options.remote_pair': 'Pair remote app',

@@ -36,68 +36,18 @@ void main() {
       ),
     );
 
+    await harness.credentials.saveApiToken('test-token');
     final session = await harness.service.createPairingSession();
     final poll = await harness.service.pollPairing(session.pairingId);
 
     expect(session.pairingCode, 'ABC123');
     expect(harness.client.posts.single.url, 'https://example.com/api/pairings');
+    expect(
+      harness.client.posts.single.headers['Authorization'],
+      'Bearer test-token',
+    );
     expect(poll.status, NotificationPairingStatus.linked);
     expect(poll.device?.id, 'phone-1');
-  });
-
-  test('sends command event to selected devices with auth header', () async {
-    final harness = await _ServiceHarness.create();
-    await harness.credentials.saveApiToken('secret-token');
-    harness.client.postResponses.add(
-      const NotificationHttpResponse(statusCode: 200, body: {'sent': 1}),
-    );
-
-    await harness.service.sendCommandEvent(
-      CommandNotificationEvent(
-        runId: 'run-1',
-        event: CommandNotificationEventType.completed,
-        command: 'fastlane android deploy',
-        statusLabel: 'deploy',
-        activePath: 'fastlane:android:deploy',
-        startedAt: DateTime.utc(2026, 7, 1),
-        targetDeviceIds: const [],
-      ),
-    );
-
-    final request = harness.client.posts.single;
-    expect(request.url, 'https://example.com/api/command-events');
-    expect(request.headers['Authorization'], 'Bearer secret-token');
-    expect(request.body['targetDeviceIds'], ['phone-1']);
-    expect(request.body['event'], 'completed');
-  });
-
-  test('sends release results to the relay for opted-in phones', () async {
-    final harness = await _ServiceHarness.create();
-    await harness.credentials.saveApiToken('secret-token');
-    harness.client.postResponses.add(
-      const NotificationHttpResponse(
-        statusCode: 200,
-        body: {'devices': 1, 'sent': 1, 'failed': 0, 'removed': 0},
-      ),
-    );
-
-    final result = await harness.service.sendReleasePush(
-      const ReleasePushEvent(
-        outcome: ReleasePushOutcome.failed,
-        title: 'Release lỗi · demo',
-        body: 'Android 1.2.3 · Build lỗi.',
-        tag: 'android-run-1',
-      ),
-    );
-
-    final request = harness.client.posts.single;
-    expect(request.url, 'https://example.com/api/release-events');
-    expect(request.headers['Authorization'], 'Bearer secret-token');
-    expect(request.body['outcome'], 'failed');
-    expect(request.body['tag'], 'android-run-1');
-    // Phones opt in themselves; the web push selection does not narrow it.
-    expect(request.body.containsKey('targetDeviceIds'), isFalse);
-    expect(result.sent, 1);
   });
 
   test('saves linked devices and selects them by default', () async {

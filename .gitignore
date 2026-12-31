@@ -11,8 +11,29 @@
 .svn/
 .swiftpm/
 migrate_working_dir/
+
+# Local secrets and release signing material
 .env
+.env.*
 *.env
+*.env.*
+!.env.example
+!*.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.p8
+*.p12
+*.pfx
+*.mobileprovision
+*.provisionprofile
+*.jks
+*.keystore
+key.properties
+*.key
+*.pem
+/android/app/google-services.json
+**/GoogleService-Info.plist
 # IntelliJ related
 *.iml
 *.ipr
