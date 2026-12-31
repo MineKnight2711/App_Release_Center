@@ -39,6 +39,8 @@ void main() {
       expect(AppThemeChoice.values, contains(AppThemeChoice.clayDark));
       expect(AppThemeChoice.values, contains(AppThemeChoice.glassLight));
       expect(AppThemeChoice.values, contains(AppThemeChoice.glassDark));
+      expect(AppThemeChoice.values, contains(AppThemeChoice.proBasicLight));
+      expect(AppThemeChoice.values, contains(AppThemeChoice.proBasicDark));
 
       for (final choice in AppThemeChoice.values) {
         final palette = AppCyberTheme.paletteFor(choice);
@@ -219,6 +221,54 @@ void main() {
           greaterThanOrEqualTo(4.5),
           reason: 'Glass Dark textMuted on panelStrong >= 4.5:1',
         );
+
+        // Pro Basic Sáng (Ultra-Minimal Monochrome Light)
+        final basicLight = AppCyberTheme.paletteFor(
+          AppThemeChoice.proBasicLight,
+        );
+        expect(
+          _contrastRatio(basicLight.textPrimary, basicLight.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Light textPrimary on base >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicLight.textMuted, basicLight.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Light textMuted on base >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicLight.textFaint, basicLight.panel),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Light textFaint on panel >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicLight.accent, basicLight.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Light monochrome accent on base >= 4.5:1',
+        );
+
+        // Pro Basic Tối (Ultra-Minimal Monochrome Dark)
+        final basicDark = AppCyberTheme.paletteFor(AppThemeChoice.proBasicDark);
+        expect(
+          _contrastRatio(basicDark.textPrimary, basicDark.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Dark textPrimary on base >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicDark.textMuted, basicDark.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Dark textMuted on base >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicDark.textFaint, basicDark.panelStrong),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Dark textFaint on panelStrong >= 4.5:1',
+        );
+        expect(
+          _contrastRatio(basicDark.accent, basicDark.base),
+          greaterThanOrEqualTo(4.5),
+          reason: 'Pro Basic Dark monochrome accent on base >= 4.5:1',
+        );
       },
     );
 
@@ -313,6 +363,25 @@ void main() {
         expect(AppCyberTheme.palette.panel.a, lessThan(1.0));
         expect(AppCyberTheme.palette.accent, const Color(0xFF38BDF8));
         expect(AppCyberTheme.palette.accentAlt, const Color(0xFFC084FC));
+
+        AppCyberTheme.activate(AppThemeChoice.proBasicLight);
+        expect(AppCyberTheme.activeChoice, AppThemeChoice.proBasicLight);
+        expect(AppCyberTheme.isProBasic, isTrue);
+        expect(AppCyberTheme.palette.isProBasic, isTrue);
+        expect(AppCyberTheme.palette.brightness, Brightness.light);
+        expect(AppCyberTheme.palette.hasGlow, isFalse);
+        expect(AppCyberTheme.palette.isClay, isFalse);
+        expect(AppCyberTheme.palette.isGlass, isFalse);
+        expect(AppCyberTheme.panelDecoration().boxShadow, isNull);
+        expect(AppCyberTheme.gridShellDecoration(active: true).boxShadow, isNull);
+
+        AppCyberTheme.activate(AppThemeChoice.proBasicDark);
+        expect(AppCyberTheme.activeChoice, AppThemeChoice.proBasicDark);
+        expect(AppCyberTheme.isProBasic, isTrue);
+        expect(AppCyberTheme.palette.isProBasic, isTrue);
+        expect(AppCyberTheme.palette.brightness, Brightness.dark);
+        expect(AppCyberTheme.panelDecoration().boxShadow, isNull);
+        expect(AppCyberTheme.gridShellDecoration(active: true).boxShadow, isNull);
 
         // Trả về mặc định Console
         AppCyberTheme.activate(AppThemeChoice.console);

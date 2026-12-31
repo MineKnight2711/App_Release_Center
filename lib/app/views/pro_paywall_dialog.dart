@@ -325,6 +325,17 @@ class _ProPaywallDialogState extends State<ProPaywallDialog>
         ),
         const SizedBox(height: 8),
         _PaywallFeatureRow(
+          icon: Icons.crop_square_rounded,
+          title: trBi(
+            'Pro Basic Ultra-Minimal (Sáng & Tối)',
+            'Pro Basic Ultra-Minimal (Light & Dark)',
+          ),
+          subtitle: trBi(
+            'Đơn sắc tối giản, tái cấu trúc layout thao tác 1 chạm.',
+            'Monochrome minimal UI with streamlined 1-click layouts.',
+          ),
+        ),
+        _PaywallFeatureRow(
           icon: Icons.layers_rounded,
           title: trBi(
             'Claymorphism 3D (Sáng & Tối)',

@@ -56,6 +56,7 @@ class _GitManagerViewState extends State<GitManagerView>
   );
   final _searchController = TextEditingController();
   final _commitController = TextEditingController();
+  bool _proBasicFiltersOpen = false;
 
   GitManagerController _buildDefaultController() {
     final runner = Get.isRegistered<ReleaseRunnerService>()
@@ -378,7 +379,9 @@ class _GitManagerViewState extends State<GitManagerView>
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final palette = AppCyberTheme.palette;
+    final isBasic = palette.isProBasic;
     return ListenableBuilder(
       listenable: _controller,
       builder: (context, _) {
@@ -388,21 +391,50 @@ class _GitManagerViewState extends State<GitManagerView>
 
         return Scaffold(
           key: const Key('git-manager-view'),
-          backgroundColor: Colors.transparent,
+          backgroundColor: isBasic ? palette.base : Colors.transparent,
           appBar: AppBar(
+            toolbarHeight: isBasic ? 44 : null,
+            backgroundColor: isBasic ? palette.base : null,
+            shape: isBasic
+                ? Border(bottom: BorderSide(color: palette.line, width: 1))
+                : null,
             automaticallyImplyLeading: !widget.embedded,
             title: Row(
               children: [
-                Icon(Icons.account_tree_outlined, size: 19, color: palette.accent),
-                const SizedBox(width: 8),
-                Text(tr('tools.git_manager_title')),
-                const SizedBox(width: 10),
-                _MetaBadge(
-                  label:
-                      '${_controller.entries.length} repo · ${_controller.linkedCount} local',
-                  color: palette.accent,
+                if (!isBasic) ...[
+                  Icon(
+                    Icons.account_tree_outlined,
+                    size: 19,
+                    color: palette.accent,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  tr('tools.git_manager_title'),
+                  style: isBasic
+                      ? AppCyberTheme.uiTextStyle(
+                          size: 14,
+                          weight: FontWeight.w700,
+                          color: palette.textPrimary,
+                        )
+                      : null,
                 ),
-                if (isMacStoreBuild) ...[
+                const SizedBox(width: 10),
+                if (isBasic)
+                  Text(
+                    '${_controller.entries.length} · ${_controller.linkedCount} local',
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 11.2,
+                      color: palette.textMuted,
+                    ),
+                  )
+                else
+                  _MetaBadge(
+                    label:
+                        '${_controller.entries.length} repo · ${_controller.linkedCount} local',
+                    color: palette.accent,
+                  ),
+                if (isMacStoreBuild && !isBasic) ...[
                   const SizedBox(width: 6),
                   _MetaBadge(label: 'Store libgit2', color: palette.info),
                 ],
@@ -419,7 +451,7 @@ class _GitManagerViewState extends State<GitManagerView>
                   _controller.githubAccount.authenticated
                       ? Icons.verified_user_outlined
                       : Icons.vpn_key_outlined,
-                  size: 16,
+                  size: 15,
                   color: _controller.githubAccount.authenticated
                       ? palette.success
                       : palette.textMuted,
@@ -427,7 +459,7 @@ class _GitManagerViewState extends State<GitManagerView>
                 label: Text(
                   _controller.githubAccount.authenticated
                       ? '@${_controller.githubAccount.login}'
-                      : 'GitHub Auth',
+                      : (isBasic ? 'Auth' : 'GitHub Auth'),
                 ),
               ),
               IconButton(
@@ -436,7 +468,7 @@ class _GitManagerViewState extends State<GitManagerView>
                 onPressed: _controller.isBusy
                     ? null
                     : _controller.reimportDefaultCatalog,
-                icon: const Icon(Icons.sync_outlined, size: 19),
+                icon: Icon(Icons.sync_outlined, size: isBasic ? 17 : 19),
               ),
               const SizedBox(width: 8),
             ],
@@ -448,8 +480,9 @@ class _GitManagerViewState extends State<GitManagerView>
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
-                    final listWidth = (constraints.maxWidth * 0.31)
-                        .clamp(280.0, 380.0);
+                    final listWidth = isBasic
+                        ? (constraints.maxWidth * 0.25).clamp(220.0, 276.0)
+                        : (constraints.maxWidth * 0.31).clamp(280.0, 380.0);
                     return Row(
                       children: [
                         SizedBox(
@@ -461,7 +494,9 @@ class _GitManagerViewState extends State<GitManagerView>
                           child: selected == null
                               ? Center(
                                   child: Text(
-                                    'Chọn một repository bên trái để bắt đầu.',
+                                    isBasic
+                                        ? 'Chọn repo'
+                                        : 'Chọn một repository bên trái để bắt đầu.',
                                     style: AppCyberTheme.uiTextStyle(
                                       size: 13,
                                       color: palette.textMuted,
@@ -487,90 +522,153 @@ class _GitManagerViewState extends State<GitManagerView>
     List<GitRepoEntry> filtered,
   ) {
     final palette = AppCyberTheme.palette;
+    final isBasic = palette.isProBasic;
+    final hasActiveFilters =
+        _controller.onlyDeployed ||
+        _controller.maintenanceFilter != null ||
+        _controller.groupFilter != null ||
+        _controller.localFilter != GitLocalFilter.all;
+
     return Container(
-      color: palette.panel.withValues(alpha: 0.45),
+      color: isBasic ? palette.panel : palette.panel.withValues(alpha: 0.45),
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            padding: isBasic
+                ? const EdgeInsets.fromLTRB(10, 8, 10, 8)
+                : const EdgeInsets.fromLTRB(12, 10, 12, 8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  key: const Key('git-catalog-search'),
-                  controller: _searchController,
-                  onChanged: _controller.setSearchQuery,
-                  decoration: InputDecoration(
-                    hintText: 'Tìm repo, owner, đường dẫn…',
-                    prefixIcon: const Icon(Icons.search, size: 18),
-                    suffixIcon: _controller.searchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.close, size: 16),
-                            onPressed: () {
-                              _searchController.clear();
-                              _controller.setSearchQuery('');
-                            },
-                          )
-                        : null,
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    FilterChip(
-                      key: const Key('git-filter-deployed'),
-                      label: Text('Đã triển khai (${_controller.deployedCount})'),
-                      selected: _controller.onlyDeployed,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: _controller.setOnlyDeployed,
-                    ),
-                    for (final m in GitMaintenanceStatus.values)
-                      if (m != GitMaintenanceStatus.unknown)
-                        ChoiceChip(
-                          key: Key('git-filter-maint-${m.id}'),
-                          label: Text(m.label),
-                          selected: _controller.maintenanceFilter == m,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (sel) =>
-                              _controller.setMaintenanceFilter(sel ? m : null),
-                        ),
-                  ],
-                ),
-                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
-                      child: _CompactDropdownField<GitRepoGroup?>(
-                        key: const Key('git-filter-group'),
-                        value: _controller.groupFilter,
-                        items: [
-                          (null, 'Mọi nhóm'),
-                          for (final g in GitRepoGroup.values) (g, g.label),
-                        ],
-                        onChanged: _controller.setGroupFilter,
+                      child: TextField(
+                        key: const Key('git-catalog-search'),
+                        controller: _searchController,
+                        onChanged: _controller.setSearchQuery,
+                        style: isBasic
+                            ? AppCyberTheme.uiTextStyle(size: 12.2)
+                            : null,
+                        decoration: InputDecoration(
+                          hintText: isBasic
+                              ? 'Tìm repo…'
+                              : 'Tìm repo, owner, đường dẫn…',
+                          prefixIcon: const Icon(Icons.search, size: 17),
+                          suffixIcon: _controller.searchQuery.isNotEmpty
+                              ? IconButton(
+                                  icon: const Icon(Icons.close, size: 15),
+                                  onPressed: () {
+                                    _searchController.clear();
+                                    _controller.setSearchQuery('');
+                                  },
+                                )
+                              : null,
+                          isDense: true,
+                          border: const OutlineInputBorder(),
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _CompactDropdownField<GitLocalFilter>(
-                        key: const Key('git-filter-local'),
-                        value: _controller.localFilter,
-                        items: const [
-                          (GitLocalFilter.all, 'Tất cả nguồn'),
-                          (GitLocalFilter.linked, 'Có local'),
-                          (GitLocalFilter.missing, 'Chưa có local'),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) _controller.setLocalFilter(v);
-                        },
+                    if (isBasic) ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: 'Bộ lọc',
+                        child: InkWell(
+                          key: const Key('git-pro-basic-filter-toggle'),
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => setState(
+                            () =>
+                                _proBasicFiltersOpen = !_proBasicFiltersOpen,
+                          ),
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: _proBasicFiltersOpen || hasActiveFilters
+                                  ? palette.surfaceHighest
+                                  : Colors.transparent,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: hasActiveFilters
+                                    ? palette.accent
+                                    : palette.line,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.filter_list_rounded,
+                              size: 16,
+                              color: hasActiveFilters
+                                  ? palette.textPrimary
+                                  : palette.textMuted,
+                            ),
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
+                if (!isBasic || _proBasicFiltersOpen) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      FilterChip(
+                        key: const Key('git-filter-deployed'),
+                        label: Text(
+                          'Đã triển khai (${_controller.deployedCount})',
+                        ),
+                        selected: _controller.onlyDeployed,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: _controller.setOnlyDeployed,
+                      ),
+                      for (final m in GitMaintenanceStatus.values)
+                        if (m != GitMaintenanceStatus.unknown)
+                          ChoiceChip(
+                            key: Key('git-filter-maint-${m.id}'),
+                            label: Text(m.label),
+                            selected: _controller.maintenanceFilter == m,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (sel) =>
+                                _controller.setMaintenanceFilter(
+                                  sel ? m : null,
+                                ),
+                          ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _CompactDropdownField<GitRepoGroup?>(
+                          key: const Key('git-filter-group'),
+                          value: _controller.groupFilter,
+                          items: [
+                            (null, 'Mọi nhóm'),
+                            for (final g in GitRepoGroup.values) (g, g.label),
+                          ],
+                          onChanged: _controller.setGroupFilter,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _CompactDropdownField<GitLocalFilter>(
+                          key: const Key('git-filter-local'),
+                          value: _controller.localFilter,
+                          items: const [
+                            (GitLocalFilter.all, 'Tất cả nguồn'),
+                            (GitLocalFilter.linked, 'Có local'),
+                            (GitLocalFilter.missing, 'Chưa có local'),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) _controller.setLocalFilter(v);
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -582,7 +680,9 @@ class _GitManagerViewState extends State<GitManagerView>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          'Không có repo nào khớp bộ lọc.',
+                          isBasic
+                              ? 'Không khớp'
+                              : 'Không có repo nào khớp bộ lọc.',
                           style: AppCyberTheme.uiTextStyle(
                             size: 12.5,
                             color: palette.textMuted,
@@ -601,9 +701,11 @@ class _GitManagerViewState extends State<GitManagerView>
                   )
                 : ListView.separated(
                     key: const Key('git-catalog-list'),
-                    padding: const EdgeInsets.all(8),
+                    padding: isBasic ? EdgeInsets.zero : const EdgeInsets.all(8),
                     itemCount: filtered.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 6),
+                    separatorBuilder: (_, _) => isBasic
+                        ? Divider(height: 1, color: palette.line)
+                        : const SizedBox(height: 6),
                     itemBuilder: (context, index) {
                       final entry = filtered[index];
                       final active = entry.key == _controller.selectedKey;
@@ -629,6 +731,9 @@ class _GitManagerViewState extends State<GitManagerView>
     GitRepoStatus? status,
   ) {
     final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return _buildProBasicRepoWorkspace(context, repo, status);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1041,6 +1146,326 @@ class _GitManagerViewState extends State<GitManagerView>
               Tab(text: 'Commit gần nhất (${status.recentCommits.length})'),
             ],
           ),
+          Expanded(
+            child: TabBarView(
+              controller: _tabController,
+              children: [
+                _buildChangesAndDiffTab(context, status),
+                _buildBranchesAndStashTab(context, status),
+                _buildCommitsTab(context, status),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildProBasicRepoWorkspace(
+    BuildContext context,
+    GitRepoEntry repo,
+    GitRepoStatus? status,
+  ) {
+    final palette = AppCyberTheme.palette;
+    return Column(
+      key: const Key('git-pro-basic-workspace'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Single consolidated ultra-minimal action header
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: palette.base,
+            border: Border(bottom: BorderSide(color: palette.line)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            repo.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppCyberTheme.uiTextStyle(
+                              size: 14.5,
+                              weight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (status != null && status.branch.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          Text(
+                            '${status.branch}'
+                            '${status.ahead > 0 ? ' ↑${status.ahead}' : ''}'
+                            '${status.behind > 0 ? ' ↓${status.behind}' : ''}',
+                            style: AppCyberTheme.dataTextStyle(
+                              size: 11.8,
+                              color: palette.textMuted,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  if (repo.hasLocalPath && status != null) ...[
+                    OutlinedButton(
+                      onPressed: _controller.isBusy ? null : _controller.pull,
+                      child: const Text('Pull'),
+                    ),
+                    const SizedBox(width: 6),
+                    FilledButton(
+                      onPressed: _controller.isBusy
+                          ? null
+                          : () => unawaited(_confirmPush(repo, status)),
+                      child: Text(
+                        status.ahead > 0 ? 'Push (${status.ahead})' : 'Push',
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton(
+                      key: const Key('git-create-pr-btn'),
+                      onPressed: _controller.isBusy
+                          ? null
+                          : () => showCreatePrDialog(
+                              context,
+                              controller: _controller,
+                              repo: repo,
+                              status: status,
+                            ),
+                      child: const Text('PR'),
+                    ),
+                    if (status.isMergeInProgress) ...[
+                      const SizedBox(width: 6),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: palette.danger,
+                          side: BorderSide(color: palette.danger),
+                        ),
+                        onPressed: _controller.isBusy
+                            ? null
+                            : _controller.abortMerge,
+                        child: const Text('Huỷ merge'),
+                      ),
+                    ],
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Làm mới',
+                      onPressed: _controller.isBusy
+                          ? null
+                          : _controller.refreshSelectedRepo,
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                    ),
+                  ] else if (!repo.hasLocalPath) ...[
+                    FilledButton(
+                      key: const Key('git-link-folder-btn'),
+                      onPressed: () => unawaited(_pickAndLinkRepo(repo)),
+                      child: const Text('Liên kết'),
+                    ),
+                    const SizedBox(width: 6),
+                    OutlinedButton(
+                      key: const Key('git-clone-btn'),
+                      onPressed: _controller.isBusy
+                          ? null
+                          : () => unawaited(_pickAndCloneRepo(repo)),
+                      child: const Text('Clone'),
+                    ),
+                  ],
+                  // Secondary actions tucked cleanly into overflow menu
+                  PopupMenuButton<String>(
+                    key: const Key('git-pro-basic-more-menu'),
+                    tooltip: 'Thêm',
+                    icon: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: palette.textMuted,
+                    ),
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'fetch':
+                          unawaited(_controller.fetch());
+                        case 'branch':
+                          if (status != null) {
+                            unawaited(_showCreateBranchDialog(status));
+                          }
+                        case 'merge':
+                          if (status != null) {
+                            unawaited(_showMergeDialog(status));
+                          }
+                        case 'github':
+                          unawaited(_controller.openOnGitHub(repo));
+                        case 'finder':
+                          if (repo.hasLocalPath) {
+                            unawaited(_controller.openInFinder(repo.localPath!));
+                          }
+                        case 'code':
+                        case 'cursor':
+                        case 'android_studio':
+                          if (repo.hasLocalPath) {
+                            unawaited(
+                              _controller.openInIde(repo.localPath!, ide: value),
+                            );
+                          }
+                        case 'cleanup':
+                          unawaited(_openCleanupPreview(repo));
+                        case 'relink':
+                          unawaited(_pickAndLinkRepo(repo));
+                        case 'access':
+                          unawaited(_controller.checkSelectedRepoGitHubAccess());
+                        default:
+                          if (value.startsWith('maint:')) {
+                            final id = value.substring(6);
+                            final next = GitMaintenanceStatus.values.firstWhere(
+                              (m) => m.id == id,
+                              orElse: () => repo.maintenanceStatus,
+                            );
+                            if (next != repo.maintenanceStatus) {
+                              unawaited(_handleMaintenanceChange(repo, next));
+                            }
+                          } else if (value.startsWith('deploy:')) {
+                            final id = value.substring(7);
+                            final next = GitDeploymentStatus.values.firstWhere(
+                              (d) => d.id == id,
+                              orElse: () => repo.deploymentStatus,
+                            );
+                            if (next != repo.deploymentStatus) {
+                              unawaited(
+                                _controller.updateDeploymentStatus(repo, next),
+                              );
+                            }
+                          }
+                      }
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      if (repo.hasLocalPath && status != null) ...[
+                        const PopupMenuItem(value: 'fetch', child: Text('Fetch')),
+                        const PopupMenuItem(
+                          value: 'branch',
+                          child: Text('Tạo nhánh'),
+                        ),
+                        const PopupMenuItem(value: 'merge', child: Text('Merge')),
+                        const PopupMenuDivider(height: 8),
+                      ],
+                      const PopupMenuItem(value: 'github', child: Text('GitHub')),
+                      if (repo.hasLocalPath) ...[
+                        const PopupMenuItem(value: 'finder', child: Text('Finder')),
+                        const PopupMenuItem(value: 'code', child: Text('VS Code')),
+                        const PopupMenuItem(value: 'cursor', child: Text('Cursor')),
+                        const PopupMenuItem(
+                          value: 'android_studio',
+                          child: Text('Android Studio'),
+                        ),
+                        const PopupMenuDivider(height: 8),
+                        const PopupMenuItem(
+                          value: 'cleanup',
+                          child: Text('Dọn dung lượng'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'relink',
+                          child: Text('Đổi thư mục'),
+                        ),
+                      ],
+                      if (_controller.githubAccount.authenticated)
+                        PopupMenuItem(
+                          value: 'access',
+                          child: Text(_accessLabel(repo.key)),
+                        ),
+                      const PopupMenuDivider(height: 8),
+                      for (final m in GitMaintenanceStatus.values)
+                        PopupMenuItem(
+                          value: 'maint:${m.id}',
+                          child: Text(
+                            '${repo.maintenanceStatus == m ? '✓ ' : ''}Bảo trì: ${m.label}',
+                          ),
+                        ),
+                      const PopupMenuDivider(height: 8),
+                      for (final d in GitDeploymentStatus.values)
+                        PopupMenuItem(
+                          value: 'deploy:${d.id}',
+                          child: Text(
+                            '${repo.deploymentStatus == d ? '✓ ' : ''}Triển khai: ${d.label}',
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+              if (_controller.statusBanner.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _controller.statusBanner,
+                  style: AppCyberTheme.uiTextStyle(
+                    size: 11.5,
+                    color: palette.success,
+                  ),
+                ),
+              ],
+              if (_controller.errorBanner.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _controller.errorBanner,
+                        style: AppCyberTheme.uiTextStyle(
+                          size: 11.5,
+                          color: palette.danger,
+                        ),
+                      ),
+                    ),
+                    if (_controller.needsBookmarkReselect)
+                      TextButton(
+                        onPressed: () => unawaited(
+                          _controller.worktreeMetadataPath != null
+                              ? _controller.pickDirectory(
+                                  title: 'Cấp quyền metadata worktree',
+                                  initialDirectory:
+                                      _controller.worktreeMetadataPath,
+                                )
+                              : _pickAndLinkRepo(repo),
+                        ),
+                        child: const Text('Chọn lại'),
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (!repo.hasLocalPath)
+          Expanded(child: _buildUnlinkedState(context, repo))
+        else if (status == null)
+          Expanded(
+            child: Center(
+              child: _controller.isInspecting
+                  ? const CircularProgressIndicator()
+                  : OutlinedButton(
+                      onPressed: _controller.refreshSelectedRepo,
+                      child: const Text('Đọc Git'),
+                    ),
+            ),
+          )
+        else ...[
+          TabBar(
+            controller: _tabController,
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [
+              Tab(text: 'Diff (${status.files.length})'),
+              Tab(
+                text:
+                    'Branch (${status.localBranches.length}) · Stash (${status.stashes.length})',
+              ),
+              Tab(text: 'Log (${status.recentCommits.length})'),
+            ],
+          ),
+          Divider(height: 1, color: palette.line),
           Expanded(
             child: TabBarView(
               controller: _tabController,
@@ -1569,13 +1994,71 @@ class _RepoCatalogCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final palette = AppCyberTheme.palette;
     final maintColor = switch (entry.maintenanceStatus) {
       GitMaintenanceStatus.maintaining => palette.success,
       GitMaintenanceStatus.paused => palette.warning,
       GitMaintenanceStatus.shutdown => palette.danger,
-      GitMaintenanceStatus.unknown => palette.textMuted,
+      GitMaintenanceStatus.unknown => palette.textFaint,
     };
+    if (palette.isProBasic) {
+      return Material(
+        color: selected ? palette.surfaceHighest : Colors.transparent,
+        child: InkWell(
+          key: Key('git-repo-card-${entry.repoName}'),
+          onTap: onTap,
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: maintColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    entry.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.uiTextStyle(
+                      size: 12.6,
+                      color: selected ? palette.textPrimary : palette.textMuted,
+                      weight: selected ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                if (branchName != null && branchName!.isNotEmpty)
+                  Text(
+                    dirtyCount > 0 ? '$branchName · $dirtyCount*' : branchName!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.dataTextStyle(
+                      size: 10.6,
+                      color: dirtyCount > 0
+                          ? palette.warning
+                          : palette.textFaint,
+                    ),
+                  )
+                else if (!entry.hasLocalPath)
+                  Icon(
+                    Icons.cloud_outlined,
+                    size: 13,
+                    color: palette.textFaint,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Material(
       color: selected
           ? palette.accent.withValues(alpha: 0.14)
@@ -1688,6 +2171,7 @@ class _CompactDropdownField<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    Theme.of(context);
     final palette = AppCyberTheme.palette;
     final textStyle = AppCyberTheme.uiTextStyle(
       size: 12.6,

@@ -99,11 +99,19 @@ class DiskCleanerExecutor {
       case FileSystemEntityType.directory:
         return _deleteTree(path);
       case FileSystemEntityType.link:
-        await Link(path).delete();
-        return 0;
+        try {
+          await Link(path).delete();
+          return 0;
+        } on FileSystemException {
+          return 1;
+        }
       default:
-        await File(path).delete();
-        return 0;
+        try {
+          await File(path).delete();
+          return 0;
+        } on FileSystemException {
+          return 1;
+        }
     }
   }
 

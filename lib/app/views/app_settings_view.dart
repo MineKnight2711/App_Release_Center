@@ -62,26 +62,28 @@ class AppSettingsView extends StatelessWidget {
 
     final frameRadius = (palette.isClay || palette.isGlass)
         ? palette.panelRadius
-        : 12.0;
+        : (palette.isProBasic ? 0.0 : 12.0);
 
     return Container(
       key: const Key('app-settings-view'),
-      padding: const EdgeInsets.all(14),
+      padding: palette.isProBasic ? EdgeInsets.zero : const EdgeInsets.all(14),
       child: Container(
-        decoration: palette.isClay
-            ? AppCyberTheme.panelDecoration()
-            : (palette.isGlass
-                ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(frameRadius),
-                    boxShadow: buildGlassBoxShadows(palette),
-                  )
-                : BoxDecoration(
-                    color: AppCyberTheme.panelBackground.withValues(
-                      alpha: 0.94,
-                    ),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: palette.cardBorder),
-                  )),
+        decoration: palette.isProBasic
+            ? BoxDecoration(color: palette.base)
+            : (palette.isClay
+                ? AppCyberTheme.panelDecoration()
+                : (palette.isGlass
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(frameRadius),
+                        boxShadow: buildGlassBoxShadows(palette),
+                      )
+                    : BoxDecoration(
+                        color: AppCyberTheme.panelBackground.withValues(
+                          alpha: 0.94,
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: palette.cardBorder),
+                      ))),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(frameRadius),
           child: Stack(
@@ -135,31 +137,44 @@ class AppSettingsView extends StatelessWidget {
           children: [
             // Page header
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+              padding: palette.isProBasic
+                  ? const EdgeInsets.fromLTRB(20, 10, 12, 10)
+                  : const EdgeInsets.fromLTRB(18, 12, 12, 12),
               child: Row(
                 children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: palette.accent.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: palette.accent.withValues(alpha: 0.42),
+                  if (!palette.isProBasic) ...[
+                    Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: palette.accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: palette.accent.withValues(alpha: 0.42),
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.settings_outlined,
+                        size: 18,
+                        color: palette.accent,
                       ),
                     ),
-                    child: Icon(
-                      Icons.settings_outlined,
-                      size: 18,
-                      color: palette.accent,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
+                    const SizedBox(width: 12),
+                  ],
                   Expanded(
                     child: Obx(() {
                       AppLocaleService.currentLanguage;
                       final active = shell.settingsSection.value;
+                      if (palette.isProBasic) {
+                        return Text(
+                          tr('settings.title'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        );
+                      }
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -283,11 +298,13 @@ class _SettingsMasterRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
     return Container(
-      width: 236,
-      padding: const EdgeInsets.all(12),
+      width: palette.isProBasic ? 188 : 236,
+      padding: EdgeInsets.all(palette.isProBasic ? 10 : 12),
       color: palette.isGlass
           ? Colors.transparent
-          : AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.45),
+          : (palette.isProBasic
+                ? palette.panel
+                : AppCyberTheme.panelBackgroundStrong.withValues(alpha: 0.45)),
       child: ListView(
         children: [
           for (final section in ShellSettingsSection.values) ...[
@@ -297,7 +314,7 @@ class _SettingsMasterRail extends StatelessWidget {
               palette: palette,
               onTap: () => onSelect(section),
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: palette.isProBasic ? 2 : 6),
           ],
         ],
       ),
@@ -320,6 +337,45 @@ class _SettingsSectionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (palette.isProBasic) {
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: Key('settings-section-${section.name}'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? palette.surfaceHighest : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  section.icon,
+                  size: 16,
+                  color: selected ? palette.textPrimary : palette.textMuted,
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    section.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.uiTextStyle(
+                      size: 12.4,
+                      weight: selected ? FontWeight.w700 : FontWeight.w500,
+                      color: selected ? palette.textPrimary : palette.textMuted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -476,6 +532,28 @@ class _SettingsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
 
+    if (palette.isProBasic) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: palette.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            child,
+            const SizedBox(height: 20),
+            Divider(height: 1, color: palette.line),
+          ],
+        ),
+      );
+    }
+
     Widget buildCard() {
       return Container(
         width: double.infinity,
@@ -557,12 +635,13 @@ class _AppearanceSettingsSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final settings = Get.find<AppSettingsService>();
     final theme = Get.find<ThemeService>();
+    final isProBasic = AppCyberTheme.isProBasic;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const _LanguageSettingsCard(),
-        const SizedBox(height: 16),
+        if (!isProBasic) const SizedBox(height: 16),
         _SettingsCard(
           title: tr('settings.theme_card_title'),
           hintTooltip: tr('settings.theme_card_hint'),
@@ -596,11 +675,13 @@ class _AppearanceSettingsSection extends StatelessWidget {
             );
           }),
         ),
-        const SizedBox(height: 16),
-        const _GlassEffectsSettingsCard(),
-        const SizedBox(height: 16),
-        const _WorkspaceWallpaperSettingsCard(),
-        const SizedBox(height: 16),
+        if (!isProBasic) ...[
+          const SizedBox(height: 16),
+          const _GlassEffectsSettingsCard(),
+          const SizedBox(height: 16),
+          const _WorkspaceWallpaperSettingsCard(),
+          const SizedBox(height: 16),
+        ],
         _SettingsCard(
           title: tr('settings.scale_title'),
           hintTooltip: tr('settings.scale_hint'),
@@ -611,10 +692,12 @@ class _AppearanceSettingsSection extends StatelessWidget {
                 () => _SettingsScaleControl(
                   id: 'font',
                   title: tr('settings.font_scale'),
-                  description: trBi(
-                    'Điều chỉnh chữ trong toàn bộ ứng dụng.',
-                    'Adjusts text size across the entire app.',
-                  ),
+                  description: isProBasic
+                      ? ''
+                      : trBi(
+                          'Điều chỉnh chữ trong toàn bộ ứng dụng.',
+                          'Adjusts text size across the entire app.',
+                        ),
                   value: settings.fontScale.value,
                   min: AppSettingsService.minFontScale,
                   max: AppSettingsService.maxFontScale,
@@ -626,10 +709,12 @@ class _AppearanceSettingsSection extends StatelessWidget {
                 () => _SettingsScaleControl(
                   id: 'interface',
                   title: tr('settings.interface_scale'),
-                  description: trBi(
-                    'Phóng to hoặc thu nhỏ nút, biểu tượng, khoảng cách và chữ.',
-                    'Scales buttons, icons, spacing and text together.',
-                  ),
+                  description: isProBasic
+                      ? ''
+                      : trBi(
+                          'Phóng to hoặc thu nhỏ nút, biểu tượng, khoảng cách và chữ.',
+                          'Scales buttons, icons, spacing and text together.',
+                        ),
                   value: settings.interfaceScale.value,
                   min: AppSettingsService.minInterfaceScale,
                   max: AppSettingsService.maxInterfaceScale,
@@ -637,49 +722,60 @@ class _AppearanceSettingsSection extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 10),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppCyberTheme.panelBackgroundStrong.withValues(
-                    alpha: 0.55,
+              if (isProBasic)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: OutlinedButton.icon(
+                    key: const Key('reset-display-settings'),
+                    onPressed: () => unawaited(settings.resetDisplay()),
+                    icon: const Icon(Icons.restart_alt, size: 16),
+                    label: Text(tr('settings.reset_scale')),
                   ),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppCyberTheme.palette.line),
-                ),
-                child: Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      'App Management Center',
-                      style: Theme.of(context).textTheme.titleSmall,
+                )
+              else
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppCyberTheme.panelBackgroundStrong.withValues(
+                      alpha: 0.55,
                     ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: () {},
-                          icon: const Icon(
-                            Icons.rocket_launch_outlined,
-                            size: 16,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: AppCyberTheme.palette.line),
+                  ),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'App Management Center',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () {},
+                            icon: const Icon(
+                              Icons.rocket_launch_outlined,
+                              size: 16,
+                            ),
+                            label: Text(tr('settings.sample_release')),
                           ),
-                          label: Text(tr('settings.sample_release')),
-                        ),
-                        OutlinedButton.icon(
-                          key: const Key('reset-display-settings'),
-                          onPressed: () => unawaited(settings.resetDisplay()),
-                          icon: const Icon(Icons.restart_alt, size: 17),
-                          label: Text(tr('settings.reset_scale')),
-                        ),
-                      ],
-                    ),
-                  ],
+                          OutlinedButton.icon(
+                            key: const Key('reset-display-settings'),
+                            onPressed: () => unawaited(settings.resetDisplay()),
+                            icon: const Icon(Icons.restart_alt, size: 17),
+                            label: Text(tr('settings.reset_scale')),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
               Obx(
                 () => settings.saveError.value.isEmpty
                     ? const SizedBox.shrink()
@@ -1603,6 +1699,32 @@ class _ThemePreviewCard extends StatelessWidget {
                           ],
                         ),
                       ),
+                      if (preview.isProBasic)
+                        Positioned(
+                          right: 4,
+                          bottom: 4,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: preview.accent,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            child: Text(
+                              'BASIC',
+                              style: TextStyle(
+                                fontSize: 8.2,
+                                fontWeight: FontWeight.w800,
+                                color: preview.isDark
+                                    ? const Color(0xFF09090B)
+                                    : Colors.white,
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                        ),
                       if (preview.isClay || preview.isGlass)
                         Positioned(
                           right: 4,

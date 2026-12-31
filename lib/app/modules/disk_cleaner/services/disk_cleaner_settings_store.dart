@@ -4,15 +4,39 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// What the scan form should already hold the next time it opens.
 class DiskCleanerSettings {
-  const DiskCleanerSettings({this.roots, this.deep = true});
+  const DiskCleanerSettings({
+    this.roots,
+    this.deep = true,
+    this.rootsByDrive = const {},
+    this.lastDrive,
+  });
 
   factory DiskCleanerSettings.fromJson(Map<String, dynamic> json) {
     final roots = json['roots'];
+    final rawMap = json['rootsByDrive'];
+    final parsedByDrive = <String, List<String>>{};
+    if (rawMap is Map) {
+      for (final entry in rawMap.entries) {
+        final key = entry.key.toString().trim().toUpperCase();
+        if (key.isEmpty || entry.value is! List) continue;
+        final list = (entry.value as List)
+            .whereType<String>()
+            .map((r) => r.trim())
+            .where((r) => r.isNotEmpty)
+            .toList();
+        if (list.isNotEmpty) parsedByDrive[key] = list;
+      }
+    }
+    final rawLast = json['lastDrive'];
     return DiskCleanerSettings(
       roots: roots is List
           ? roots.whereType<String>().where((r) => r.trim().isNotEmpty).toList()
           : null,
       deep: json['deep'] as bool? ?? true,
+      rootsByDrive: parsedByDrive,
+      lastDrive: rawLast is String && rawLast.trim().isNotEmpty
+          ? rawLast.trim().toUpperCase()
+          : null,
     );
   }
 
@@ -20,10 +44,22 @@ class DiskCleanerSettings {
   /// the usual code folders.
   final List<String>? roots;
 
-  /// Also look for files over 1 GB and the biggest folders in Home.
+  /// Also look for files over 1 GB and the biggest folders in Home / drive.
   final bool deep;
 
-  Map<String, dynamic> toJson() => {'roots': roots, 'deep': deep};
+  /// Per-drive remembered roots on Windows (keyed by uppercase drive letter,
+  /// e.g. `{'C': ['~/Work'], 'E': ['E:\\Projects']}`).
+  final Map<String, List<String>> rootsByDrive;
+
+  /// Last selected Windows drive letter (e.g. `'C'`, `'E'`).
+  final String? lastDrive;
+
+  Map<String, dynamic> toJson() => {
+    'roots': roots,
+    'deep': deep,
+    if (rootsByDrive.isNotEmpty) 'rootsByDrive': rootsByDrive,
+    if (lastDrive != null) 'lastDrive': lastDrive,
+  };
 }
 
 class DiskCleanerSettingsStore {

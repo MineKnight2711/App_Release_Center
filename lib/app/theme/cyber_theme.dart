@@ -9,6 +9,8 @@ import 'package:app_management_center/app/theme/palettes/cyber.dart';
 import 'package:app_management_center/app/theme/palettes/default.dart';
 import 'package:app_management_center/app/theme/palettes/glass_dark.dart';
 import 'package:app_management_center/app/theme/palettes/glass_light.dart';
+import 'package:app_management_center/app/theme/palettes/pro_basic_dark.dart';
+import 'package:app_management_center/app/theme/palettes/pro_basic_light.dart';
 import 'package:flutter/material.dart';
 
 enum AppThemeChoice {
@@ -19,6 +21,8 @@ enum AppThemeChoice {
   clayDark,
   glassLight,
   glassDark,
+  proBasicLight,
+  proBasicDark,
 }
 
 extension AppThemeChoiceLabel on AppThemeChoice {
@@ -31,6 +35,8 @@ extension AppThemeChoiceLabel on AppThemeChoice {
       AppThemeChoice.clayDark => tr('theme.clay_dark'),
       AppThemeChoice.glassLight => tr('theme.glass_light'),
       AppThemeChoice.glassDark => tr('theme.glass_dark'),
+      AppThemeChoice.proBasicLight => tr('theme.pro_basic_light'),
+      AppThemeChoice.proBasicDark => tr('theme.pro_basic_dark'),
     };
   }
 
@@ -43,15 +49,19 @@ extension AppThemeChoiceLabel on AppThemeChoice {
       AppThemeChoice.clayDark => Icons.nights_stay_outlined,
       AppThemeChoice.glassLight => Icons.auto_awesome_outlined,
       AppThemeChoice.glassDark => Icons.blur_on_rounded,
+      AppThemeChoice.proBasicLight => Icons.crop_square_rounded,
+      AppThemeChoice.proBasicDark => Icons.contrast_rounded,
     };
   }
 
-  /// Claymorphism 3D (Sáng/Tối) and Glassmorphism (Sáng/Tối) require AMC Pro.
+  /// Claymorphism 3D, Glassmorphism, and Pro Basic (Ultra-Minimal) require AMC Pro.
   bool get isPro => switch (this) {
     AppThemeChoice.clayLight ||
     AppThemeChoice.clayDark ||
     AppThemeChoice.glassLight ||
-    AppThemeChoice.glassDark => true,
+    AppThemeChoice.glassDark ||
+    AppThemeChoice.proBasicLight ||
+    AppThemeChoice.proBasicDark => true,
     AppThemeChoice.console ||
     AppThemeChoice.cyber ||
     AppThemeChoice.defaultTheme => false,
@@ -72,6 +82,7 @@ class AppCyberTheme {
   static AppPalette get palette => _activePalette;
   static AppPalette get activePalette => _activePalette;
   static AppThemeChoice get activeChoice => _activeChoice;
+  static bool get isProBasic => _activePalette.isProBasic;
 
   static double get glassTransparency => _glassTransparency;
   static double get glassGloss => _glassGloss;
@@ -165,6 +176,8 @@ class AppCyberTheme {
       AppThemeChoice.clayDark => clayDarkPalette,
       AppThemeChoice.glassLight => glassLightPalette,
       AppThemeChoice.glassDark => glassDarkPalette,
+      AppThemeChoice.proBasicLight => proBasicLightPalette,
+      AppThemeChoice.proBasicDark => proBasicDarkPalette,
     };
   }
 
@@ -319,6 +332,48 @@ class AppCyberTheme {
         tertiaryContainer: const Color(0xB82B2358),
         onTertiaryContainer: glassDarkPalette.textPrimary,
       ),
+      AppThemeChoice.proBasicLight => ColorScheme.light(
+        brightness: Brightness.light,
+        primary: proBasicLightPalette.accent,
+        onPrimary: Colors.white,
+        secondary: proBasicLightPalette.accentAlt,
+        onSecondary: Colors.white,
+        surface: proBasicLightPalette.panelStrong,
+        onSurface: proBasicLightPalette.textPrimary,
+        onSurfaceVariant: proBasicLightPalette.textMuted,
+        error: proBasicLightPalette.danger,
+        onError: Colors.white,
+        outline: proBasicLightPalette.line,
+        outlineVariant: proBasicLightPalette.lineStrong,
+        tertiary: proBasicLightPalette.info,
+        onTertiary: Colors.white,
+        surfaceContainerHighest: proBasicLightPalette.surfaceHighest,
+        secondaryContainer: proBasicLightPalette.surfaceHighest,
+        onSecondaryContainer: proBasicLightPalette.textPrimary,
+        tertiaryContainer: proBasicLightPalette.surfaceHighest,
+        onTertiaryContainer: proBasicLightPalette.textPrimary,
+      ),
+      AppThemeChoice.proBasicDark => ColorScheme.dark(
+        brightness: Brightness.dark,
+        primary: proBasicDarkPalette.accent,
+        onPrimary: const Color(0xFF09090B),
+        secondary: proBasicDarkPalette.accentAlt,
+        onSecondary: const Color(0xFF09090B),
+        surface: proBasicDarkPalette.panelStrong,
+        onSurface: proBasicDarkPalette.textPrimary,
+        onSurfaceVariant: proBasicDarkPalette.textMuted,
+        error: proBasicDarkPalette.danger,
+        onError: const Color(0xFF09090B),
+        outline: proBasicDarkPalette.line,
+        outlineVariant: proBasicDarkPalette.lineStrong,
+        tertiary: proBasicDarkPalette.info,
+        onTertiary: const Color(0xFF09090B),
+        surfaceContainerHighest: proBasicDarkPalette.surfaceHighest,
+        secondaryContainer: proBasicDarkPalette.surfaceHighest,
+        onSecondaryContainer: proBasicDarkPalette.textPrimary,
+        tertiaryContainer: proBasicDarkPalette.surfaceHighest,
+        onTertiaryContainer: proBasicDarkPalette.textPrimary,
+      ),
     };
 
     final base = ThemeData(
@@ -372,7 +427,9 @@ class AppCyberTheme {
               ? BorderSide(color: palette.cardBorder, width: 1)
               : (palette.isGlass
                   ? BorderSide(color: palette.glassRimTop, width: 1)
-                  : BorderSide.none),
+                  : (palette.isProBasic
+                      ? BorderSide(color: palette.line, width: 1)
+                      : BorderSide.none)),
         ),
       ),
       dialogTheme: palette.isClay
@@ -399,7 +456,18 @@ class AppCyberTheme {
                     side: BorderSide(color: palette.glassRimTop, width: 1.1),
                   ),
                 )
-              : null),
+              : (palette.isProBasic
+                  ? DialogThemeData(
+                      backgroundColor: palette.panelStrong,
+                      surfaceTintColor: Colors.transparent,
+                      elevation: 0,
+                      shadowColor: Colors.transparent,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(color: palette.dialogBorder, width: 1),
+                      ),
+                    )
+                  : null)),
       popupMenuTheme: palette.isClay
           ? PopupMenuThemeData(
               color: palette.panelStrong,
@@ -424,7 +492,18 @@ class AppCyberTheme {
                     side: BorderSide(color: palette.glassRimTop, width: 1),
                   ),
                 )
-              : null),
+              : (palette.isProBasic
+                  ? PopupMenuThemeData(
+                      color: palette.panelStrong,
+                      surfaceTintColor: Colors.transparent,
+                      elevation: 2,
+                      shadowColor: palette.dialogGlowColor,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                        side: BorderSide(color: palette.lineStrong, width: 1),
+                      ),
+                    )
+                  : null)),
       iconTheme: IconThemeData(
         color: palette.hasGlow ? palette.accent : palette.textMuted,
         size: 18,
@@ -471,26 +550,33 @@ class AppCyberTheme {
                       compact: true,
                     ),
                   )
-                : BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    color: palette.isDark
-                        ? palette.accent.withValues(alpha: 0.15)
-                        : const Color(0xFFEEF2F6),
-                    border: Border.all(
-                      color: palette.isDark
-                          ? palette.accent.withValues(alpha: 0.48)
-                          : palette.lineStrong,
-                    ),
-                    boxShadow: palette.hasGlow
-                        ? [
-                            BoxShadow(
-                              color: palette.accent.withValues(alpha: 0.2),
-                              blurRadius: 14,
-                              spreadRadius: -3,
-                            ),
-                          ]
-                        : const [],
-                  )),
+                : (palette.isProBasic
+                    ? UnderlineTabIndicator(
+                        borderSide: BorderSide(
+                          color: palette.accent,
+                          width: 2,
+                        ),
+                      )
+                    : BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        color: palette.isDark
+                            ? palette.accent.withValues(alpha: 0.15)
+                            : const Color(0xFFEEF2F6),
+                        border: Border.all(
+                          color: palette.isDark
+                              ? palette.accent.withValues(alpha: 0.48)
+                              : palette.lineStrong,
+                        ),
+                        boxShadow: palette.hasGlow
+                            ? [
+                                BoxShadow(
+                                  color: palette.accent.withValues(alpha: 0.2),
+                                  blurRadius: 14,
+                                  spreadRadius: -3,
+                                ),
+                              ]
+                            : const [],
+                      ))),
         dividerColor: Colors.transparent,
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -594,90 +680,132 @@ class AppCyberTheme {
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: _baseButtonStyle(
-          background: palette.isClay
-              ? (palette.isDark ? const Color(0xFF3B82F6) : palette.accent)
-              : (palette.isGlass
-                  ? const Color(0xFF0EA5E9)
-                  : (palette.isDark
-                      ? palette.accent.withValues(
-                          alpha: palette.hasGlow ? 0.88 : 0.95,
-                        )
-                      : palette.textPrimary)),
-          foreground: (palette.isClay || palette.isGlass)
-              ? Colors.white
-              : (palette.isDark ? const Color(0xFF021318) : Colors.white),
-          borderColor: palette.isClay
+          background: palette.isProBasic
+              ? palette.accent
+              : (palette.isClay
+                  ? (palette.isDark ? const Color(0xFF3B82F6) : palette.accent)
+                  : (palette.isGlass
+                      ? const Color(0xFF0EA5E9)
+                      : (palette.isDark
+                          ? palette.accent.withValues(
+                              alpha: palette.hasGlow ? 0.88 : 0.95,
+                            )
+                          : palette.textPrimary))),
+          foreground: palette.isProBasic
+              ? (palette.isDark ? const Color(0xFF09090B) : Colors.white)
+              : ((palette.isClay || palette.isGlass)
+                  ? Colors.white
+                  : (palette.isDark ? const Color(0xFF021318) : Colors.white)),
+          borderColor: palette.isProBasic
+              ? palette.accent
+              : (palette.isClay
+                  ? Colors.transparent
+                  : (palette.isGlass
+                      ? Colors.white.withValues(alpha: 0.35)
+                      : (palette.isDark
+                          ? palette.accent.withValues(
+                              alpha: palette.hasGlow ? 0.88 : 0.95,
+                            )
+                          : palette.textPrimary))),
+          glowColor: palette.isProBasic
               ? Colors.transparent
-              : (palette.isGlass
-                  ? Colors.white.withValues(alpha: 0.35)
-                  : (palette.isDark
-                      ? palette.accent.withValues(
-                          alpha: palette.hasGlow ? 0.88 : 0.95,
-                        )
-                      : palette.textPrimary)),
-          glowColor: palette.isClay
-              ? palette.accent.withValues(alpha: palette.isDark ? 0.38 : 0.32)
-              : (palette.isGlass
-                  ? palette.accent.withValues(alpha: 0.42)
-                  : (palette.hasGlow
-                      ? palette.accent.withValues(alpha: 0.36)
-                      : Colors.transparent)),
+              : (palette.isClay
+                  ? palette.accent.withValues(
+                      alpha: palette.isDark ? 0.38 : 0.32,
+                    )
+                  : (palette.isGlass
+                      ? palette.accent.withValues(alpha: 0.42)
+                      : (palette.hasGlow
+                          ? palette.accent.withValues(alpha: 0.36)
+                          : Colors.transparent))),
           palette: palette,
+          minSize: palette.isProBasic
+              ? const Size(0, 34)
+              : const Size(0, 38),
+          padding: palette.isProBasic
+              ? const EdgeInsets.symmetric(horizontal: 12, vertical: 6)
+              : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           clayElevation: 2.5,
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: _baseButtonStyle(
-          background: (palette.isClay || palette.isGlass)
-              ? palette.panelStrong
-              : (palette.hasGlow
-                  ? palette.accent.withValues(alpha: 0.06)
-                  : (palette.isDark ? palette.panelStrong : Colors.white)),
-          foreground: palette.textPrimary,
-          borderColor: palette.isClay
-              ? palette.line.withValues(alpha: palette.isDark ? 0.75 : 0.85)
-              : (palette.isGlass
-                  ? palette.glassRimTop.withValues(
-                      alpha: palette.isDark ? 0.28 : 0.85,
-                    )
+          background: palette.isProBasic
+              ? Colors.transparent
+              : ((palette.isClay || palette.isGlass)
+                  ? palette.panelStrong
                   : (palette.hasGlow
-                      ? palette.accent.withValues(alpha: 0.44)
-                      : palette.line)),
-          glowColor: palette.isClay
-              ? palette.clayShadowDark
-              : (palette.hasGlow
-                  ? palette.accent.withValues(alpha: 0.24)
-                  : Colors.transparent),
+                      ? palette.accent.withValues(alpha: 0.06)
+                      : (palette.isDark ? palette.panelStrong : Colors.white))),
+          foreground: palette.textPrimary,
+          borderColor: palette.isProBasic
+              ? palette.line
+              : (palette.isClay
+                  ? palette.line.withValues(
+                      alpha: palette.isDark ? 0.75 : 0.85,
+                    )
+                  : (palette.isGlass
+                      ? palette.glassRimTop.withValues(
+                          alpha: palette.isDark ? 0.28 : 0.85,
+                        )
+                      : (palette.hasGlow
+                          ? palette.accent.withValues(alpha: 0.44)
+                          : palette.line))),
+          glowColor: palette.isProBasic
+              ? Colors.transparent
+              : (palette.isClay
+                  ? palette.clayShadowDark
+                  : (palette.hasGlow
+                      ? palette.accent.withValues(alpha: 0.24)
+                      : Colors.transparent)),
           palette: palette,
+          minSize: palette.isProBasic
+              ? const Size(0, 34)
+              : const Size(0, 38),
+          padding: palette.isProBasic
+              ? const EdgeInsets.symmetric(horizontal: 10, vertical: 6)
+              : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           clayElevation: 1.5,
         ),
       ),
       iconButtonTheme: IconButtonThemeData(
         style: _baseButtonStyle(
-          background: (palette.isClay || palette.isGlass)
-              ? palette.panelStrong
-              : (palette.hasGlow
-                  ? palette.accent.withValues(alpha: 0.15)
-                  : (palette.isDark
-                      ? palette.surfaceHighest.withValues(alpha: 0.5)
-                      : const Color(0xFFF1F3F6))),
-          foreground: palette.hasGlow ? palette.accent : palette.textPrimary,
-          borderColor: palette.isClay
-              ? palette.line.withValues(alpha: palette.isDark ? 0.65 : 0.75)
-              : (palette.isGlass
-                  ? palette.glassRimTop.withValues(
-                      alpha: palette.isDark ? 0.24 : 0.78,
-                    )
+          background: palette.isProBasic
+              ? Colors.transparent
+              : ((palette.isClay || palette.isGlass)
+                  ? palette.panelStrong
                   : (palette.hasGlow
-                      ? palette.accent.withValues(alpha: 0.4)
-                      : palette.line)),
-          glowColor: palette.isClay
-              ? palette.clayShadowDark
-              : (palette.hasGlow
-                  ? palette.accent.withValues(alpha: 0.28)
-                  : Colors.transparent),
-          minSize: const Size(40, 38),
-          padding: const EdgeInsets.all(8),
+                      ? palette.accent.withValues(alpha: 0.15)
+                      : (palette.isDark
+                          ? palette.surfaceHighest.withValues(alpha: 0.5)
+                          : const Color(0xFFF1F3F6)))),
+          foreground: palette.isProBasic
+              ? palette.textMuted
+              : (palette.hasGlow ? palette.accent : palette.textPrimary),
+          borderColor: palette.isProBasic
+              ? Colors.transparent
+              : (palette.isClay
+                  ? palette.line.withValues(
+                      alpha: palette.isDark ? 0.65 : 0.75,
+                    )
+                  : (palette.isGlass
+                      ? palette.glassRimTop.withValues(
+                          alpha: palette.isDark ? 0.24 : 0.78,
+                        )
+                      : (palette.hasGlow
+                          ? palette.accent.withValues(alpha: 0.4)
+                          : palette.line))),
+          glowColor: palette.isProBasic
+              ? Colors.transparent
+              : (palette.isClay
+                  ? palette.clayShadowDark
+                  : (palette.hasGlow
+                      ? palette.accent.withValues(alpha: 0.28)
+                      : Colors.transparent)),
+          minSize: palette.isProBasic
+              ? const Size(32, 32)
+              : const Size(40, 38),
+          padding: EdgeInsets.all(palette.isProBasic ? 6 : 8),
           palette: palette,
           clayElevation: 1.2,
         ),
@@ -693,6 +821,16 @@ class AppCyberTheme {
 
   static BoxDecoration panelDecoration({bool active = false}) {
     final palette = _activePalette;
+    if (palette.isProBasic) {
+      return BoxDecoration(
+        color: palette.panelStrong,
+        borderRadius: BorderRadius.circular(palette.panelRadius),
+        border: Border.all(
+          color: active ? palette.lineStrong : palette.line,
+          width: 1,
+        ),
+      );
+    }
     if (palette.isClay) {
       return BoxDecoration(
         color: palette.panel,
@@ -755,7 +893,9 @@ class AppCyberTheme {
           AppThemeChoice.clayLight ||
           AppThemeChoice.clayDark ||
           AppThemeChoice.glassLight ||
-          AppThemeChoice.glassDark => [
+          AppThemeChoice.glassDark ||
+          AppThemeChoice.proBasicLight ||
+          AppThemeChoice.proBasicDark => [
             palette.panelStrong,
             palette.panel,
           ],
@@ -785,6 +925,16 @@ class AppCyberTheme {
 
   static BoxDecoration gridShellDecoration({bool active = false}) {
     final palette = _activePalette;
+    if (palette.isProBasic) {
+      return BoxDecoration(
+        color: active ? palette.surfaceHighest : palette.panelStrong,
+        borderRadius: BorderRadius.circular(palette.cardRadius),
+        border: Border.all(
+          color: active ? palette.lineStrong : palette.line,
+          width: 1,
+        ),
+      );
+    }
     if (palette.isClay) {
       final topColor = active
           ? Color.alphaBlend(
@@ -893,7 +1043,9 @@ class AppCyberTheme {
           AppThemeChoice.clayLight ||
           AppThemeChoice.clayDark ||
           AppThemeChoice.glassLight ||
-          AppThemeChoice.glassDark => [
+          AppThemeChoice.glassDark ||
+          AppThemeChoice.proBasicLight ||
+          AppThemeChoice.proBasicDark => [
             palette.panelStrong,
             palette.panel,
           ],

@@ -16,6 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 // and authentication fails with no_fragment_activity.
 class MainActivity : FlutterFragmentActivity() {
     private var pendingPermission: MethodChannel.Result? = null
+    private lateinit var localCleanerPlugin: AndroidLocalCleanerPlugin
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,6 +27,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        localCleanerPlugin = AndroidLocalCleanerPlugin(this).also {
+            it.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "amc/release_push")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -83,6 +87,11 @@ class MainActivity : FlutterFragmentActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (::localCleanerPlugin.isInitialized &&
+            localCleanerPlugin.onRequestPermissionsResult(requestCode, grantResults)
+        ) {
+            return
+        }
         if (requestCode != PERMISSION_REQUEST) return
         pendingPermission?.success(ReleaseNotifications.canPost(this))
         pendingPermission = null

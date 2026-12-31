@@ -1,6 +1,5 @@
-//! Desktop actions for the isolated vault and read-only IMAP inspection.
+//! Desktop actions for the isolated vault and Mail host preset helper.
 use super::*;
-use std::net::{TcpStream, ToSocketAddrs};
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone)]
@@ -10,21 +9,29 @@ pub enum Private {
     Unlock,
     Lock,
     Reveal(usize),
-    Save,
     VaultResult(u64, Result<Arc<vault::Vault>>),
     MailHost(&'static str),
-    Connect,
 }
 
 impl App {
     pub fn lock(&mut self) {
         self.vault.lock();
+        self.sec.editing_item_id = None;
+        self.sec.attached_file_name.clear();
+        self.sec.last_created_share = None;
         for field in [
             Field::Code,
             Field::Repeat,
             Field::Secret,
             Field::ItemName,
             Field::Username,
+            Field::SafeUrl,
+            Field::SafeProject,
+            Field::SafeNotes,
+            Field::FlutterVaultCode,
+            Field::NewVaultCode,
+            Field::SharePassword,
+            Field::OpenSharePass,
         ] {
             self.take(field).zeroize();
         }
@@ -83,29 +90,6 @@ impl App {
                     Some(i)
                 }
             }
-            Save => {
-                let Some(session) = self.vault.session.take() else {
-                    return Job::none();
-                };
-                let name = self.take(ItemName);
-                let account = self.take(Username);
-                let value = Zeroizing::new(self.take(Secret));
-                if name.trim().is_empty() || value.is_empty() {
-                    self.vault.session = Some(session);
-                    self.note(Safe, "Cần tiêu đề và mật khẩu.");
-                    return Job::none();
-                }
-                self.pending.insert(Safe);
-                let generation = self.vault.generation;
-                return Job::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || session.add(name, account, value))
-                            .await
-                            .map_err(|e| e.to_string())?
-                    },
-                    move |r| Msg::Private(VaultResult(generation, r)),
-                );
-            }
             VaultResult(generation, result) => {
                 self.pending.remove(&Safe);
                 if generation != self.vault.generation || self.page != Safe {
@@ -132,77 +116,7 @@ impl App {
                 self.fields.insert(Host, host.into());
                 self.take(MailPassword).zeroize();
             }
-            Connect => {
-                if !self.pending.insert(Mail) {
-                    return Job::none();
-                }
-                let host = self.value(Host).trim().to_owned();
-                let user = self.value(MailUser).trim().to_owned();
-                let code = Zeroizing::new(self.take(MailPassword));
-                return background(
-                    move || inspect_mail(host, user, code),
-                    |r| Msg::Done(Mail, 0, r.map(Arc::from)),
-                );
-            }
         }
         Job::none()
     }
-}
-
-fn inspect_mail(host: String, user: String, password: Zeroizing<String>) -> Result<String> {
-    if host.is_empty() || user.is_empty() || password.is_empty() {
-        return Err("Nhập máy chủ, email và mật khẩu.".into());
-    }
-    let timeout = Duration::from_secs(15);
-    let socket = (host.as_str(), 993)
-        .to_socket_addrs()
-        .map_err(|_| "Không tìm thấy máy chủ")?
-        .find_map(|addr| TcpStream::connect_timeout(&addr, timeout).ok())
-        .ok_or("Không kết nối được IMAP")?;
-    socket
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    socket
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| e.to_string())?;
-    let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
-    let secure = tls
-        .connect(&host, socket)
-        .map_err(|_| "Không xác minh được kết nối TLS")?;
-    let mut client = imap::Client::new(secure);
-    client
-        .read_greeting()
-        .map_err(|_| "Máy chủ không phản hồi IMAP")?;
-    let mut session = client
-        .login(user, password.as_str())
-        .map_err(|_| "Không đăng nhập được IMAP")?;
-    let count = session
-        .examine("INBOX")
-        .map_err(|_| "Không mở được INBOX")?
-        .exists;
-    let mut result = format!("INBOX · {count} thư");
-    if count > 0 {
-        let first = count.saturating_sub(499).max(1);
-        let rows = session
-            .fetch(format!("{first}:{count}"), "(UID RFC822.SIZE)")
-            .map_err(|_| "Không đọc được dung lượng thư")?;
-        let mut sizes = rows
-            .iter()
-            .filter_map(|r| Some((r.size?, r.uid?)))
-            .collect::<Vec<_>>();
-        sizes.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
-        result.push_str(&format!(
-            "\n{} thư gần nhất · {:.2} MiB",
-            sizes.len(),
-            sizes.iter().map(|r| r.0 as u64).sum::<u64>() as f64 / 1048576.
-        ));
-        for (size, uid) in sizes.iter().take(12) {
-            result.push_str(&format!(
-                "\nUID {uid}   ·   {:.2} MiB",
-                *size as f64 / 1048576.
-            ));
-        }
-    }
-    let _ = session.logout();
-    Ok(result)
 }

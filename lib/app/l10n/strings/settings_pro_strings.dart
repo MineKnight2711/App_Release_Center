@@ -18,7 +18,7 @@ const Map<String, String> settingsProViStrings = {
   'settings.language_card_title': 'Ngôn ngữ hiển thị',
   'settings.language_card_hint': 'Đổi giao diện Tiếng Việt / English tức thì không cần khởi động lại.',
   'settings.theme_card_title': 'Giao diện màu sắc (Theme)',
-  'settings.theme_card_hint': 'Console, Cyber, Default miễn phí · Clay 3D và Glassmorphism thuộc gói AMC Pro.',
+  'settings.theme_card_hint': 'Console, Cyber, Default miễn phí · Clay 3D, Glassmorphism và Pro Basic thuộc gói AMC Pro.',
   'theme.console': 'Console',
   'theme.cyber': 'Cyber',
   'theme.default': 'Default',
@@ -26,6 +26,8 @@ const Map<String, String> settingsProViStrings = {
   'theme.clay_dark': 'Clay Tối',
   'theme.glass_light': 'Glass Sáng',
   'theme.glass_dark': 'Glass Tối',
+  'theme.pro_basic_light': 'Pro Basic Sáng',
+  'theme.pro_basic_dark': 'Pro Basic Tối',
 
   // Glass & Wallpaper
   'settings.glass_title': 'Hiệu ứng mặt kính (Glassmorphism)',
@@ -86,7 +88,7 @@ const Map<String, String> settingsProViStrings = {
   'pro.unlock_cta': 'Mở khóa AMC Pro',
   'pro.upgrade_title': 'Nâng cấp AMC Pro',
   'pro.unlock_theme': 'Mở khóa {theme}',
-  'pro.paywall_sub': 'Clay 3D, Glassmorphism, tuỳ chỉnh mặt kính & hình nền.',
+  'pro.paywall_sub': 'Pro Basic tối giản, Clay 3D, Glassmorphism, tuỳ chỉnh mặt kính & hình nền.',
   'pro.try_preview_msg': 'Thử {theme} miễn phí 30 giây.',
   'pro.try_preview_btn': 'Xem thử 30s',
   'pro.preview_badge': 'XEM THỬ PRO',
@@ -129,7 +131,7 @@ const Map<String, String> settingsProEnStrings = {
   'settings.language_card_title': 'Display Language',
   'settings.language_card_hint': 'Switch between Vietnamese and English instantly without restarting.',
   'settings.theme_card_title': 'Color Theme',
-  'settings.theme_card_hint': 'Console, Cyber, Default are free · Clay 3D and Glassmorphism require AMC Pro.',
+  'settings.theme_card_hint': 'Console, Cyber, Default are free · Clay 3D, Glassmorphism and Pro Basic require AMC Pro.',
   'theme.console': 'Console',
   'theme.cyber': 'Cyber',
   'theme.default': 'Default',
@@ -137,6 +139,8 @@ const Map<String, String> settingsProEnStrings = {
   'theme.clay_dark': 'Clay Dark',
   'theme.glass_light': 'Glass Light',
   'theme.glass_dark': 'Glass Dark',
+  'theme.pro_basic_light': 'Pro Basic Light',
+  'theme.pro_basic_dark': 'Pro Basic Dark',
 
   // Glass & Wallpaper
   'settings.glass_title': 'Glass Effects (Glassmorphism)',
@@ -197,7 +201,7 @@ const Map<String, String> settingsProEnStrings = {
   'pro.unlock_cta': 'Unlock AMC Pro',
   'pro.upgrade_title': 'Upgrade to AMC Pro',
   'pro.unlock_theme': 'Unlock {theme}',
-  'pro.paywall_sub': 'Clay 3D, Glassmorphism, glass tuning & workspace wallpapers.',
+  'pro.paywall_sub': 'Pro Basic ultra-minimal, Clay 3D, Glassmorphism, glass tuning & wallpapers.',
   'pro.try_preview_msg': 'Try {theme} free for 30 seconds.',
   'pro.try_preview_btn': 'Preview 30s',
   'pro.preview_badge': 'PRO PREVIEW',

@@ -79,6 +79,9 @@ class AppPalette {
     this.glassOrbPrimary = Colors.transparent,
     this.glassOrbSecondary = Colors.transparent,
     this.glassOrbTertiary = Colors.transparent,
+
+    // Pro Basic ultra-minimal surface & layout capability
+    this.isProBasic = false,
   });
 
   // Surfaces
@@ -156,6 +159,9 @@ class AppPalette {
   final Color glassOrbPrimary;
   final Color glassOrbSecondary;
   final Color glassOrbTertiary;
+
+  // Pro Basic ultra-minimal capability (triggers streamlined flat UX layouts)
+  final bool isProBasic;
 
   bool get isDark => brightness == Brightness.dark;
 }

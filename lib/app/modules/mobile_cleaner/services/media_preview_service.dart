@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/mobile_file_entry.dart';
+import 'android_local_cleaner_backend.dart';
 import 'mobile_cleaner_backend.dart';
 
 /// Pulls temporary previews/thumbnails from a connected mobile device onto a
@@ -120,6 +121,25 @@ class MediaPreviewService {
     MobileFileEntry entry, {
     required bool forceLarge,
   }) async {
+    final currentBackend = backend;
+    if (currentBackend is AndroidLocalCleanerBackend) {
+      if (entry.isNativePreviewImage || entry.isHeicImage) {
+        final localPath = currentBackend.resolveLocalPath(entry.path);
+        return File(localPath).existsSync() ? localPath : null;
+      }
+      if (entry.isVideo) {
+        await _ensureCacheDir();
+        final digest = sha1
+            .convert(utf8.encode(_cacheKey(deviceId, entry)))
+            .toString()
+            .substring(0, 16);
+        final poster = p.join(_cacheRoot.path, 'vid_$digest.jpg');
+        if (File(poster).existsSync()) return poster;
+        return currentBackend.generateVideoThumbnail(entry.path, poster);
+      }
+      return null;
+    }
+
     if (entry.isNativePreviewImage) {
       if (!forceLarge && entry.sizeBytes > autoImageMaxBytes) return null;
       await _ensureCacheDir();

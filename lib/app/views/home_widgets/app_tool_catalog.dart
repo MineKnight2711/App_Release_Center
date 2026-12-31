@@ -190,6 +190,8 @@ List<_AppToolEntry> _availableAppTools() {
       keywords: const [
         'disk',
         'o cung',
+        'windows',
+        'macos',
         'android',
         'ios',
         'adb',
@@ -202,7 +204,7 @@ List<_AppToolEntry> _availableAppTools() {
         final tabIdx = shell.diskCleanerInitialTab.value;
         final initialTab = tabIdx == DiskCleanerTab.mobile.index
             ? DiskCleanerTab.mobile
-            : (Platform.isMacOS
+            : ((Platform.isMacOS || Platform.isWindows)
                   ? DiskCleanerTab.computer
                   : DiskCleanerTab.mobile);
         return DiskCleanerView(embedded: true, initialTab: initialTab);

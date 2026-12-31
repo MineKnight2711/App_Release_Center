@@ -1055,6 +1055,27 @@ void main() {
         expect(playCard, findsOneWidget);
         expect(iosCard, findsOneWidget);
 
+        if (AppCyberTheme.paletteFor(choice).isProBasic) {
+          // Pro Basic intentionally replaces verbose card button rows with
+          // compact 1-row inline refresh + overflow menus.
+          expect(
+            find.descendant(
+              of: playCard,
+              matching: find.byIcon(Icons.more_horiz_rounded),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: iosCard,
+              matching: find.byIcon(Icons.more_horiz_rounded),
+            ),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+          continue;
+        }
+
         for (final label in const ['Làm mới', 'Key', 'Sửa']) {
           final button = find.descendant(
             of: playCard,

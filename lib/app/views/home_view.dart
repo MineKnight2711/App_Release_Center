@@ -134,6 +134,8 @@ part 'home_widgets/release_workflow_dialog.dart';
 part 'home_widgets/shared_widgets.dart';
 part 'home_widgets/shell_top_bar.dart';
 part 'home_widgets/tools_hub_view.dart';
+part 'home_widgets/pro_basic/pro_basic_workspace.dart';
+part 'home_widgets/pro_basic/pro_basic_tools_hub.dart';
 
 class HomeView extends GetView<HomeController> {
   const HomeView({super.key});
@@ -162,6 +164,8 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
 
   double _leftPanelWidth = _defaultLeftPanelWidth;
   double _rightPanelWidth = _defaultRightPanelWidth;
+  bool _proBasicOptionsDrawerOpen = false;
+  Worker? _proBasicOptionsTabWorker;
 
   HomeController get controller => Get.find<HomeController>();
 
@@ -169,11 +173,24 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
   void initState() {
     super.initState();
     controller.onApproveFix = _approveReleaseFix;
+    if (Get.isRegistered<AppShellController>()) {
+      final shell = Get.find<AppShellController>();
+      _proBasicOptionsTabWorker = ever<ShellOptionsTab>(shell.optionsTab, (_) {
+        if (mounted &&
+            AppCyberTheme.isProBasic &&
+            shell.workspace.value == ShellWorkspace.projects &&
+            !_proBasicOptionsDrawerOpen) {
+          setState(() => _proBasicOptionsDrawerOpen = true);
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
-    if (controller.onApproveFix == _approveReleaseFix) {
+    _proBasicOptionsTabWorker?.dispose();
+    if (Get.isRegistered<HomeController>() &&
+        controller.onApproveFix == _approveReleaseFix) {
       controller.onApproveFix = null;
     }
     super.dispose();
@@ -198,6 +215,7 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
     return Obx(() {
       AppLocaleService.currentLanguage;
       final themeChoice = themeService.choice.value;
+      final isProBasic = AppCyberTheme.paletteFor(themeChoice).isProBasic;
       final shell = Get.find<AppShellController>();
       final showProjectPanel = shell.isProjectPanelVisible.value;
       final showOptionsPanel = shell.isOptionsPanelVisible.value;
@@ -206,6 +224,9 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
         bindings: {
           for (final activator in _paletteActivators)
             activator: shell.togglePalette,
+          if (isProBasic && _proBasicOptionsDrawerOpen)
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                setState(() => _proBasicOptionsDrawerOpen = false),
         },
         child: Focus(
           autofocus: true,
@@ -221,26 +242,48 @@ class _HomeScaffoldState extends State<_HomeScaffold> {
                 SafeArea(
                   child: Column(
                     children: [
-                      const RepaintBoundary(child: _ShellTopBar()),
+                      if (isProBasic)
+                        _ProBasicTopBar(
+                          optionsDrawerOpen: _proBasicOptionsDrawerOpen,
+                          onToggleOptionsDrawer: () => setState(
+                            () => _proBasicOptionsDrawerOpen =
+                                !_proBasicOptionsDrawerOpen,
+                          ),
+                        )
+                      else
+                        const RepaintBoundary(child: _ShellTopBar()),
                       const _ProPreviewBanner(),
                       Expanded(
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            const RepaintBoundary(child: _ActivityRail()),
+                            if (isProBasic)
+                              const _ProBasicRail()
+                            else
+                              const RepaintBoundary(child: _ActivityRail()),
                             Expanded(
                               child: _ShellWorkspaceHost(
                                 shell: shell,
-                                projectsWorkspace: _buildProjectWorkspace(
-                                  showProjectPanel: showProjectPanel,
-                                  showOptionsPanel: showOptionsPanel,
-                                ),
+                                projectsWorkspace: isProBasic
+                                    ? _ProBasicProjectsWorkspace(
+                                        optionsDrawerOpen:
+                                            _proBasicOptionsDrawerOpen,
+                                        onCloseOptionsDrawer: () => setState(
+                                          () => _proBasicOptionsDrawerOpen =
+                                              false,
+                                        ),
+                                      )
+                                    : _buildProjectWorkspace(
+                                        showProjectPanel: showProjectPanel,
+                                        showOptionsPanel: showOptionsPanel,
+                                      ),
                               ),
                             ),
                           ],
                         ),
                       ),
-                      GlobalCommandProgress(runner: controller.runner),
+                      if (!isProBasic)
+                        GlobalCommandProgress(runner: controller.runner),
                     ],
                   ),
                 ),

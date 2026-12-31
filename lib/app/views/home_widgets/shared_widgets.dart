@@ -589,7 +589,10 @@ class _HudCardShell extends StatelessWidget {
                     ),
                   ),
                 ),
-              Padding(padding: padding, child: child),
+              Material(
+                type: MaterialType.transparency,
+                child: Padding(padding: padding, child: child),
+              ),
             ],
           ),
         ),
@@ -617,6 +620,18 @@ class _PanelTitle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+          letterSpacing: -0.1,
+          fontWeight: FontWeight.w600,
+          color: palette.textPrimary,
+        ),
+      );
+    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1052,6 +1067,9 @@ class _HudBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return ColoredBox(color: palette.base);
+    }
     final defaultBackdrop = _buildThemeBackdrop(palette);
 
     if (!Get.isRegistered<AppSettingsService>()) {

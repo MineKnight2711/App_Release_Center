@@ -49,13 +49,16 @@ npx wrangler deploy --dry-run
 
 Relay thông báo có [nhánh riêng](https://github.com/MineKnight2711/AppReleaseCenterNotification/tree/codex/amc-rust). Cần build và phát hành từng Worker riêng. Không thay đổi schema của D1.
 
-## Giới hạn bản thử
+## Hiện trạng tính năng (đã hoàn tất Chặng 0 → Chặng 4)
 
-- Sổ lỗi theo dõi tối đa 250 lần chạy lệnh thất bại trong phiên và nhận biết lần chạy lại thành công. Chưa hỗ trợ tự sửa hoặc rollback.
-- Các bộ lọc Git và Plan Studio chuyển qua các lựa chọn bằng cách bấm liên tiếp. Trạng thái bảo trì và triển khai chỉ lưu trong hồ sơ Rust cục bộ.
+- **Projects / Release & Auto-Healer:** Nhận diện `pubspec.yaml` (`versionName+versionCode`), `applicationId`/`ANDROID_FLAVOR`, `bundleId`, truyền biến môi trường release (`PLAY_TRACK`, `UPLOAD_PLAY_IMAGES`, `SKIP_PLAY_IMAGE_CHECK`), gửi stdin & hủy tiến trình, sinh AI Release Notes (Gemini 3.5 Flash → Workers AI `/v1/ai/release-notes` → Git fallback), ghi changelog CH Play `<= 500` ký tự, Tier-0 Exclusion Guard + 13 Tier-1 Playbooks kèm snapshot/rollback & Error Ledger SQLite (500 bản ghi).
+- **Git Manager, Plan Studio & API Tool:** Liên kết thư mục local cho 21 repo, Git CLI đầy đủ với PAT + scrub token, GitHub PR API; Plan Studio đầy đủ quick-add (`!p0 #tag ^mai 15:00`), move/reorder optimistic lock, checklist/notes/due/blocked, tối đa 3 nhắc hẹn lặp, nhập chỉ đọc từ Flutter DB & backup JSON v3; API Tool lưu SQLite, Environments `{{var}}`, Quick Requests & đồng bộ Team `/v1/teams/:teamId/api-tools`.
+- **Bảo mật & Dữ liệu (Chặng 2):** OS Credential Store (`amc-rust/secrets.enc.json` dùng Windows DPAPI / macOS Hardware UUID AES-256-GCM / Linux machine-id), Két sắt 6 loại + nhập chỉ đọc két Flutter `amc-safe.vault` + xuất ZIP dự án, Chia sẻ link E2E `amc-share.v1` (`/v1/shares`, khớp byte-exact test vector Flutter/Worker), và Team QA Vault (`qav1:` Argon2id + 11 endpoint).
+- **Công cụ & Dịch vụ (Chặng 3):** Disk Cleaner quét cache hệ thống/Dev + build dự án và xóa an toàn có Path Guard & xác nhận + dọn Thùng rác; Mobile Cleaner qua ADB (USB/Wi-Fi, `df -k`, `pm trim-caches`, gỡ app, xóa tệp lớn); Mail Cleaner IMAP TLS (lọc/nhóm, chuyển Thùng rác `UID MOVE` hoặc xóa 2 bước `Flag + EXPUNGE`); AAB/APK Check (PKCS#7 DER SHA-256/SHA-1, ELF 16 KB `PT_LOAD`, `.env`/rò rỉ khoá, cài thử ADB/`bundletool`); FlowFin đầy đủ (auto-refresh 401, ví/ngân sách/giao dịch); AMC Pro Billing (EMVCo VietQR + Redeem + Owner Admin) & Feature Analytics (7/30/90 ngày).
+- **Giao diện, Ngôn ngữ & OS (Chặng 4):** Đủ 9 theme động (`Console`, `Cyber`, `Default`, `Clay Sáng/Tối`, `Glass Sáng/Tối`, `Pro Basic Sáng/Tối`) kèm độ trong suốt/độ bóng mặt kính trực tiếp, song ngữ Tiếng Việt / English tức thì, Tự khởi động cùng OS (Windows HKCU Run / macOS LaunchAgent / Linux autostart), App Guard cô lập (Argon2id + khóa lũy tiến + dò dịch vụ `AmcAppGuard`), Telegram Bot và AMC Remote (`amc-relay`).
 
-- Chỉ dùng dữ liệu giả khi thử Két sắt. Dữ liệu thử thuộc `amc-rust/vault.sqlite3`. Chưa kiểm tra việc trao đổi két giữa hai phiên bản. Đóng trang sẽ khóa két. Chưa có bảo vệ bằng App Guard.
-- IMAP chỉ đọc UID và kích thước của tối đa 500 thư. Chưa kiểm thử máy chủ thật. API Tool giữ request, header và token trong RAM của phiên. Tránh dùng bí mật thật trong bản thử.
-- Danh mục, lọc và thao tác Git hỗ trợ kiểm tra cục bộ. Máy cần có Git trong PATH. Để clone, chọn thư mục cha rồi kiểm tra lệnh trước khi xác nhận.
-- `--screenshots` chụp 16 trạng thái với dữ liệu mẫu. Không cung cấp quyền phát hành, kết nối IMAP, mã két hoặc thông tin người dùng cho kịch bản này.
-- `--demo` dùng dữ liệu giá mẫu và khóa các thao tác liên quan đến hồ sơ. API Tool và nút mở liên kết vẫn có thể truy cập mạng khi người dùng chủ động chọn.
+## Lưu ý còn lại trước khi phát hành thay thế Flutter
+
+- **Kiểm thử thủ công trên macOS & ký số phân phối:** Toàn bộ kiểm thử tự động và build release đã được xác minh trên Windows (`x86_64`); cần build/chạy thử gói `.app` bằng `bash tool/amc_macos.sh` trên máy Mac và ký số Windows Authenticode / macOS Developer ID + notarization trước khi phát hành cho người dùng cuối.
+- **Dữ liệu cô lập an toàn:** Bản Rust lưu dữ liệu riêng tại `amc-rust/` (`studio.sqlite3`, `vault.sqlite3`, `secrets.enc.json`, `app_guard.json`), chỉ đọc khi import từ Flutter và không ghi đè dữ liệu Flutter đang chạy.
+- Theo dõi tiến độ chi tiết tại [docs/rust-refactor-milestones.md](../docs/rust-refactor-milestones.md).
