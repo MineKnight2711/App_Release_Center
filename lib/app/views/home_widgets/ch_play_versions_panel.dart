@@ -1614,8 +1614,9 @@ class _AppStoreProjectActions extends GetView<HomeController> {
             ),
             if (shareableSources.isNotEmpty) ...[
               const SizedBox(width: 4),
-              _buildQuickShareControl(
-                context,
+              _buildAppStoreQuickShareControl(
+                controller: controller,
+                project: project,
                 sources: shareableSources,
                 compact: true,
                 disabled: isRunning || isRefreshing,
@@ -1640,7 +1641,7 @@ class _AppStoreProjectActions extends GetView<HomeController> {
                 if (value == 'edit') {
                   unawaited(_editAppStoreProject(context, project));
                 } else if (value == 'delete' && !isRunning) {
-                  unawaited(_confirmDeleteAppStoreProject(context, project));
+                  unawaited(_confirmDeleteAppStoreProject(context, controller, project));
                 }
               },
               itemBuilder: (_) => [
@@ -1682,8 +1683,9 @@ class _AppStoreProjectActions extends GetView<HomeController> {
             ),
           ),
           if (shareableSources.isNotEmpty)
-            _buildQuickShareControl(
-              context,
+            _buildAppStoreQuickShareControl(
+              controller: controller,
+              project: project,
               sources: shareableSources,
               compact: false,
               disabled: isRunning || isRefreshing,
@@ -1727,117 +1729,11 @@ class _AppStoreProjectActions extends GetView<HomeController> {
             tooltip: 'Xoá dự án',
             onPressed: isRunning
                 ? null
-                : () => _confirmDeleteAppStoreProject(context, project),
+                : () => _confirmDeleteAppStoreProject(context, controller, project),
           ),
         ],
       );
     });
-  }
-
-  Widget _buildQuickShareControl(
-    BuildContext context, {
-    required List<AppStoreProject> sources,
-    required bool compact,
-    required bool disabled,
-  }) {
-    final key = Key('appstore-quick-share-p8-${project.id}');
-    if (sources.length == 1) {
-      final source = sources.single;
-      final tooltip = 'Dùng chung cấu hình P8 với ${source.name}';
-      if (compact) {
-        return IconButton(
-          key: key,
-          tooltip: tooltip,
-          visualDensity: VisualDensity.compact,
-          constraints: const BoxConstraints.tightFor(width: 34, height: 34),
-          padding: EdgeInsets.zero,
-          onPressed: disabled
-              ? null
-              : () => unawaited(_applyQuickShare(context, source)),
-          icon: const Icon(Icons.link_outlined, size: 18),
-        );
-      }
-      return Tooltip(
-        message: tooltip,
-        child: FilledButton.tonalIcon(
-          key: key,
-          style: FilledButton.styleFrom(
-            minimumSize: const Size(0, 36),
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
-          ),
-          onPressed: disabled
-              ? null
-              : () => unawaited(_applyQuickShare(context, source)),
-          icon: const Icon(Icons.link_outlined, size: 16),
-          label: const Text('Dùng chung P8'),
-        ),
-      );
-    }
-
-    return PopupMenuButton<AppStoreProject>(
-      key: key,
-      enabled: !disabled,
-      tooltip: 'Dùng chung cấu hình P8 với dự án khác',
-      onSelected: (source) => unawaited(_applyQuickShare(context, source)),
-      itemBuilder: (_) => [
-        for (final source in sources)
-          PopupMenuItem<AppStoreProject>(
-            value: source,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Dùng chung với ${source.name}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-                if (source.bundleId.isNotEmpty)
-                  Text(
-                    source.bundleId,
-                    style: AppCyberTheme.dataTextStyle(
-                      size: 10.2,
-                      color: AppCyberTheme.textMuted,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-      ],
-      child: compact
-          ? const SizedBox(
-              width: 34,
-              height: 34,
-              child: Icon(Icons.link_outlined, size: 18),
-            )
-          : IgnorePointer(
-              child: FilledButton.tonalIcon(
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(0, 36),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 11,
-                    vertical: 0,
-                  ),
-                ),
-                onPressed: disabled ? null : () {},
-                icon: const Icon(Icons.link_outlined, size: 16),
-                label: const Text('Dùng chung P8'),
-              ),
-            ),
-    );
-  }
-
-  Future<void> _applyQuickShare(
-    BuildContext context,
-    AppStoreProject source,
-  ) async {
-    try {
-      await controller.shareAppStoreCredentials(
-        target: project,
-        source: source,
-      );
-    } catch (error) {
-      controller.runner.appendSystemLog('Dùng chung P8 lỗi: $error');
-    }
   }
 
   Future<void> _editAppStoreProject(
@@ -1850,55 +1746,166 @@ class _AppStoreProjectActions extends GetView<HomeController> {
     await controller.saveAppStoreProject(updated);
   }
 
-  Future<void> _confirmDeleteAppStoreProject(
-    BuildContext context,
-    AppStoreProject project,
-  ) async {
-    final dependents = controller.sharedCredentialDependentsOf(project.id);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppCyberTheme.panelBackgroundStrong,
-          surfaceTintColor: Colors.transparent,
-          title: const Text('Xoá dự án'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
+}
+
+Widget _buildAppStoreQuickShareControl({
+  required HomeController controller,
+  required AppStoreProject project,
+  required List<AppStoreProject> sources,
+  required bool compact,
+  required bool disabled,
+}) {
+  final key = Key('appstore-quick-share-p8-${project.id}');
+  if (sources.length == 1) {
+    final source = sources.single;
+    final tooltip = 'Dùng chung cấu hình P8 với ${source.name}';
+    if (compact) {
+      return IconButton(
+        key: key,
+        tooltip: tooltip,
+        visualDensity: VisualDensity.compact,
+        constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+        padding: EdgeInsets.zero,
+        onPressed: disabled
+            ? null
+            : () => unawaited(_applyAppStoreQuickShare(controller, project, source)),
+        icon: const Icon(Icons.link_outlined, size: 18),
+      );
+    }
+    return Tooltip(
+      message: tooltip,
+      child: FilledButton.tonalIcon(
+        key: key,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 36),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 0),
+        ),
+        onPressed: disabled
+            ? null
+            : () => unawaited(_applyAppStoreQuickShare(controller, project, source)),
+        icon: const Icon(Icons.link_outlined, size: 16),
+        label: const Text('Dùng chung P8'),
+      ),
+    );
+  }
+
+  return PopupMenuButton<AppStoreProject>(
+    key: key,
+    enabled: !disabled,
+    tooltip: 'Dùng chung cấu hình P8 với dự án khác',
+    onSelected: (source) => unawaited(_applyAppStoreQuickShare(controller, project, source)),
+    itemBuilder: (_) => [
+      for (final source in sources)
+        PopupMenuItem<AppStoreProject>(
+          value: source,
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text('Bỏ ${project.name} khỏi danh sách quản lý App Store?'),
-              if (dependents.isNotEmpty) ...[
-                const SizedBox(height: 8),
+              Text(
+                'Dùng chung với ${source.name}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              if (source.bundleId.isNotEmpty)
                 Text(
-                  'Key P8 đang dùng chung (${dependents.map((d) => d.name).join(', ')}) '
-                  'sẽ tự động chuyển sang ${dependents.first.name} để không bị gián đoạn.',
+                  source.bundleId,
                   style: AppCyberTheme.dataTextStyle(
-                    size: 11,
-                    color: AppCyberTheme.palette.info,
-                    weight: FontWeight.w600,
+                    size: 10.2,
+                    color: AppCyberTheme.textMuted,
                   ),
                 ),
-              ],
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Huỷ'),
+        ),
+    ],
+    child: compact
+        ? const SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(Icons.link_outlined, size: 18),
+          )
+        : IgnorePointer(
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 0,
+                ),
+              ),
+              onPressed: disabled ? null : () {},
+              icon: const Icon(Icons.link_outlined, size: 16),
+              label: const Text('Dùng chung P8'),
             ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Xoá'),
-            ),
-          ],
-        );
-      },
-    );
+          ),
+  );
+}
 
-    if (confirmed == true) {
-      await controller.deleteAppStoreProject(project);
-    }
+Future<void> _applyAppStoreQuickShare(
+  HomeController controller,
+  AppStoreProject project,
+  AppStoreProject source,
+) async {
+  try {
+    await controller.shareAppStoreCredentials(
+      target: project,
+      source: source,
+    );
+  } catch (error) {
+    controller.runner.appendSystemLog('Dùng chung P8 lỗi: $error');
+  }
+}
+
+
+Future<void> _confirmDeleteAppStoreProject(
+  BuildContext context,
+  HomeController controller,
+  AppStoreProject project,
+) async {
+  final dependents = controller.sharedCredentialDependentsOf(project.id);
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: AppCyberTheme.panelBackgroundStrong,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('Xoá dự án'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Bỏ ${project.name} khỏi danh sách quản lý App Store?'),
+            if (dependents.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Key P8 đang dùng chung (${dependents.map((d) => d.name).join(', ')}) '
+                'sẽ tự động chuyển sang ${dependents.first.name} để không bị gián đoạn.',
+                style: AppCyberTheme.dataTextStyle(
+                  size: 11,
+                  color: AppCyberTheme.palette.info,
+                  weight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Huỷ'),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Xoá'),
+          ),
+        ],
+      );
+    },
+  );
+
+  if (confirmed == true) {
+    await controller.deleteAppStoreProject(project);
   }
 }
 

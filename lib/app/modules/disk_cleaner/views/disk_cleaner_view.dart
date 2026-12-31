@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:app_management_center/app/controllers/app_shell_controller.dart';
 import 'package:app_management_center/app/l10n/app_l10n.dart';
 import 'package:app_management_center/app/theme/cyber_theme.dart';
+import 'package:file_selector/file_selector.dart' as file_selector;
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -50,8 +51,8 @@ class DiskCleanerView extends StatefulWidget {
   final MobileCleanerController? mobileController;
 
   /// Which tab to focus initially. Defaults to [DiskCleanerTab.computer] on
-  /// macOS (or when a computer [controller] is injected), and
-  /// [DiskCleanerTab.mobile] on Windows/Linux.
+  /// macOS & Windows (or when a computer [controller] is injected), and
+  /// [DiskCleanerTab.mobile] on other desktop platforms.
   final DiskCleanerTab? initialTab;
 
   /// True when hosted directly inside the desktop workspace frame.
@@ -78,7 +79,8 @@ class _DiskCleanerViewState extends State<DiskCleanerView>
   bool _showLog = false;
   Worker? _shellTabWorker;
 
-  bool get _computerSupported => widget.controller != null || Platform.isMacOS;
+  bool get _computerSupported =>
+      widget.controller != null || Platform.isMacOS || Platform.isWindows;
 
   @override
   void initState() {
@@ -139,6 +141,49 @@ class _DiskCleanerViewState extends State<DiskCleanerView>
       ),
     );
     return leave ?? false;
+  }
+
+  Future<void> _pickCodeFolder() async {
+    try {
+      final picked = await file_selector.getDirectoryPath(
+        initialDirectory: _controller.selectedDrive?.rootPath,
+        confirmButtonText: 'Thêm thư mục code',
+      );
+      if (picked == null || picked.trim().isEmpty || !mounted) return;
+      final existing = _controller.roots;
+      final display = _controller.scanner.tilde(picked.trim());
+      if (existing.any(
+        (r) => r.toLowerCase() == display.toLowerCase() ||
+            r.toLowerCase() == picked.trim().toLowerCase(),
+      )) {
+        return;
+      }
+      final updated = [...existing, display].join('\n');
+      _controller.rootsText = updated;
+      _rootsField.text = updated;
+    } catch (_) {
+      // Directory picker may be unavailable in headless tests.
+    }
+  }
+
+  void _handleSelectDrive(String letter) {
+    _controller.selectDrive(letter);
+    if (_rootsField.text != _controller.rootsText) {
+      _rootsField.text = _controller.rootsText;
+    }
+  }
+
+  Future<void> _handleScan() async {
+    await _controller.scan();
+    if (!mounted) return;
+    final drive = _controller.selectedDrive;
+    final hasCleanable = _controller.items.any((it) => it.canClean);
+    if (drive != null && !drive.isSystemDrive && !hasCleanable) {
+      setState(() {
+        _collapsed.remove(CleanerGroup.overview);
+        _collapsed.remove(CleanerGroup.bigFiles);
+      });
+    }
   }
 
   Future<void> _confirmClean() async {
@@ -258,17 +303,38 @@ class _DiskCleanerViewState extends State<DiskCleanerView>
 
   Widget _buildList(BuildContext context) {
     final c = _controller;
+    final activeDrive = c.selectedDrive;
     final groups = [
       for (final g in CleanerGroup.values)
         if (c.items.any((it) => it.group == g)) g,
     ];
     final header = <Widget>[
-      _DiskCard(disk: c.disk, startFree: c.startFree),
+      if (c.isWindowsMultiDrive) ...[
+        _WindowsDriveSelector(
+          controller: c,
+          onSelectDrive: _handleSelectDrive,
+          onRefreshDrives: () async {
+            await c.refreshDrives();
+            if (mounted && _rootsField.text != c.rootsText) {
+              _rootsField.text = c.rootsText;
+            }
+          },
+        ),
+        const SizedBox(height: 12),
+      ],
+      _DiskCard(
+        disk: c.disk,
+        startFree: c.startFree,
+        isWindows: c.scanner.isWindows,
+        onOpenStorageSettings: c.openSystemStorageSettings,
+      ),
       const SizedBox(height: 12),
       _ScanCard(
         rootsField: _rootsField,
         controller: c,
         onRootsChanged: (v) => c.rootsText = v,
+        onAddFolder: _pickCodeFolder,
+        onScan: _handleScan,
       ),
       _PhaseRow(controller: c),
       if (groups.isEmpty)
@@ -278,13 +344,17 @@ class _DiskCleanerViewState extends State<DiskCleanerView>
             child: Text(
               c.running
                   ? trBi('Đang quét…', 'Scanning…')
-                  : trBi(
-                      'Chưa có kết quả. Bấm "Quét" để bắt đầu.',
-                      'No results yet. Click "Scan" to start.',
-                    ),
+                  : (activeDrive != null
+                        ? 'Chưa có kết quả cho ${activeDrive.displayName}. '
+                              'Bấm "Quét ổ ${activeDrive.letter}:" để bắt đầu.'
+                        : trBi(
+                            'Chưa có kết quả. Bấm "Quét" để bắt đầu.',
+                            'No results yet. Click "Scan" to start.',
+                          )),
               style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
+              textAlign: TextAlign.center,
             ),
           ),
         ),
@@ -312,17 +382,250 @@ class _DiskCleanerViewState extends State<DiskCleanerView>
   }
 }
 
+Color _usageBarColor(double ratio, ColorScheme scheme) {
+  if (ratio >= 0.90) return AppCyberTheme.danger;
+  if (ratio >= 0.80) return AppCyberTheme.warning;
+  return scheme.primary;
+}
+
+class _WindowsDriveSelector extends StatelessWidget {
+  const _WindowsDriveSelector({
+    required this.controller,
+    required this.onSelectDrive,
+    required this.onRefreshDrives,
+  });
+
+  final DiskCleanerController controller;
+  final ValueChanged<String> onSelectDrive;
+  final VoidCallback onRefreshDrives;
+
+  IconData _iconFor(WindowsDriveKind kind) => switch (kind) {
+    WindowsDriveKind.fixed => Icons.storage_rounded,
+    WindowsDriveKind.removable => Icons.usb_rounded,
+    WindowsDriveKind.network => Icons.cloud_outlined,
+    WindowsDriveKind.other => Icons.sd_storage_outlined,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final palette = AppCyberTheme.palette;
+    final activeLetter = controller.selectedDrive?.letter;
+
+    return ModuleCard(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.dns_outlined,
+                size: 16,
+                color: scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Chọn ổ đĩa Windows (${controller.drives.length} ổ)',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                key: const Key('disk-cleaner-refresh-drives-btn'),
+                onPressed: controller.running ? null : onRefreshDrives,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 15),
+                label: const Text('Làm mới ổ'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final drive in controller.drives)
+                _buildDriveTile(
+                  context,
+                  drive: drive,
+                  selected: drive.letter == activeLetter,
+                  scheme: scheme,
+                  isBasic: palette.isProBasic,
+                  theme: theme,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDriveTile(
+    BuildContext context, {
+    required WindowsDriveInfo drive,
+    required bool selected,
+    required ColorScheme scheme,
+    required bool isBasic,
+    required ThemeData theme,
+  }) {
+    final ratio = drive.usedRatio;
+    final barColor = _usageBarColor(ratio, scheme);
+    final scanned = controller.isDriveScanned(drive.letter);
+    final cleanable = controller.driveCleanableSize(drive.letter);
+    final disabled = controller.running && !selected;
+
+    final String? tagText;
+    final Color tagColor;
+    if (scanned && cleanable > 0) {
+      tagText = '~${formatBytes(cleanable)}';
+      tagColor = AppCyberTheme.success;
+    } else if (scanned) {
+      tagText = 'Đã quét';
+      tagColor = scheme.onSurfaceVariant;
+    } else if (drive.isSystemDrive) {
+      tagText = 'Hệ thống';
+      tagColor = scheme.primary;
+    } else {
+      tagText = null;
+      tagColor = scheme.onSurfaceVariant;
+    }
+
+    return Opacity(
+      opacity: disabled ? 0.55 : 1,
+      child: Material(
+        color: selected
+            ? scheme.primary.withValues(alpha: isBasic ? 0.06 : 0.12)
+            : theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(isBasic ? 6 : 10),
+        child: InkWell(
+          key: Key('disk-cleaner-drive-${drive.letter}'),
+          onTap: controller.running ? null : () => onSelectDrive(drive.letter),
+          borderRadius: BorderRadius.circular(isBasic ? 6 : 10),
+          child: Container(
+            width: 224,
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(isBasic ? 6 : 10),
+              border: Border.all(
+                color: selected ? scheme.primary : AppCyberTheme.palette.line,
+                width: selected ? 1.6 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      _iconFor(drive.kind),
+                      size: 16,
+                      color: selected
+                          ? scheme.primary
+                          : scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        drive.displayName,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (tagText != null) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tagColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          tagText,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: tagColor,
+                            fontWeight: FontWeight.w700,
+                            fontSize: 10.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 5,
+                    color: barColor,
+                    backgroundColor: AppCyberTheme.palette.line,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${formatBytes(drive.free)} trống',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          color: ratio >= 0.90
+                              ? AppCyberTheme.danger
+                              : theme.colorScheme.onSurface,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Text(
+                      '/ ${formatBytes(drive.total)}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _DiskCard extends StatelessWidget {
-  const _DiskCard({required this.disk, required this.startFree});
+  const _DiskCard({
+    required this.disk,
+    required this.startFree,
+    required this.isWindows,
+    required this.onOpenStorageSettings,
+  });
 
   final DiskUsage disk;
   final int? startFree;
+  final bool isWindows;
+  final VoidCallback onOpenStorageSettings;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final ratio = disk.total > 0 ? disk.used / disk.total : 0.0;
     final gain = startFree == null ? 0 : disk.free - startFree!;
+    final volumePrefix = disk.volumeLabel.isNotEmpty
+        ? 'Ổ ${disk.volumeLabel} · '
+        : '';
 
     return ModuleCard(
       child: Column(
@@ -333,42 +636,63 @@ class _DiskCard extends StatelessWidget {
             child: LinearProgressIndicator(
               value: ratio.clamp(0.0, 1.0),
               minHeight: 10,
+              color: _usageBarColor(ratio, theme.colorScheme),
               backgroundColor: AppCyberTheme.palette.line,
             ),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 14,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.end,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text.rich(
-                TextSpan(
+              Expanded(
+                child: Wrap(
+                  spacing: 14,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.end,
                   children: [
-                    TextSpan(
-                      text: formatBytes(disk.free),
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w700,
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: formatBytes(disk.free),
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const TextSpan(text: '  trống'),
+                        ],
                       ),
                     ),
-                    const TextSpan(text: '  trống'),
+                    Text(
+                      '$volumePrefix'
+                      'đã dùng ${formatBytes(disk.used)} / ${formatBytes(disk.total)}',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (gain > 100 * 1000 * 1000)
+                      Text(
+                        '+${formatBytes(gain)} từ lúc mở',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: AppCyberTheme.success,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                   ],
                 ),
               ),
-              Text(
-                'đã dùng ${formatBytes(disk.used)} / ${formatBytes(disk.total)}',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              if (gain > 100 * 1000 * 1000)
-                Text(
-                  '+${formatBytes(gain)} từ lúc mở',
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: AppCyberTheme.success,
-                    fontWeight: FontWeight.w700,
+              if (isWindows) ...[
+                const SizedBox(width: 8),
+                TextButton.icon(
+                  key: const Key('disk-cleaner-storage-sense-btn'),
+                  onPressed: onOpenStorageSettings,
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
                   ),
+                  icon: const Icon(Icons.tune_rounded, size: 16),
+                  label: const Text('Storage Sense'),
                 ),
+              ],
             ],
           ),
         ],
@@ -382,15 +706,48 @@ class _ScanCard extends StatelessWidget {
     required this.rootsField,
     required this.controller,
     required this.onRootsChanged,
+    required this.onAddFolder,
+    required this.onScan,
   });
 
   final TextEditingController rootsField;
   final DiskCleanerController controller;
   final ValueChanged<String> onRootsChanged;
+  final VoidCallback onAddFolder;
+  final VoidCallback onScan;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isWindows = controller.scanner.isWindows;
+    final activeDrive = controller.selectedDrive;
+    final isSecondaryDrive =
+        isWindows && activeDrive != null && !activeDrive.isSystemDrive;
+
+    final labelText = activeDrive != null
+        ? 'Thư mục quét trên ${activeDrive.displayName} (mỗi dòng một thư mục)'
+        : 'Thư mục chứa code (mỗi dòng một thư mục)';
+    final helperText = isSecondaryDrive
+        ? 'Quét dự án code trên ổ ${activeDrive.letter}: (bỏ qua thư mục hệ '
+              'thống), Thùng rác ổ ${activeDrive.letter}:, file > 1 GB & tổng '
+              'quan dung lượng.'
+        : (isWindows
+              ? 'Tìm project Flutter / Node / .NET / Rust và git worktree. '
+                    r'Dùng được ~/… hoặc đường dẫn trên ổ này'
+              : 'Tìm project Flutter / iOS / Node và git worktree trong đây. '
+                    'Dùng được ~/…');
+    final deepTooltip = isSecondaryDrive
+        ? 'Tìm file > 1 GB và đo dung lượng từng thư mục lớn trên ổ '
+              '${activeDrive.letter}:.'
+        : (isWindows
+              ? 'Tìm file > 1 GB và đo các thư mục lớn nhất trong User '
+                    'Profile. Sẽ mất thêm chút thời gian.'
+              : 'Tìm file > 1 GB và đo các thư mục lớn nhất trong Home. Lâu '
+                    'hơn, và macOS có thể hỏi quyền truy cập vài thư mục.');
+    final scanLabel = activeDrive != null
+        ? 'Quét ổ ${activeDrive.letter}:'
+        : 'Quét';
+
     final field = TextField(
       controller: rootsField,
       onChanged: onRootsChanged,
@@ -398,11 +755,9 @@ class _ScanCard extends StatelessWidget {
       minLines: 2,
       maxLines: 5,
       style: AppCyberTheme.dataTextStyle(size: 12.5),
-      decoration: const InputDecoration(
-        labelText: 'Thư mục chứa code (mỗi dòng một thư mục)',
-        helperText:
-            'Tìm project Flutter / iOS / Node và git worktree trong đây. '
-            'Dùng được ~/…',
+      decoration: InputDecoration(
+        labelText: labelText,
+        helperText: helperText,
         isDense: true,
       ),
     );
@@ -411,9 +766,7 @@ class _ScanCard extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Tooltip(
-          message:
-              'Tìm file > 1 GB và đo các thư mục lớn nhất trong Home. Lâu hơn, '
-              'và macOS có thể hỏi quyền truy cập vài thư mục.',
+          message: deepTooltip,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -428,10 +781,23 @@ class _ScanCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        FilledButton.icon(
-          onPressed: controller.running ? null : controller.scan,
-          icon: const Icon(Icons.search_rounded, size: 18),
-          label: const Text('Quét'),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          children: [
+            OutlinedButton.icon(
+              onPressed: controller.running ? null : onAddFolder,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 17),
+              label: const Text('Thêm thư mục'),
+            ),
+            FilledButton.icon(
+              key: const Key('disk-cleaner-scan-btn'),
+              onPressed: controller.running ? null : onScan,
+              icon: const Icon(Icons.search_rounded, size: 18),
+              label: Text(scanLabel),
+            ),
+          ],
         ),
       ],
     );
@@ -579,7 +945,9 @@ class _GroupCard extends StatelessWidget {
                     ),
                   ],
                   const Spacer(),
-                  if (group != CleanerGroup.overview)
+                  if (group != CleanerGroup.overview ||
+                      (controller.selectedDrive != null &&
+                          !controller.selectedDrive!.isSystemDrive))
                     Text(
                       formatBytes(controller.groupSize(group)),
                       style: theme.textTheme.titleSmall?.copyWith(
@@ -595,7 +963,11 @@ class _GroupCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(38, 0, 16, 8),
               child: Text(
-                group.description,
+                group.descriptionFor(
+                  isWindows: controller.scanner.isWindows,
+                  driveLetter: controller.selectedDrive?.letter,
+                  isSystemDrive: controller.selectedDrive?.isSystemDrive ?? true,
+                ),
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
@@ -721,7 +1093,7 @@ class _ItemRow extends StatelessWidget {
               ),
             ),
             SizedBox(
-              width: 128,
+              width: 156,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
@@ -733,7 +1105,11 @@ class _ItemRow extends StatelessWidget {
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
-                      child: const Text('Finder'),
+                      child: Text(
+                        controller.scanner.isWindows
+                            ? 'Explorer'
+                            : (Platform.isMacOS ? 'Finder' : 'Mở'),
+                      ),
                     ),
                 ],
               ),
@@ -1034,14 +1410,15 @@ class _ComputerUnsupportedPane extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'Dọn ổ cứng cục bộ hiện hỗ trợ macOS',
+                  'Dọn ổ cứng cục bộ hiện hỗ trợ macOS & Windows',
                   style: theme.textTheme.titleMedium,
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Trên Windows, bạn có thể dùng ngay tab "Thiết bị di động" '
-                  'để dọn bộ nhớ điện thoại Android qua USB hoặc ADB Wi-Fi.',
+                  'Trên hệ điều hành này, bạn có thể dùng ngay tab "Thiết bị '
+                  'di động" để dọn bộ nhớ điện thoại Android qua USB hoặc ADB '
+                  'Wi-Fi.',
                   style: theme.textTheme.bodySmall,
                   textAlign: TextAlign.center,
                 ),

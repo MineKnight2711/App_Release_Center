@@ -6,6 +6,7 @@ import '../modules/arf/mobile.dart';
 import 'package:app_management_center/app/models/app_lock.dart';
 import 'package:app_management_center/app/modules/app_guard/models/app_guard_remote.dart';
 import 'package:app_management_center/app/modules/app_guard/services/app_guard_phone_service.dart';
+import 'package:app_management_center/app/modules/mobile_cleaner/views/on_device_cleaner_view.dart';
 import 'package:app_management_center/app/services/app_lock_service.dart';
 import 'package:app_management_center/app/models/release_notification.dart';
 import 'package:app_management_center/app/models/remote_control.dart';
@@ -64,6 +65,8 @@ class _MobileControlViewState extends State<MobileControlView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final palette = AppCyberTheme.palette;
+    final isBasic = palette.isProBasic;
     return Obx(() {
       final mobileSettings = remote.mobileSettings.value;
       final state = remote.desktopState.value;
@@ -80,6 +83,14 @@ class _MobileControlViewState extends State<MobileControlView> {
               state?.online == true,
           unlink: remote.clearMobileLink,
           settings: const AppSettingsButton(),
+          cleaner: IconButton(
+            key: const Key('arf-open-cleaner-btn'),
+            icon: const Icon(Icons.cleaning_services_outlined),
+            tooltip: 'Dọn dẹp bộ nhớ',
+            onPressed: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(builder: (_) => const OnDeviceCleanerPage()),
+            ),
+          ),
           notifications: remote.releasePushDevice.supported
               ? IconButton(
                   icon: Icon(
@@ -96,8 +107,21 @@ class _MobileControlViewState extends State<MobileControlView> {
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         appBar: AppBar(
-          title: const Text('Điều khiển release'),
+          toolbarHeight: isBasic ? 48 : null,
+          backgroundColor: isBasic ? palette.base : null,
+          shape: isBasic
+              ? Border(bottom: BorderSide(color: palette.line, width: 1))
+              : null,
+          title: Text(isBasic ? 'AMC' : 'Điều khiển release'),
           actions: [
+            IconButton(
+              key: const Key('mobile-open-cleaner-btn'),
+              tooltip: 'Dọn dẹp bộ nhớ',
+              onPressed: () => Navigator.of(context).push<void>(
+                MaterialPageRoute(builder: (_) => const OnDeviceCleanerPage()),
+              ),
+              icon: const Icon(Icons.cleaning_services_outlined),
+            ),
             const AppSettingsButton(),
             IconButton(
               tooltip: 'Làm mới',
@@ -115,32 +139,75 @@ class _MobileControlViewState extends State<MobileControlView> {
         body: SafeArea(
           child: mobileSettings.isLinked
               ? _buildConsole(context, state, command)
-              : _buildPairing(context),
+              : _buildUnlinkedShell(context),
         ),
       );
     });
   }
 
+  Widget _buildUnlinkedShell(BuildContext context) {
+    final isBasic = AppCyberTheme.isProBasic;
+    final palette = AppCyberTheme.palette;
+    return DefaultTabController(
+      length: 2,
+      child: Column(
+        children: [
+          TabBar(
+            tabs: isBasic
+                ? const [
+                    Tab(key: Key('mobile-tab-pairing'), text: 'Ghép máy'),
+                    Tab(key: Key('mobile-tab-cleaner'), text: 'Dọn dẹp'),
+                  ]
+                : const [
+                    Tab(
+                      key: Key('mobile-tab-pairing'),
+                      icon: Icon(Icons.link_outlined),
+                      text: 'Ghép máy',
+                    ),
+                    Tab(
+                      key: Key('mobile-tab-cleaner'),
+                      icon: Icon(Icons.cleaning_services_outlined),
+                      text: 'Dọn dẹp',
+                    ),
+                  ],
+          ),
+          if (isBasic) Divider(height: 1, color: palette.line),
+          Expanded(
+            child: TabBarView(
+              children: [
+                _buildPairing(context),
+                const OnDeviceCleanerView(),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPairing(BuildContext context) {
+    final isBasic = AppCyberTheme.isProBasic;
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(isBasic ? 20 : 16),
       children: [
         _SectionTitle(icon: Icons.link_outlined, title: 'Ghép điện thoại'),
-        const SizedBox(height: 12),
-        Text(
-          'Dán cả link ghép từ máy tính vào ô nào cũng được — ba ô sẽ tự điền.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        if (!isBasic) ...[
+          const SizedBox(height: 12),
+          Text(
+            'Dán cả link ghép từ máy tính vào ô nào cũng được — ba ô sẽ tự điền.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: _endpointController,
           keyboardType: TextInputType.url,
           // Paste the whole pairing link here and the other two fill in.
           onChanged: _absorbPairingLink,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Relay endpoint',
-            hintText: 'https://amc-relay.example.workers.dev/api',
-            prefixIcon: Icon(Icons.cloud_queue_outlined),
+            hintText: isBasic ? null : 'https://amc-relay.example.workers.dev/api',
+            prefixIcon: const Icon(Icons.cloud_queue_outlined),
           ),
         ),
         const SizedBox(height: 12),
@@ -148,21 +215,24 @@ class _MobileControlViewState extends State<MobileControlView> {
           controller: _pairingCodeController,
           textCapitalization: TextCapitalization.characters,
           onChanged: _absorbPairingLink,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Mã ghép',
-            hintText: '8 ký tự',
-            prefixIcon: Icon(Icons.password_outlined),
+            hintText: isBasic ? null : '8 ký tự',
+            prefixIcon: const Icon(Icons.password_outlined),
           ),
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _pairingIdController,
-          decoration: const InputDecoration(
-            labelText: 'Pairing id (không bắt buộc)',
-            helperText:
-                'Bỏ trống cũng được. Chỉ cần khi có nhiều mã ghép cùng hiệu lực.',
+          decoration: InputDecoration(
+            labelText: isBasic
+                ? 'Pairing id'
+                : 'Pairing id (không bắt buộc)',
+            helperText: isBasic
+                ? null
+                : 'Bỏ trống cũng được. Chỉ cần khi có nhiều mã ghép cùng hiệu lực.',
             helperMaxLines: 2,
-            prefixIcon: Icon(Icons.tag_outlined),
+            prefixIcon: const Icon(Icons.tag_outlined),
           ),
         ),
         const SizedBox(height: 16),
@@ -188,18 +258,45 @@ class _MobileControlViewState extends State<MobileControlView> {
     RemoteDesktopState? state,
     RemoteCommand? command,
   ) {
+    final isBasic = AppCyberTheme.isProBasic;
+    final palette = AppCyberTheme.palette;
     return DefaultTabController(
-      length: 4,
+      length: 5,
       child: Column(
         children: [
-          const TabBar(
-            tabs: [
-              Tab(icon: Icon(Icons.desktop_windows_outlined), text: 'Máy tính'),
-              Tab(icon: Icon(Icons.rocket_launch_outlined), text: 'Release'),
-              Tab(icon: Icon(Icons.terminal_outlined), text: 'Chạy'),
-              Tab(icon: Icon(Icons.lock_clock_outlined), text: 'Khoá app'),
-            ],
+          TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: isBasic
+                ? const [
+                    Tab(text: 'Máy'),
+                    Tab(text: 'Release'),
+                    Tab(text: 'Chạy'),
+                    Tab(text: 'Khoá'),
+                    Tab(key: Key('mobile-tab-cleaner'), text: 'Dọn dẹp'),
+                  ]
+                : const [
+                    Tab(
+                      icon: Icon(Icons.desktop_windows_outlined),
+                      text: 'Máy tính',
+                    ),
+                    Tab(
+                      icon: Icon(Icons.rocket_launch_outlined),
+                      text: 'Release',
+                    ),
+                    Tab(icon: Icon(Icons.terminal_outlined), text: 'Chạy'),
+                    Tab(
+                      icon: Icon(Icons.lock_clock_outlined),
+                      text: 'Khoá app',
+                    ),
+                    Tab(
+                      key: Key('mobile-tab-cleaner'),
+                      icon: Icon(Icons.cleaning_services_outlined),
+                      text: 'Dọn dẹp',
+                    ),
+                  ],
           ),
+          if (isBasic) Divider(height: 1, color: palette.line),
           Expanded(
             child: TabBarView(
               children: [
@@ -207,6 +304,7 @@ class _MobileControlViewState extends State<MobileControlView> {
                 MobileReleaseTab(remote: remote),
                 _buildRunTab(context, state, command),
                 MobileAppGuardTab(remote: remote),
+                const OnDeviceCleanerView(),
               ],
             ),
           ),
@@ -469,10 +567,61 @@ class _DesktopStatusCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
     final online = state?.online == true && state?.remoteControlEnabled == true;
     final (icon, color, badge) = online
         ? (Icons.cloud_done_outlined, const Color(0xFF039855), 'Online')
         : (Icons.cloud_off_outlined, Colors.orange, 'Offline');
+
+    if (palette.isProBasic) {
+      return _PanelShell(
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    state?.displayName ?? 'Offline',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppCyberTheme.uiTextStyle(
+                      size: 14.5,
+                      weight: FontWeight.w700,
+                      color: palette.textPrimary,
+                    ),
+                  ),
+                  if ((state?.status ?? '').isNotEmpty)
+                    Text(
+                      state!.status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppCyberTheme.uiTextStyle(
+                        size: 12,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Text(
+              badge,
+              style: AppCyberTheme.dataTextStyle(
+                size: 11.2,
+                weight: FontWeight.w600,
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return _PanelShell(
       child: Column(
@@ -916,6 +1065,16 @@ class _PanelShell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return Container(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          border: Border(bottom: BorderSide(color: palette.line, width: 1)),
+        ),
+        child: child,
+      );
+    }
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surface,
@@ -935,6 +1094,17 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return Text(
+        title,
+        style: AppCyberTheme.uiTextStyle(
+          size: 12,
+          weight: FontWeight.w700,
+          color: palette.textMuted,
+        ),
+      );
+    }
     return Row(
       children: [
         Icon(icon, size: 18),

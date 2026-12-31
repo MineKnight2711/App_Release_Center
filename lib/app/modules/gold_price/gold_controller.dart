@@ -19,6 +19,12 @@ class GoldRepository extends ChangeNotifier {
   final SharedPreferences _preferences;
   final http.Client? _directFallbackClient;
   final _cache = <GoldProduct, GoldPrices>{};
+  final _received = <GoldProduct, Stopwatch>{};
+
+  // Cache age tracks a successful local fetch, not the age of the quote.
+  bool recentlyFetched(GoldProduct product) =>
+      (_received[product]?.elapsed ?? const Duration(minutes: 5)) <
+      const Duration(minutes: 1);
   final _pending = <GoldProduct, Future<GoldPrices>>{};
   final _yearSupplement = <GoldProduct, List<GoldPoint>>{};
 
@@ -77,6 +83,7 @@ class GoldRepository extends ChangeNotifier {
         prices = prices.mergeDaily(extra);
       }
     }
+    _received[product] = Stopwatch()..start();
     final previous = _cache[product];
     if (previous != null &&
         (prices.checkedAt.isBefore(previous.checkedAt) ||
@@ -158,6 +165,19 @@ class GoldController extends GetxController {
   Timer? _timer;
   AppLifecycleListener? _lifecycle;
   int _generation = 0;
+  bool _visible = true;
+  bool _foreground = true;
+
+  void setVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    _timer?.cancel();
+    if (!visible || _lifecycle == null) return;
+    // TickerMode can change while Flutter is rebuilding the host.
+    scheduleMicrotask(() {
+      if (!isClosed && _visible && _foreground) _resume();
+    });
+  }
 
   @override
   void onInit() {
@@ -165,7 +185,8 @@ class GoldController extends GetxController {
     _repository.addListener(_onRepositoryChanged);
     _lifecycle = AppLifecycleListener(
       onStateChange: (state) {
-        if (state == AppLifecycleState.resumed) {
+        _foreground = state == AppLifecycleState.resumed;
+        if (_foreground) {
           _resume();
         } else {
           _timer?.cancel();
@@ -176,6 +197,7 @@ class GoldController extends GetxController {
   }
 
   void _onRepositoryChanged() {
+    if (!_visible || loading) return;
     final fresh = _repository.cached(product);
     if (fresh != null && !identical(fresh, prices)) {
       prices = fresh;
@@ -185,9 +207,15 @@ class GoldController extends GetxController {
   }
 
   void _resume() {
+    if (!_visible || !_foreground) return;
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => reload());
-    unawaited(reload());
+    if (loading) return;
+    if (_repository.recentlyFetched(product)) {
+      _onRepositoryChanged();
+    } else {
+      unawaited(reload());
+    }
   }
 
   Future<void> reload() async {
@@ -214,7 +242,7 @@ class GoldController extends GetxController {
     } finally {
       if (request == _generation) {
         loading = false;
-        update();
+        if (_visible) update();
       }
     }
   }

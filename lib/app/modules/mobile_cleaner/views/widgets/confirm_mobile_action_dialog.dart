@@ -519,54 +519,57 @@ Future<bool> showConfirmAutoCleanDialog(
           color: AppCyberTheme.success,
         ),
         title: const Text('Xác nhận dọn tự động (An toàn)'),
-        content: SizedBox(
-          width: 500,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Sẽ thực hiện ${enabledGroups.length} quy tắc an toàn sau trên '
-                'điện thoại (không ảnh hưởng ảnh, video hay tài liệu cá nhân):',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 10),
-              for (final group in enabledGroups)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.check_circle_outline_rounded,
-                        size: 15,
-                        color: AppCyberTheme.success,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          group.kind.title,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 500),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Sẽ thực hiện ${enabledGroups.length} quy tắc an toàn sau trên '
+                  'điện thoại (không ảnh hưởng ảnh, video hay tài liệu cá nhân):',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 10),
+                for (final group in enabledGroups)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 15,
+                          color: AppCyberTheme.success,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            group.kind.title,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
-                      ),
-                      Text(
-                        group.kind == AutoCleanRuleKind.emptyDirs
-                            ? '${group.emptyDirs.length} thư mục'
-                            : formatBytes(group.estimatedBytes),
-                        style: theme.textTheme.bodySmall,
-                      ),
-                    ],
+                        const SizedBox(width: 8),
+                        Text(
+                          group.kind == AutoCleanRuleKind.emptyDirs
+                              ? '${group.emptyDirs.length} thư mục'
+                              : formatBytes(group.estimatedBytes),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                Text(
+                  'Dự kiến giải phóng: ~${formatBytes(estimatedBytes)}',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              const SizedBox(height: 10),
-              Text(
-                'Dự kiến giải phóng: ~${formatBytes(estimatedBytes)}',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         actions: [

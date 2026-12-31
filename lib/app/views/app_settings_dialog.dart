@@ -299,8 +299,8 @@ class AppSettingsDialog extends StatelessWidget {
                       pro?.entitlement.value;
                       pro?.previewTheme.value;
                       return Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                        spacing: 6,
+                        runSpacing: 6,
                         children: [
                           for (final choice in AppThemeChoice.available) ...[
                             () {
@@ -308,7 +308,10 @@ class AppSettingsDialog extends StatelessWidget {
                                   pro == null || pro.canUseTheme(choice);
                               return ChoiceChip(
                                 key: Key('settings-theme-${choice.name}'),
-                                avatar: Icon(choice.icon, size: 18),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                avatar: Icon(choice.icon, size: 16),
                                 label: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -320,7 +323,7 @@ class AppSettingsDialog extends StatelessWidget {
                                       ),
                                     ),
                                     if (choice.isPro) ...[
-                                      const SizedBox(width: 5),
+                                      const SizedBox(width: 4),
                                       ProBadge(
                                         compact: true,
                                         locked: !unlocked,

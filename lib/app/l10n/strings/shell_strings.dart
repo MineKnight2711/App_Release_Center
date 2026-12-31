@@ -97,7 +97,7 @@ const Map<String, String> shellViStrings = {
   'tools.plan_studio_sub': 'Kanban, ghi chú & nhắc hẹn',
   'tools.disk_cleaner_title': 'Dọn ổ cứng & thiết bị',
   'tools.disk_cleaner_short': 'Dọn dẹp',
-  'tools.disk_cleaner_sub': 'Dọn macOS, Android & ảnh trùng',
+  'tools.disk_cleaner_sub': 'Dọn macOS / Windows, Android & ảnh trùng',
   'tools.mail_cleaner_title': 'Dọn hộp thư',
   'tools.mail_cleaner_short': 'Hộp thư',
   'tools.mail_cleaner_sub': 'Quét IMAP & xoá thư rác',
@@ -143,6 +143,21 @@ const Map<String, String> shellViStrings = {
   'log.empty': 'Chưa có output',
   'log.stdin_hint': 'Gửi cho script',
   'log.clear': 'Xoá log',
+
+  // Pro Basic ultra-minimal short labels
+  'basic.release': 'Release',
+  'basic.options': 'Tuỳ chọn',
+  'basic.store': 'Store',
+  'basic.flows': 'Flows',
+  'basic.lanes': 'Lanes',
+  'basic.tasks': 'Tasks',
+  'basic.add_store': '+ Store',
+  'basic.choose_folder': '+ Thư mục',
+  'basic.no_project': 'Chọn dự án',
+  'basic.ready': 'Sẵn sàng',
+  'basic.switch_light': 'Pro Basic Sáng',
+  'basic.switch_dark': 'Pro Basic Tối',
+  'basic.exit_basic': 'Thoát Pro Basic',
 };
 
 const Map<String, String> shellEnStrings = {
@@ -242,7 +257,7 @@ const Map<String, String> shellEnStrings = {
   'tools.plan_studio_sub': 'Kanban, notes & reminders',
   'tools.disk_cleaner_title': 'Disk & Device Cleaner',
   'tools.disk_cleaner_short': 'Cleaner',
-  'tools.disk_cleaner_sub': 'Clean macOS, Android & duplicates',
+  'tools.disk_cleaner_sub': 'Clean macOS / Windows, Android & duplicates',
   'tools.mail_cleaner_title': 'Mail Cleaner',
   'tools.mail_cleaner_short': 'Mail',
   'tools.mail_cleaner_sub': 'Scan IMAP & bulk delete spam',
@@ -288,4 +303,19 @@ const Map<String, String> shellEnStrings = {
   'log.empty': 'No output yet',
   'log.stdin_hint': 'Send to script',
   'log.clear': 'Clear log',
+
+  // Pro Basic ultra-minimal short labels
+  'basic.release': 'Release',
+  'basic.options': 'Options',
+  'basic.store': 'Store',
+  'basic.flows': 'Flows',
+  'basic.lanes': 'Lanes',
+  'basic.tasks': 'Tasks',
+  'basic.add_store': '+ Store',
+  'basic.choose_folder': '+ Folder',
+  'basic.no_project': 'Select project',
+  'basic.ready': 'Ready',
+  'basic.switch_light': 'Pro Basic Light',
+  'basic.switch_dark': 'Pro Basic Dark',
+  'basic.exit_basic': 'Exit Pro Basic',
 };

@@ -27,6 +27,9 @@ class _ToolsHubViewState extends State<_ToolsHubView> {
   @override
   Widget build(BuildContext context) {
     final palette = AppCyberTheme.palette;
+    if (palette.isProBasic) {
+      return const _ProBasicToolsHubView();
+    }
     final foldedQuery = _foldForPaletteSearch(_query);
     final allTools = _availableAppTools();
 

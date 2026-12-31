@@ -370,12 +370,14 @@ void main() {
       });
 
       var openedDialogCount = 0;
-      final repo = await repository(
-        (r) async => http.Response(
+      var requests = 0;
+      final repo = await repository((r) async {
+        requests++;
+        return http.Response(
           jsonEncode(data(r.url.queryParameters['product']!)),
           200,
-        ),
-      );
+        );
+      });
       final service = GoldWidgetService(
         repository: repo,
         channel: widgetChannel,
@@ -408,7 +410,8 @@ void main() {
       expect(find.text('BẬT'), findsOneWidget);
 
       final showCalls = calls.where((m) => m.method == 'show').toList();
-      expect(showCalls, isNotEmpty);
+      expect(showCalls, hasLength(1));
+      expect(requests, 1, reason: 'the chart already fetched this quote');
       final lastPayload = Map<String, Object?>.from(
         showCalls.last.arguments as Map,
       );
@@ -435,6 +438,7 @@ void main() {
       await sendNative('action', {'type': 'toggleTopmost'});
       expect(service.topmost, isFalse);
       expect(repo.widgetTopmost, isFalse);
+      expect(calls.where((m) => m.method == 'show'), hasLength(2));
 
       await sendNative('action', {'type': 'switchProduct'});
       expect(repo.product, GoldProduct.ring);

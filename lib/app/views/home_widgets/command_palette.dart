@@ -435,11 +435,14 @@ List<_PaletteCommand> _buildPaletteCommands({
       group: 'Công cụ',
       icon: Icons.cleaning_services_outlined,
       title: 'Dọn ổ cứng & thiết bị',
-      subtitle: 'Dọn máy tính (macOS) & bộ nhớ Android / iOS',
+      subtitle: 'Dọn máy tính (macOS / Windows) & bộ nhớ Android / iOS',
       keywords: const [
         'disk',
         'o cung',
         'dung luong',
+        'windows',
+        'temp',
+        'recycle bin',
         'cache',
         'deriveddata',
         'xcode',
@@ -692,6 +695,14 @@ List<_PaletteCommand> _buildPaletteCommands({
           choice.name,
           choice.label.toLowerCase(),
           if (choice.isPro) 'pro',
+          if (choice == AppThemeChoice.proBasicLight ||
+              choice == AppThemeChoice.proBasicDark) ...[
+            'basic',
+            'minimal',
+            'ultra',
+            'toi gian',
+            'monochrome',
+          ],
         ],
         run: (context) async {
           if (!isThemeUnlockedForCurrentUser(choice)) {
@@ -1194,12 +1205,15 @@ class _PaletteRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppCyberTheme.palette;
     final enabled = command.enabled;
     final foreground = !enabled
         ? AppCyberTheme.textMuted.withValues(alpha: 0.55)
-        : selected
-        ? AppCyberTheme.electricBlue
-        : AppCyberTheme.textPrimary;
+        : (palette.isProBasic
+              ? (selected ? palette.textPrimary : palette.textMuted)
+              : (selected
+                    ? AppCyberTheme.electricBlue
+                    : AppCyberTheme.textPrimary));
     final subtitle = enabled
         ? command.subtitle
         : (command.disabledReason.isEmpty
@@ -1218,7 +1232,9 @@ class _PaletteRow extends StatelessWidget {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(6),
           color: selected
-              ? AppCyberTheme.electricBlue.withValues(alpha: 0.13)
+              ? (palette.isProBasic
+                    ? palette.surfaceHighest
+                    : AppCyberTheme.electricBlue.withValues(alpha: 0.13))
               : Colors.transparent,
         ),
         child: Row(

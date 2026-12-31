@@ -42,7 +42,9 @@ BatteryProgressStyle resolveEffectiveBatteryStyle({
     AppThemeChoice.clayDark => BatteryProgressStyle.claySculpted,
     AppThemeChoice.cyber => BatteryProgressStyle.electricCharge,
     AppThemeChoice.console => BatteryProgressStyle.quantumPulse,
-    AppThemeChoice.defaultTheme => BatteryProgressStyle.minimalSilk,
+    AppThemeChoice.defaultTheme ||
+    AppThemeChoice.proBasicLight ||
+    AppThemeChoice.proBasicDark => BatteryProgressStyle.minimalSilk,
   };
 }
 

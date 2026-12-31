@@ -39,7 +39,7 @@ void main() {
     );
   });
 
-  test('auto maps all seven themes and Free always resolves to Classic', () {
+  test('auto maps all themes and Free always resolves to Classic', () {
     const expected = {
       AppThemeChoice.console: BatteryProgressStyle.quantumPulse,
       AppThemeChoice.cyber: BatteryProgressStyle.electricCharge,
@@ -48,6 +48,8 @@ void main() {
       AppThemeChoice.clayDark: BatteryProgressStyle.claySculpted,
       AppThemeChoice.glassLight: BatteryProgressStyle.liquidWave,
       AppThemeChoice.glassDark: BatteryProgressStyle.liquidWave,
+      AppThemeChoice.proBasicLight: BatteryProgressStyle.minimalSilk,
+      AppThemeChoice.proBasicDark: BatteryProgressStyle.minimalSilk,
     };
     expect(expected.keys, unorderedEquals(AppThemeChoice.values));
     for (final theme in AppThemeChoice.values) {

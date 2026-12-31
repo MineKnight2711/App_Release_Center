@@ -132,9 +132,13 @@ class StorageSummaryCard extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          '${seg.label} (${formatBytes(seg.bytes)})',
-                          style: theme.textTheme.bodySmall,
+                        Flexible(
+                          child: Text(
+                            '${seg.label} (${formatBytes(seg.bytes)})',
+                            style: theme.textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ],
                     ),

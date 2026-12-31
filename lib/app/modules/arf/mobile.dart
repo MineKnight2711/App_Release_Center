@@ -73,6 +73,7 @@ class ArfMobile extends StatefulWidget {
     required this.online,
     required this.unlink,
     required this.settings,
+    this.cleaner,
     this.notifications,
   });
   final String host, deviceId;
@@ -80,6 +81,7 @@ class ArfMobile extends StatefulWidget {
   final ArfSend send;
   final Future<void> Function() unlink;
   final Widget settings;
+  final Widget? cleaner;
   final Widget? notifications;
 
   @override
@@ -259,6 +261,7 @@ class _ArfMobileState extends State<ArfMobile> with WidgetsBindingObserver {
       appBar: AppBar(
         title: const Text('AMC Remote'),
         actions: [
+          if (widget.cleaner != null) widget.cleaner!,
           if (widget.notifications != null) widget.notifications!,
           widget.settings,
           IconButton(

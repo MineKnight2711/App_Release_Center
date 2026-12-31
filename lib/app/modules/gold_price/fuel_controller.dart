@@ -24,6 +24,12 @@ class FuelRepository extends ChangeNotifier {
   final http.Client? _directFallbackClient;
   final DateTime Function() _clock;
   final _cache = <FuelProduct, FuelPrices>{};
+  final _received = <FuelProduct, Stopwatch>{};
+
+  // Cache age tracks a successful local fetch, not the age of the quote.
+  bool recentlyFetched(FuelProduct product) =>
+      (_received[product]?.elapsed ?? const Duration(minutes: 5)) <
+      const Duration(minutes: 1);
   final _pending = <FuelProduct, Future<FuelPrices>>{};
   Map<FuelProduct, List<FuelPoint>>? _directHistoryCache;
   DateTime? _directHistoryAt;
@@ -73,6 +79,7 @@ class FuelRepository extends ChangeNotifier {
         rethrow;
       }
     }
+    _received[product] = Stopwatch()..start();
     final previous = _cache[product];
     if (previous != null && prices.checkedAt.isBefore(previous.checkedAt)) {
       return previous;
@@ -332,6 +339,19 @@ class FuelController extends GetxController {
   Timer? _timer;
   AppLifecycleListener? _lifecycle;
   int _generation = 0;
+  bool _visible = true;
+  bool _foreground = true;
+
+  void setVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    _timer?.cancel();
+    if (!visible || _lifecycle == null) return;
+    // TickerMode can change while Flutter is rebuilding the host.
+    scheduleMicrotask(() {
+      if (!isClosed && _visible && _foreground) _resume();
+    });
+  }
 
   @override
   void onInit() {
@@ -339,7 +359,8 @@ class FuelController extends GetxController {
     _repository.addListener(_onRepositoryChanged);
     _lifecycle = AppLifecycleListener(
       onStateChange: (state) {
-        if (state == AppLifecycleState.resumed) {
+        _foreground = state == AppLifecycleState.resumed;
+        if (_foreground) {
           _resume();
         } else {
           _timer?.cancel();
@@ -350,6 +371,7 @@ class FuelController extends GetxController {
   }
 
   void _onRepositoryChanged() {
+    if (!_visible || loading) return;
     final fresh = _repository.cached(product);
     if (fresh != null && !identical(fresh, prices)) {
       prices = fresh;
@@ -359,9 +381,15 @@ class FuelController extends GetxController {
   }
 
   void _resume() {
+    if (!_visible || !_foreground) return;
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(minutes: 5), (_) => reload());
-    unawaited(reload());
+    if (loading) return;
+    if (_repository.recentlyFetched(product)) {
+      _onRepositoryChanged();
+    } else {
+      unawaited(reload());
+    }
   }
 
   Future<void> reload() async {
@@ -388,7 +416,7 @@ class FuelController extends GetxController {
     } finally {
       if (request == _generation) {
         loading = false;
-        update();
+        if (_visible) update();
       }
     }
   }

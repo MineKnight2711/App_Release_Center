@@ -16,6 +16,10 @@ enum CleanerGroup {
     'Runtime simulator cũ nằm ngoài Home: xoá trong Xcode → Settings → '
         'Components.',
   ),
+  windows(
+    'Windows & Hệ thống',
+    'Tệp tạm Windows, bộ nhớ đệm GPU/DirectX, crash dump và Thùng rác.',
+  ),
   android('Android', 'Emulator, Gradle, Android SDK.'),
   dart('Dart / Flutter cache', 'Cache của Dart analysis server, pub và FVM.'),
   caches(
@@ -45,6 +49,42 @@ enum CleanerGroup {
   /// The look-only sections start folded: they are long and nothing in them
   /// can be ticked.
   final bool collapsedByDefault;
+
+  /// Platform-appropriate description (e.g. "Explorer" on Windows vs "Finder"
+  /// on macOS), optionally tailored to a specific Windows drive.
+  String descriptionFor({
+    required bool isWindows,
+    String? driveLetter,
+    bool isSystemDrive = true,
+  }) {
+    if (!isWindows) return description;
+    if (!isSystemDrive && driveLetter != null && driveLetter.isNotEmpty) {
+      return switch (this) {
+        CleanerGroup.projects =>
+          'Output build và cache trong các thư mục code trên ổ $driveLetter: '
+              '(Flutter, Node, .NET, Rust). Build / cài gói lại sẽ tự tạo lại.',
+        CleanerGroup.windows =>
+          'Thùng rác, thư mục tạm và bộ nhớ đệm nằm trên ổ $driveLetter:.',
+        CleanerGroup.bigFiles =>
+          'Các tệp lớn hơn 1 GB trên ổ $driveLetter: — bấm Explorer để mở và '
+              'tự quyết định.',
+        CleanerGroup.overview =>
+          'Chỉ để xem, giúp phát hiện thư mục chiếm dung lượng lớn nhất trên '
+              'ổ $driveLetter:.',
+        _ => description,
+      };
+    }
+    return switch (this) {
+      CleanerGroup.projects =>
+        'Output build và cache trong các thư mục code (Flutter, Node, .NET, '
+            'Rust, Gradle). Build / cài gói lại sẽ tự tạo lại.',
+      CleanerGroup.bigFiles =>
+        'Chỉ để xem — bấm Explorer để mở vị trí file và tự quyết định.',
+      CleanerGroup.overview =>
+        'Chỉ để xem, giúp phát hiện thư mục trong User Profile chiếm dung lượng bất thường.',
+      _ => description,
+    };
+  }
 }
 
 /// How much thought an item deserves before it goes.
@@ -177,6 +217,7 @@ class DiskUsage {
     required this.total,
     required this.used,
     required this.free,
+    this.volumeLabel = '',
   });
 
   static const empty = DiskUsage(total: 0, used: 0, free: 0);
@@ -184,6 +225,73 @@ class DiskUsage {
   final int total;
   final int used;
   final int free;
+
+  /// Optional OS volume identifier (e.g. `C:` on Windows).
+  final String volumeLabel;
+}
+
+/// Hardware / mount classification for a Windows drive volume.
+enum WindowsDriveKind { fixed, removable, network, other }
+
+/// One ready Windows drive volume (e.g. `C:\`, `E:\ Extra`, `F:\ Fantasy`).
+class WindowsDriveInfo {
+  const WindowsDriveInfo({
+    required this.letter,
+    required this.rootPath,
+    required this.total,
+    required this.used,
+    required this.free,
+    this.label = '',
+    this.kind = WindowsDriveKind.fixed,
+    this.isSystemDrive = false,
+  });
+
+  /// Single uppercase drive letter (e.g. `'C'`, `'E'`).
+  final String letter;
+
+  /// Root path on disk (e.g. `C:\`, `E:\`).
+  final String rootPath;
+
+  final int total;
+  final int used;
+  final int free;
+
+  /// Windows volume label if configured (e.g. `'Extra'`, `'Fantasy'`).
+  final String label;
+
+  final WindowsDriveKind kind;
+
+  /// True for the drive hosting the user's profile (`%USERPROFILE%`).
+  final bool isSystemDrive;
+
+  String get displayName =>
+      label.isEmpty ? 'Ổ $letter:' : '$label ($letter:)';
+
+  double get usedRatio => total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
+
+  DiskUsage toDiskUsage() => DiskUsage(
+    total: total,
+    used: used,
+    free: free,
+    volumeLabel: label.isEmpty ? '$letter:' : '$letter: · $label',
+  );
+
+  WindowsDriveInfo copyWith({
+    int? total,
+    int? used,
+    int? free,
+    String? label,
+    bool? isSystemDrive,
+  }) => WindowsDriveInfo(
+    letter: letter,
+    rootPath: rootPath,
+    total: total ?? this.total,
+    used: used ?? this.used,
+    free: free ?? this.free,
+    label: label ?? this.label,
+    kind: kind,
+    isSystemDrive: isSystemDrive ?? this.isSystemDrive,
+  );
 }
 
 /// Decimal units, the way Finder counts.

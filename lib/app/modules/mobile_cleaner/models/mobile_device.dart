@@ -8,11 +8,12 @@ enum MobilePlatform {
   final String label;
 }
 
-/// How the desktop AMC app talks to the mobile device.
+/// How AMC talks to the mobile device.
 enum MobileConnectionType {
   usb('USB'),
   wifi('Wi-Fi'),
-  emulator('Máy ảo');
+  emulator('Máy ảo'),
+  local('Trên máy này');
 
   const MobileConnectionType(this.label);
 
@@ -64,6 +65,8 @@ class MobileDevice {
 
   bool get isWireless => connectionType == MobileConnectionType.wifi;
 
+  bool get isLocalDevice => connectionType == MobileConnectionType.local;
+
   /// Human-friendly hardware name without duplicating the manufacturer prefix.
   String get displayName {
     final cleanModel = model.replaceAll('_', ' ').trim();
@@ -97,9 +100,10 @@ class MobileDevice {
   /// Guidance shown when a device is visible but not ready to scan.
   String? get guidanceMessage => switch (state) {
     MobileDeviceState.ready => null,
-    MobileDeviceState.unauthorized =>
-      'Thiết bị $id chưa cho phép USB Debugging. Mở màn hình điện thoại và '
-          'bấm "Cho phép" (Allow USB debugging), sau đó bấm Làm mới.',
+    MobileDeviceState.unauthorized => isLocalDevice
+        ? 'Cần cấp quyền "Truy cập tất cả tệp" để quét và dọn rác trực tiếp trên điện thoại này.'
+        : 'Thiết bị $id chưa cho phép USB Debugging. Mở màn hình điện thoại và '
+              'bấm "Cho phép" (Allow USB debugging), sau đó bấm Làm mới.',
     MobileDeviceState.offline =>
       'Thiết bị $id đang Offline. Thử rút cắm lại cáp USB hoặc kết nối lại '
           'ADB Wi-Fi.',
